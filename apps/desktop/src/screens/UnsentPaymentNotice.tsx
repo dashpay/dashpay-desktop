@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId } from "react";
-import { keys, PENDING_MOVE_REFETCH_MS, useBackend, useWalletScanned } from "../api/queries";
+import { useId, useState } from "react";
+import { keys, PENDING_MOVE_REFETCH_MS, useBackend, useSyncStatus, useWalletCatchUp, useWalletScanHeight } from "../api/queries";
 import { useCompact } from "../app/layout";
 import { DashButton } from "../components/basics";
 import { markRemoved } from "../components/leavingRows";
@@ -20,15 +20,26 @@ export function UnsentPaymentNotice({ walletId }: { walletId: string }) {
   const compact = useCompact();
   const titleId = useId();
   const queryKey = [...keys.paymentMoves(walletId), "unsent"];
-  const scanned = useWalletScanned(walletId) === true;
+  // It comes once the wallet has caught up by the engine's own latest reading (`now`). One that shows stays while only
+  // new blocks come: the status bar says Synced, and the wallet's scan takes no step back. By the readings Home has.
+  const now = useWalletCatchUp(walletId).arrival === "settled";
+  const synced = useSyncStatus().data?.caughtUp === true;
+  const scan = useWalletScanHeight(walletId);
+  const height = scan.isError ? null : (scan.data ?? null);
+  const [shown, setShown] = useState<{ walletId: string; height: number } | null>(null);
+  const stays = synced && height !== null && shown?.walletId === walletId && height >= shown.height;
   const read = useQuery({
     queryKey,
     queryFn: () => readUnsent(b, walletId),
-    enabled: scanned,
+    enabled: now || stays,
     refetchInterval: ({ state: { data, status } }) => (status === "error" || data?.coming ? PENDING_MOVE_REFETCH_MS : false),
     retry: false,
   });
-  const unsent = (scanned && read.data) || null;
+  // It does not come on an answer from before an event, nor stay on one that could not be read again: a payment may have
+  // gone since.
+  const unsent = ((stays || (now && !read.isStale)) && !read.isError && read.data) || null;
+  const next = unsent && height !== null ? { walletId, height } : null;
+  if (next?.walletId !== shown?.walletId || next?.height !== shown?.height) setShown(next);
   const keyOf = (u: UnsentPayment) => u.addresses.join(",");
   const text = (u: UnsentPayment) => tr(u.coming ? "home.unsentPayment.coming" : "home.unsentPayment.arrived");
   const dismiss = (u: UnsentPayment, from: Element) => {
