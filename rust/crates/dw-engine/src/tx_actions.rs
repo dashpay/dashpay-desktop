@@ -1971,6 +1971,9 @@ struct Facts {
     chain_locked: bool,
     instant_locked: bool,
     uncertain_fork: bool,
+    /// Listed out of a block for a fork's mark, in a block of the stored
+    /// chain ([`NetworkSession::in_a_stored_block`]).
+    in_a_stored_block: bool,
     /// [`chainlock_beaten`]: a block under the wallet's ChainLock spends
     /// one of its inputs.
     chainlock_beaten: bool,
@@ -3126,6 +3129,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         chain_locked: status.chain_locked,
         instant_locked,
         uncertain_fork: false,
+        in_a_stored_block: false,
         chainlock_beaten: instant_locked
             && depth == 0
             && !proof.blocked.contains(&entry.tx.txid())
@@ -3164,7 +3168,7 @@ impl Facts {
     fn abandon_refusal(&self) -> Option<TxActionRefusal> {
         if self.abandoned {
             Some(TxActionRefusal::AlreadyAbandoned)
-        } else if self.depth > 0 || self.chain_locked {
+        } else if self.depth > 0 || self.chain_locked || self.in_a_stored_block {
             Some(TxActionRefusal::Confirmed)
         } else if self.instant_locked && !self.chainlock_beaten {
             Some(TxActionRefusal::InstantLocked)
@@ -3295,6 +3299,7 @@ impl NetworkSession {
             .hub
             .history
             .read_wallet(&wallet, |h| h.uncertain_fork_spends.contains_key(&txid));
+        f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
         if offer {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
@@ -7066,10 +7071,12 @@ impl NetworkSession {
             let (mut dropped, mut unreadable) = (0u32, None);
             for (id, sent) in marked {
                 let proof = this.chain_proof(&manager, id).await;
+                let in_a_block = this.in_a_stored_block(id).await;
                 let candidates: Vec<Txid> = this
                     .with_view(&manager, id, |view| {
                         view.history
                             .iter()
+                            .filter(|(t, _)| !in_a_block.contains(*t))
                             .filter(|(_, e)| facts(e, view, &proof).abandon_refusal().is_none())
                             .map(|(t, _)| *t)
                             .collect()
@@ -7928,6 +7935,7 @@ mod tests {
             chain_locked: false,
             instant_locked: false,
             uncertain_fork: false,
+            in_a_stored_block: false,
             chainlock_beaten: false,
             settled_descendant: false,
             coinbase: false,

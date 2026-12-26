@@ -468,3 +468,91 @@ fn a_close_after_a_fork_without_an_event_keeps_the_way_back() {
     assert_eq!(record.unwrap().map(|r| r.reached), Some(fork));
     assert_eq!(heights(&engine, &session, id).1, fork);
 }
+
+/// One store batch holds the fork and the new chain's block with the payment,
+/// so the mark names that block. Then the app is opened again.
+fn mined_again_in_the_forks_batch() -> (Fx, dashcore::BlockHash) {
+    let fx = forked_out();
+    let old = fx.block().expect("the payment is mined");
+    let (id, p) = (fx.id, fx.p.clone());
+    super::deliver(&fx.engine, &fx.session, id, move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.truncate_above(TIP).unwrap();
+            let block = super::block_with(vec![foreign(), p]);
+            let (hash, wallets) = (block.block_hash(), BTreeSet::from([id.0]));
+            wm.process_block_for_wallets(&block, hash, TIP + 1, &wallets)
+                .await;
+            wm.update_wallet_synced_height(&id.0, TIP + 1);
+        })
+    });
+    let new = fx.block().expect("the payment is mined again");
+    assert_ne!(old, new);
+    let named = || {
+        let appdb = Arc::clone(&fx.session.live().unwrap().appdb);
+        let marks = crate::fork_marks::load(&appdb, fx.id).unwrap();
+        marks.get(&fx.p.txid()).and_then(|m| m.block)
+    };
+    eventually("the mark names the new block", || named() == Some(new));
+    fx.assert_change_counted("in the session of the fork");
+    (fx.reopen(), new)
+}
+
+/// A payment marked with the block it is in is not abandoned, while the stored
+/// chain holds that block and nothing has put the payment back. A ChainLock
+/// does.
+#[test]
+fn a_payment_in_its_marked_block_is_not_abandoned() {
+    use crate::tx_actions::TxActionRefusal;
+    let (fx, block) = mined_again_in_the_forks_batch();
+    super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
+    super::own_spend_disk_tests::header_chain(&fx.session, &[(TIP + 1, block)]);
+    fx.assert_change_withheld("no ChainLock yet");
+    assert!(!fx.can_abandon(), "Abandon is offered");
+    let abandoned = (fx.engine).block_on(fx.session.abandon_transaction(fx.id, fx.p.txid()));
+    assert!(matches!(
+        abandoned,
+        Err(crate::EngineError::TxActionRefused(
+            TxActionRefusal::Confirmed
+        ))
+    ));
+    let dropped = fx.engine.block_on(fx.session.drop_unconfirmed(Some(fx.id)));
+    assert_eq!(dropped.unwrap(), 0);
+    fx.assert_change_withheld("nothing abandoned it");
+
+    super::deliver(&fx.engine, &fx.session, fx.id, |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.apply_chain_lock(dashcore::ChainLock {
+                block_height: TIP + 2,
+                block_hash: dashcore::BlockHash::from_byte_array([0x5a; 32]),
+                signature: dashcore::bls_sig_utils::BLSSignature::from([0; 96]),
+            });
+        })
+    });
+    fx.assert_change_counted("a ChainLock");
+    eventually("the mark goes", || !fx.marked());
+    fx.engine.block_on(fx.session.stop_spv()).unwrap();
+    fx.reopen().assert_change_counted("a restart");
+}
+
+/// Abandon stays the way out of a payment the stored chain does not hold in its
+/// block, with no peer to sync from: another block is there, or none is stored.
+#[test]
+fn a_payment_not_in_a_stored_block_can_be_abandoned_offline() {
+    let other = dashcore::BlockHash::from_byte_array([0xee; 32]);
+    for chain in [&[(TIP + 1, other)][..], &[]] {
+        let fx = forked_out();
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        let fx = fx.reopen();
+        super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
+        super::own_spend_disk_tests::header_chain(&fx.session, chain);
+        assert!(fx.can_abandon(), "Abandon is not offered");
+        (fx.engine)
+            .block_on(fx.session.abandon_transaction(fx.id, fx.p.txid()))
+            .unwrap();
+        assert_eq!(fx.status(), Some(TxStatusKind::Abandoned));
+        fx.engine.block_on(fx.session.stop_spv()).unwrap();
+    }
+}
