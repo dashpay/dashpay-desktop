@@ -24,7 +24,7 @@ import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
 import { paymentTotal, refusesFigures, routeErrorText, routeOpen, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
-import { usePaymentSyncHold } from "./usePaymentSyncHold";
+import { useSendHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
 import { ReviewedWalletPayee, walletPayeeSub } from "./WalletPayeeView";
 
@@ -176,7 +176,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
   const paidEarly = starting && !started ? paidIn(routes.data) : undefined;
   const route = started ? (routes.data?.find((r) => r.id === started.id) ?? started) : (paidEarly ?? null);
   // Step 1 pays the Dash wallet: with the sync off, nothing sees it land and step 2 never runs.
-  const { held: syncHeld, text: syncHold } = usePaymentSyncHold(walletId, quote.source !== "core" && result === null && !launching && route === null);
+  const { held: syncHeld, text: syncHold } = useSendHold(walletId, quote.source !== "core" && result === null && !launching && route === null);
   // The engine's refusal for the sync is the hold's to say while there is one, and over once the hold went.
   const held = useRef(false);
   useEffect(() => {

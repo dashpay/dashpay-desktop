@@ -6080,6 +6080,39 @@ fn a_window_is_not_charged_for_a_platform_move_a_rescan_refused() {
     assert_eq!(own.state, PlatformActivityState::Done);
 }
 
+/// What a payment's move was charged stays once it was signed and handed over,
+/// whatever its answer says and whether it came: it may have gone.
+#[test]
+fn a_window_stays_charged_for_a_platform_move_that_may_have_gone() {
+    use crate::platform::MovePurpose::Payment;
+    for act in [
+        Act::Lost,
+        Act::Unconfirmed,
+        Act::ExecutesUnanswered,
+        Act::Invalid,
+    ] {
+        let w = World::new();
+        w.net.fund(w.address(0), DASH / 4);
+        *w.f.s.platform.spv_state_in_tests.lock().unwrap() = Some(crate::SpvState::Running);
+        (w.f.s).rescan_in_tests(w.f.wallet, crate::platform::PaymentSync::Ready);
+        let (vault, full) = w.f.open_window();
+        let grant = w.f.window_grant(3 * DASH / 8);
+        let charged = vault.signing_window_remaining().unwrap();
+        assert!(charged < full);
+        w.net.then(act);
+        let (to, g) = (w.to.clone(), grant.clone());
+        let out = w.call(move |net, s, wallet, id| async move {
+            let ask = (WithdrawAmount::All, (to.as_str(), Payment), None);
+            move_to_core(&*net, &s, &wallet, id, ask, &g).await
+        });
+        // No error: the payment waits for it.
+        assert_ne!(out.unwrap().state, PlatformActivityState::Failed);
+        assert_eq!(w.net.sent.lock().unwrap().len(), 1, "it was handed over");
+        assert!(vault.grant_was_asked(&grant).is_err(), "used");
+        assert_eq!(vault.signing_window_remaining(), Some(charged));
+    }
+}
+
 /// A payment's move from the Platform balance to the Dash wallet is refused while
 /// the sync is not running, also where it stops during the call, before its grant
 /// is redeemed or anything is signed: the same grant pays once the sync runs. The

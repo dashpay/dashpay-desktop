@@ -41,6 +41,13 @@ async function reviewSend(page: Page, theme: Theme, source: "core" | "shielded" 
 }
 
 const hold = (page: Page) => page.getByTestId("pay-sync-hold");
+/** This wallet's scan of the chain is `behind` blocks short of the tip, or done (0). */
+const scanBehind = (page: Page, behind: number) =>
+  page.evaluate((behind) => {
+    const { world, emit } = window.__dwFixture!;
+    world.wallets[0].scanHeight = world.sync.tipHeight! - behind;
+    emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+  }, behind);
 
 for (const theme of FUNCTIONAL_THEMES) {
   for (const source of ["shielded", "platform"] as const) {
@@ -187,6 +194,21 @@ for (const source of ["shielded", "platform"] as const)
     }
     expect(await moves(page)).toEqual([]);
     await sync(page, "ready");
+    await expect(hold(page)).toHaveCount(0);
+    await authorize(page, go);
+    await expect(page.getByTestId("pay-route-sheet").getByRole("heading", { name: "Payment sent" })).toBeVisible({ timeout: 15_000 });
+  });
+
+for (const source of ["shielded", "platform"] as const)
+  test(`Send from ${source} waits for a restored wallet's first scan, and is sent once it is done`, async ({ page }) => {
+    await reviewSend(page, "light", source, "ready", () => scanBehind(page, 2_000));
+    const go = page.getByTestId("pay-route-go");
+    await expect(hold(page)).toHaveText(RESCANNING);
+    await expect(go).toBeDisabled();
+    await expect(go).toHaveAccessibleDescription(RESCANNING);
+    await expect(page.getByTestId("pay-route-back")).toBeEnabled();
+    expect(await moves(page)).toEqual([]);
+    await scanBehind(page, 0);
     await expect(hold(page)).toHaveCount(0);
     await authorize(page, go);
     await expect(page.getByTestId("pay-route-sheet").getByRole("heading", { name: "Payment sent" })).toBeVisible({ timeout: 15_000 });

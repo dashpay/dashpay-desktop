@@ -275,10 +275,6 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: the engine reads a grant's purpose to bind it to a lease",
     ),
     (
-        "Vault::grant_was_asked",
-        "internal: a write that hands over a username or tokens refuses a grant the signing window issued",
-    ),
-    (
         "Vault::return_window_charge",
         "internal: a Shielded move gives back to the signing window what it did not send",
     ),

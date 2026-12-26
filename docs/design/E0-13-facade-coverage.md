@@ -538,7 +538,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::grant_holds_key` | dw-vault/src/vault.rs | excluded (vault): internal: a Shielded move reads whether its grant holds its own key to set its ceiling of transitions |
 | `Vault::grant_identity_key_matches` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's contact-request writes ask it before they redeem a grant (DP2-02); the UI sees the refusal |
 | `Vault::grant_purpose` | dw-vault/src/vault.rs | excluded (vault): internal: the engine reads a grant's purpose to bind it to a lease |
-| `Vault::grant_was_asked` | dw-vault/src/vault.rs | excluded (vault): internal: a write that hands over a username or tokens refuses a grant the signing window issued |
+| `Vault::grant_was_asked` | dw-vault/src/vault.rs | `send_route_start` |
 | `Vault::has_wallet_mnemonic` | dw-vault/src/vault/compat.rs | excluded (vault): internal: `WalletSummary.hasMnemonic` reports it |
 | `Vault::has_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `WalletSummary.watchOnly` and `LockStatus.walletsWithSecrets` report it |
 | `Vault::hold_key` | dw-vault/src/vault.rs | excluded (vault): internal: key holds back the lease table's grants |

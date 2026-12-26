@@ -918,6 +918,7 @@ commands! {
         "NetworkSession::route_views",
         "NetworkSession::route_begin",
         "NetworkSession::route_note_step1",
+        "Vault::grant_was_asked",
         "DashPay::move_to_core",
         "DashPay::unshield_to_core"
     )]

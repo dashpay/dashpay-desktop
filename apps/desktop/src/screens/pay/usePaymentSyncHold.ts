@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useBackend, usePaymentSync } from "../../api/queries";
+import { useBackend, usePaymentSync, useWalletScanned } from "../../api/queries";
 import { t } from "../../i18n";
 import { paymentSyncText } from "./paymentSync";
 
@@ -49,4 +49,13 @@ export function usePaymentSyncHold(walletId: string, waits: boolean): SyncHold {
   if (state === undefined) return { held: true, text: null };
   const text = paymentSyncText(state, late);
   return { held: text !== null, text };
+}
+
+/** The same for Send's payment in two steps, which waits for the wallet's first scan too: the Dash its first step brings
+ * may not show before that, and the second one could not go. */
+export function useSendHold(walletId: string, waits: boolean): SyncHold {
+  const sync = usePaymentSyncHold(walletId, waits);
+  const scanned = useWalletScanned(walletId, waits);
+  if (!waits || sync.held || scanned) return sync;
+  return { held: true, text: scanned === undefined ? null : t("errors.stillSyncing") };
 }

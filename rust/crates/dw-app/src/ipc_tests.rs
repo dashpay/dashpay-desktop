@@ -4300,6 +4300,47 @@ fn send_routes_over_ipc() {
     );
 }
 
+/// A refused step 1 surely left nothing while its approval was not used, or
+/// when the engine's last look before the move refused it. Once the
+/// approval was used, or is gone, nobody can tell from it.
+#[test]
+fn a_refused_first_step_left_nothing_while_its_approval_is_unused() {
+    use crate::api::identity::send_route::nothing_left;
+    use crate::error::{EngineCode, ErrorCode, PlatformCode};
+    use tauri::Manager;
+
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+    let approval = demo.ok(
+        "authorize",
+        json!({
+            "purpose": { "kind": "platformOp", "maxDuffs": 1000, "maxCredits": "1000" },
+            "walletId": wallet,
+            "credential": { "kind": "unencrypted" },
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session =
+        tauri::async_runtime::block_on(demo.app.state::<crate::state::AppState>().session())
+            .unwrap();
+    let vault = session.vault();
+    let left = |code| nothing_left(vault, &approval, code);
+    let behind = ErrorCode::Platform(PlatformCode::SyncNotReady);
+    assert!(left(EngineCode::InvalidArgument.into()));
+    assert!(left(behind));
+    let id = crate::state::parse_wallet_id(wallet.as_str().unwrap()).unwrap();
+    vault
+        .redeem_grant(&approval, dw_vault::GrantKind::PlatformOp, Some(&id.0))
+        .unwrap();
+    assert!(!left(EngineCode::InvalidArgument.into()));
+    assert!(!left(ErrorCode::Platform(PlatformCode::BroadcastUnknown)));
+    assert!(left(behind));
+}
+
 #[test]
 fn backup_and_import_commands_open_only_dialog_chosen_or_listed_paths() {
     use std::sync::Mutex;

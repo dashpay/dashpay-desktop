@@ -4327,6 +4327,16 @@ fn hooked_wallet_of(fx: &Fixture, notes: Vec<ShieldedNote>) -> Arc<FakeShielded>
     lib
 }
 
+/// A rescan begins and the sync stops as soon as something was handed over.
+fn rescans_once_sent(fx: &Fixture, lib: &FakeShielded) {
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    *lib.probe.lock().unwrap() = Some(Box::new(move || {
+        s.rescan_in_tests(wallet, PaymentSync::Rescanning);
+        *s.platform.spv_state_in_tests.lock().unwrap() = Some(crate::SpvState::Stopped);
+        true
+    }));
+}
+
 /// Nothing of a payment's move left the wallet or stands in its way.
 fn nothing_left(fx: &Fixture, lib: &FakeShielded) {
     assert!(lib.spent().is_empty(), "nothing was sent");
@@ -4457,6 +4467,69 @@ fn a_window_is_not_charged_for_a_move_a_rescan_refused() {
             let paid = start_payment(&fx, &lib, To::Core, credits, &fx.window_grant(3 * DASH / 8));
             assert_eq!(paid.unwrap().view.transitions > 1, credits == several);
         }
+    }
+}
+
+/// A Send's first step whose answer was lost may have gone: its approval is
+/// used, all it was charged stays, and a rescan that begins once it left does
+/// not make its refusal one that says nothing went.
+#[test]
+fn a_window_stays_charged_for_a_first_step_whose_answer_was_lost() {
+    let fx = Fixture::new(0);
+    let (vault, full) = fx.open_window();
+    let lib = hooked_wallet_of(&fx, (1..=9).map(|n| note(n, DASH / 24)).collect());
+    sync_is(&fx, crate::SpvState::Running);
+    rescan_is(&fx, PaymentSync::Ready);
+    // The library keeps no record of it, and the engine's marker finds nothing new to name.
+    lib.loses_record.store(true, Ordering::SeqCst);
+    lib.reserved.lock().unwrap().extend(reserved(0));
+    lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        operation: "withdraw",
+        reason: "proof fetch failed".into(),
+    });
+    rescans_once_sent(&fx, &lib);
+    let grant = fx.window_grant(3 * DASH / 8);
+    let charged = vault.signing_window_remaining().unwrap();
+    assert!(charged < full);
+    let (wallet, g) = (fx.wallet, grant.clone());
+    let lost = run(&fx, &lib, move |s, lib| async move {
+        let ask = (true, crate::platform::MovePurpose::Payment);
+        code(pool::unshield(&s, wallet, &*lib, DASH / 8, None, &g, ask).await)
+    });
+    assert_eq!(lost, "platform.broadcast_unknown");
+    assert_eq!(lib.spent().len(), 1, "it was handed over");
+    assert!(vault.grant_was_asked(&grant).is_err(), "used");
+    assert_eq!(vault.signing_window_remaining(), Some(charged));
+}
+
+/// Where the first part of a payment's move went, what it took stays charged,
+/// whatever becomes of the next: only what was never signed comes back. A
+/// rescan and a stopped sync are no refusal of a later part.
+#[test]
+fn a_window_stays_charged_for_the_parts_that_went() {
+    for refused in [true, false] {
+        let fx = Fixture::new(0);
+        let (vault, full) = fx.open_window();
+        let lib = hooked_wallet_of(&fx, (1..=9).map(|n| note(n, DASH / 24)).collect());
+        sync_is(&fx, crate::SpvState::Running);
+        rescan_is(&fx, PaymentSync::Ready);
+        rescans_once_sent(&fx, &lib);
+        if refused {
+            let e = PlatformWalletError::ShieldedBuildError("x".into());
+            *lib.fail_at.lock().unwrap() = Some((1, e));
+        }
+        let all = 9 * (DASH / 24);
+        let grant = fx.window_grant(all);
+        let charged = vault.signing_window_remaining().unwrap();
+        let ran = start_payment(&fx, &lib, To::Core, all - wfee(6) - wfee(3), &grant).unwrap();
+        assert!(vault.grant_was_asked(&grant).is_err(), "used");
+        assert_eq!(lib.spent().len(), 2, "both were asked for");
+        let rest = ran.view.remaining_credits;
+        assert_eq!(ran.view.state == State::Unfinished, refused);
+        assert_eq!(rest > 0, refused);
+        let left = vault.signing_window_remaining().unwrap();
+        assert_eq!(left, charged + rest / 1000);
+        assert!(left < full, "the part that went stays charged");
     }
 }
 

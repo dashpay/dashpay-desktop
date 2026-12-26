@@ -486,6 +486,7 @@ pub(crate) async fn start(
     };
     let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
     let id = record.id.clone();
+    let approval = grant.clone();
     let moved = match source {
         SendRouteSource::Platform => dashpay
             .move_to_core(
@@ -527,8 +528,8 @@ pub(crate) async fn start(
         Ok(None) => Ok(()),
         Err(e) => {
             // Refused before anything left the wallet: no evidence is needed that nothing moved.
-            if e.code == ErrorCode::Platform(PlatformCode::SyncNotReady) {
-                let code = PlatformCode::SyncNotReady.as_str().into();
+            if nothing_left(session.vault(), &approval, e.code) {
+                let code = e.code.as_str().into();
                 let noted = session.route_note_step1(wallet, &id, RouteStep1::Refused { code });
                 if let Err(e) = noted.await {
                     tracing::warn!(error = %e, "a refused two-step payment was not noted");
@@ -540,6 +541,13 @@ pub(crate) async fn start(
     drop(running);
     outcome?;
     view_of(session, dashpay, wallet, &id).await
+}
+
+/// Whether step 1, refused with `code`, surely left nothing: its approval is still there to use, or the engine's last
+/// look before the move leaves refused it.
+pub(crate) fn nothing_left(vault: &dw_vault::Vault, approval: &str, code: ErrorCode) -> bool {
+    code == ErrorCode::Platform(PlatformCode::SyncNotReady)
+        || vault.grant_was_asked(approval).is_ok()
 }
 
 /// `sendRouteFinish`: step 2 under `grant` (a `payment` grant for the route's payment).
