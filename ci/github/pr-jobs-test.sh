@@ -21,7 +21,7 @@ printf 'platform = { git = "https://github.com/o/platform", rev = "1" }\nserde =
 printf 'fn a() {}\n/// What the fee source keeps: the band.\n    bound: (1, 2),\nfn fee_source() { fee_source_value }\nfn label() {}\n' > "$moves"
 echo x | tee apps/desktop/src/styles/app.css apps/desktop/src/screens/Home.tsx apps/desktop/src/api/generated/commands.ts docs/ci.md \
   apps/desktop/README.md apps/desktop/vite.config.ts \
-  apps/desktop/e2e/{home.spec.ts,axe.ts,spec-{1,2,3,4}.spec.ts,mobile/{home.spec,phone}.ts,visual.spec.ts-snapshots/home.png} apps/desktop/playwright.config.ts \
+  apps/desktop/e2e/{home.spec.ts,axe.ts,spec-{1,2,3,4}.spec.ts,mobile/{home.spec,phone}.ts,visual.spec.ts-snapshots/home.png} apps/desktop/playwright.config.ts ci/github/playwright-seconds.txt \
   docs/contracts/a.md ci/a.sh ci/github/{release-a,rustc-one-large}.sh .github/workflows/{ci,nightly}.yml \
   apps/desktop/src/fixture/{handlers.ts,vectors/a.json} docs/release/{NOTES.md,release-key.asc} rust/crates/dw-units/{src/lib.rs,data.md} \
   rust/crates/{dw-uri/testdata/link-corpus,dw-engine/tests/fixtures/mg07}/a \
@@ -121,6 +121,7 @@ expect_pair "a spec and renderer run targeted UI tests" "ui=true ui_mode=targete
 expect "a removed UI test runs the full suite" "ui=true ui_mode=full" $e2e/home.spec.ts -
 expect "so does a helper of theirs with the full suite" "ui=true ui_mode=full" $e2e/axe.ts 's/x/y/'
 expect "so does their configuration with the full suite" "ui=true ui_mode=full" apps/desktop/playwright.config.ts 's/x/y/'
+expect "so do the seconds its shards are shared out by" "ui=true ui_mode=full" ci/github/playwright-seconds.txt 's/x/y/'
 expect "a phone test does not: that suite skips it" "renderer=true ui=false ui_mode=none" $e2e/mobile/home.spec.ts 's/x/y/'
 expect "a phone helper does: the suite imports some" "ui=true ui_mode=full" $e2e/mobile/phone.ts 's/x/y/'
 expect "a screenshot does not: only the nightly compares" "renderer=true ui=false ui_mode=none" $e2e/visual.spec.ts-snapshots/home.png 's/x/y/'

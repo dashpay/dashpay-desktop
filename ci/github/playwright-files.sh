@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Select the Chromium Playwright files for a workflow shard. Full runs assign files by descending byte size to the
-# currently lightest shard. That keeps large specs from landing together, while smoke-plus-targeted runs stay small.
+# Select the Chromium Playwright files for a workflow shard. Full runs assign files, longest first, to the currently
+# lightest shard, by the seconds in playwright-seconds.txt: a spec's size says little about its time. A spec that is
+# not listed there counts by its size, at the listed ones' average. Smoke-plus-targeted runs stay small.
 set -euo pipefail
 
 mode=${1:?mode}
@@ -41,6 +42,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for ((i = 1; i <= shards; i++)); do : > "$tmp/$i"; done
 
+declare -A seconds=()
+listed="$repo/ci/github/playwright-seconds.txt"
+if [[ -f $listed ]]; then
+  while read -r took file || [[ -n ${took:-} ]]; do
+    if [[ $took =~ ^[0-9]+$ && -n $file ]]; then seconds[$file]=$took; fi
+  done < "$listed"
+fi
+
 declare -a weights
 for ((i = 1; i <= shards; i++)); do weights[i]=0; done
 sizes=$(
@@ -52,12 +61,21 @@ sizes=$(
     sort -nr -k1,1 -k2,2
 ) || { echo "::error::Playwright file listing failed" >&2; exit 2; }
 [[ -n $sizes ]] || { echo "::error::Playwright file listing is empty" >&2; exit 2; }
+bytes=0 spent=0
 while read -r size file; do
+  if [[ -n ${seconds[$file]:-} ]]; then bytes=$((bytes + size)) spent=$((spent + seconds[$file])); fi
+done <<< "$sizes"
+((spent > 0 && bytes > 0)) || bytes=1 spent=1
+# In milliseconds, so that a small unlisted spec still weighs something.
+costs=$(while read -r size file; do
+  if [[ -n ${seconds[$file]:-} ]]; then echo "$((seconds[$file] * 1000)) $file"; else echo "$((size * spent * 1000 / bytes)) $file"; fi
+done <<< "$sizes" | sort -nr -k1,1 -k2,2)
+while read -r cost file; do
   lightest=1
   for ((i = 2; i <= shards; i++)); do
     (( weights[i] < weights[lightest] )) && lightest=$i
   done
   printf '%s\n' "$file" >> "$tmp/$lightest"
-  weights[lightest]=$((weights[lightest] + size))
-done <<< "$sizes"
+  weights[lightest]=$((weights[lightest] + cost))
+done <<< "$costs"
 cat "$tmp/$shard"

@@ -74,7 +74,7 @@ set_ui_mode() {
 }
 ui_path_mode() {
   case $1 in
-    apps/desktop/playwright.config.ts|apps/desktop/vite.config.ts|.github/workflows/ui.yml|.github/workflows/playwright.yml|ci/github/pr-jobs.sh|ci/github/playwright-files.sh)
+    apps/desktop/playwright.config.ts|apps/desktop/vite.config.ts|.github/workflows/ui.yml|.github/workflows/playwright.yml|ci/github/pr-jobs.sh|ci/github/playwright-files.sh|ci/github/playwright-seconds.txt)
       echo full ;;
     apps/desktop/src/styles/*|apps/desktop/src/fixture/*|apps/desktop/src/screens/*)
       echo targeted ;;

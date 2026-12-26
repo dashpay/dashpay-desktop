@@ -24,6 +24,24 @@ cat "$work"/shard-* | sort > "$work/all"
 diff -u "$work/expected" "$work/all"
 echo "ok: full shards cover each desktop spec once"
 
+mkdir -p "$work/seconds/apps/desktop/e2e" "$work/seconds/ci/github"
+cp "$selector" "$work/seconds/ci/github/playwright-files.sh"
+printf '# a comment\n90 e2e/slow.spec.ts\n40 e2e/big.spec.ts\n40 e2e/other.spec.ts\n500 e2e/removed.spec.ts\n' \
+  > "$work/seconds/ci/github/playwright-seconds.txt"
+printf 'x' > "$work/seconds/apps/desktop/e2e/slow.spec.ts"
+for spec in big other; do head -c 1000 /dev/zero > "$work/seconds/apps/desktop/e2e/$spec.spec.ts"; done
+head -c 100 /dev/zero > "$work/seconds/apps/desktop/e2e/unlisted.spec.ts"
+git -C "$work/seconds" init -q
+split=""
+for shard in 1 2; do
+  split+=$(cd "$work/seconds/apps/desktop" && env -u GITHUB_WORKSPACE ../../ci/github/playwright-files.sh full "$shard" 2 | tr '\n' ' ')"|"
+done
+[[ "$split" == "e2e/slow.spec.ts |e2e/other.spec.ts e2e/big.spec.ts e2e/unlisted.spec.ts |" ]] || {
+  echo "FAIL: shards by seconds were '$split'" >&2
+  exit 1
+}
+echo "ok: a full run shares out the listed seconds, and an unlisted spec by its size"
+
 mkdir -p "$work/repo/apps/desktop/e2e/mobile" "$work/repo/ci/github"
 cp "$selector" "$work/repo/ci/github/playwright-files.sh"
 cd "$work/repo"
