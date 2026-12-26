@@ -11,7 +11,7 @@
 #   build, tests  the tag's Release run, full CI and Nightly on its commit; starts what is missing. A failed build is
 #                 re-run once: its downloads fail now and then. Failed tests are for a person to look at, and so is
 #                 whatever somebody cancelled
-#   windows       STOP: the Windows signature, by whoever holds the key (windows-signature.sh)
+#   windows       STOP: the Windows signature, unless --azure selects the approved Azure Artifact Signing path
 #   sign          starts the signing run. STOP: the second account's approval
 #   publish       the pre-release under test; started again up to twice, since it continues where it stopped
 #   apps          the app tests of the published files on macOS, Windows and Linux
@@ -24,12 +24,13 @@
 # Exit codes: 0 released and the updates tested, 10 waiting for a run, 11 a person is needed, 1 something failed.
 set -euo pipefail
 
-tag='' repo='' commit='' wait_for_it=0 again='' args=("$@")
+tag='' repo='' commit='' wait_for_it=0 again='' azure=0 args=("$@")
 while (($#)); do
   case "$1" in
     --repo) repo=${2:?}; shift 2 ;;
     --commit) commit=${2:?}; shift 2 ;;
     --again) again=${2:?}; shift 2 ;;
+    --azure) azure=1; shift ;;
     --wait) wait_for_it=1; shift ;;
     v*) tag=$1; shift ;;
     *) echo "ship: unknown option: $1" >&2; exit 1 ;;
@@ -54,6 +55,7 @@ if ((wait_for_it)); then
     ((rc == 10)) || exit "$rc"
     # --again and --commit are for the first pass only.
     passes=("$tag" --repo "$repo")
+    ((azure)) && passes+=(--azure)
     sleep "${DW_POLL_SECONDS:-300}"
   done
 fi
@@ -207,7 +209,8 @@ if [[ -z "$release" ]]; then
       { [[ $? -eq 44 ]] || exit 1; stop 10 "GitHub names commit $win on detached-sigs/$tag, but does not show its files yet"; }
     [[ "$found" == 1 ]] || win=
   fi
-  if ((built)) && [[ -z "$win" ]]; then
+  ((azure)) && win=
+  if ((built && !azure)) && [[ -z "$win" ]]; then
     ((!${#waiting[@]})) || say "waiting for ${waiting[*]}"
     stop 11 "the Windows signature is missing. On the machine with the key, from an up-to-date main:
   ci/release/windows-signature.sh $tag --run-id $build --repo $repo"
@@ -221,14 +224,17 @@ if [[ -z "$release" ]]; then
   read -r status conclusion signed _ title <<< "$line"
   if [[ -z "${signed:-}" || "$again" == sign && "$status" == completed ]]; then
     require_no_hold
+    win_input=$win
+    ((azure)) && win_input=
     start "the signing run" release-sign-stable.yml main "event=workflow_dispatch&branch=main" "$signing" "${signed:-}" \
-      -f tag="$tag" -f tag_sha="$sha" -f release_run_id="$build" -f windows_sig_ref="$win" -f route=prerelease
+      -f tag="$tag" -f tag_sha="$sha" -f release_run_id="$build" -f windows_sig_ref="$win_input" -f route=prerelease
     stop 11 "it needs the approval of the second account, for commit $sha. Its list: docs/release/STABLE-SIGNING.md, \"What the approver checks\""
   fi
   [[ "$title" == *" for a pre-release, build $build, Windows signature "* ]] ||
     stop 1 "the signing run is for another build than $build: $(url "$signed"). Reject it if it still waits. To sign this build: --again sign"
-  [[ "$title" == *", Windows signature $win" ]] ||
-    say "the signing run names another Windows signature than the newest one, $win. To use that one, the run must have ended: --again sign"
+  expected_win=${win:-Azure Artifact Signing}
+  [[ "$title" == *", Windows signature $expected_win" ]] ||
+    say "the signing run names another Windows signature than the expected $expected_win. To use that one, the run must have ended: --again sign"
   if [[ "$status" == waiting ]]; then
     require_no_hold
     stop 11 "the signing run waits for the approval of the second account, for commit $sha: $(url "$signed")"

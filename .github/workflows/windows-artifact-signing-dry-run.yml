@@ -1,0 +1,117 @@
+# Exercise the Azure Artifact Signing enrollment on a main build without creating a release or detached signature.
+# The input names a successful Release run on main whose dist-windows artifact contains the unsigned installer.
+name: Windows Artifact Signing dry run
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: "Actions run ID of a successful Release workflow run on main"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  sign-test-installer:
+    name: Sign a main-build installer with the Azure test profile
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Refuse every ref except main
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') {
+            throw "Dispatch this workflow on main (got $env:GITHUB_REF)."
+          }
+          if ($env:INPUT_RUN_ID -notmatch '^[0-9]+$') {
+            throw "release_run_id must be numeric."
+          }
+        env:
+          INPUT_RUN_ID: ${{ inputs.release_run_id }}
+      - name: Download the main-build Windows artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.release_run_id }}
+        run: |
+          run_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          [[ "$(jq -r .path <<<"$run_json")" == ".github/workflows/release.yml" ]] || { echo "::error::release_run_id must use .github/workflows/release.yml" >&2; exit 1; }
+          [[ "$(jq -r .head_branch <<<"$run_json")" == "main" ]] || { echo "::error::release_run_id must be a main run" >&2; exit 1; }
+          [[ "$(jq -r .head_repository.full_name <<<"$run_json")" == "$GITHUB_REPOSITORY" ]] || { echo "::error::release_run_id must belong to $GITHUB_REPOSITORY" >&2; exit 1; }
+          [[ "$(jq -r .event <<<"$run_json")" == "schedule" || "$(jq -r .event <<<"$run_json")" == "workflow_dispatch" ]] || {
+            echo "::error::release_run_id must be a scheduled or manually dispatched Release run" >&2
+            exit 1
+          }
+          [[ "$(jq -r .status <<<"$run_json")" == "completed" && "$(jq -r .conclusion <<<"$run_json")" == "success" ]] || {
+            echo "::error::release_run_id must be a successful completed Release run" >&2
+            exit 1
+          }
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name dist-windows --dir "$RUNNER_TEMP/dist"
+          mapfile -t installers < <(find "$RUNNER_TEMP/dist" -type f -iname '*.exe' -print)
+          [[ "${#installers[@]}" == 1 ]] || { echo "::error::dist-windows must contain exactly one .exe" >&2; exit 1; }
+          echo "INSTALLER=${installers[0]}" >> "$GITHUB_ENV"
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@053f7285eb20bf5469ef084617b0b24d3cec53fc # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_TEST_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TEST_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_TEST_SUBSCRIPTION_ID }}
+      - name: Sign the test installer with Artifact Signing
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_TEST_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_TEST_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_TEST_SIGNING_PROFILE }}
+          files: ${{ env.INSTALLER }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: DashPay Desktop main-build Artifact Signing enrollment test
+          description-url: https://github.com/dashpay/dashpay-desktop
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify the signed test installer
+        run: |
+          $signature = Get-AuthenticodeSignature -FilePath $env:INSTALLER
+          if ($null -eq $signature.SignerCertificate) {
+            throw "Artifact Signing returned no signer certificate: $($signature.StatusMessage)"
+          }
+          $eku = $signature.SignerCertificate.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId }
+          if ($eku -notcontains '1.3.6.1.5.5.7.3.3') {
+            throw "The signer certificate has no Code Signing EKU"
+          }
+          if ($signature.Status -eq 'UnknownError') {
+            $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+            $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+            $chain.Build($signature.SignerCertificate) | Out-Null
+            $chainFlags = $chain.ChainStatus | ForEach-Object { $_.Status.ToString() }
+            $allowedChainFlags = @('UntrustedRoot', 'PartialChain')
+            if ($signature.SignerCertificate.NotAfter -lt (Get-Date) -or
+                $chainFlags.Count -eq 0 -or
+                ($chainFlags | Where-Object { $_ -notin $allowedChainFlags }).Count -gt 0) {
+              throw "Artifact Signing returned an untrusted certificate with an unexpected chain: $($signature.StatusMessage) [$($chainFlags -join ', ')]"
+            }
+          } elseif ($signature.Status -ne 'Valid') {
+            throw "Artifact Signing returned unexpected status $($signature.Status): $($signature.StatusMessage)"
+          }
+          if ($null -eq $signature.TimeStamperCertificate) {
+            throw "Artifact Signing returned no timestamp certificate"
+          }
+          Write-Host "Artifact Signing status: $($signature.Status) ($($signature.StatusMessage))"
+          $signature | Format-List Status, SignerCertificate, TimeStamperCertificate

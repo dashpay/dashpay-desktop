@@ -190,12 +190,13 @@ reaches signing secrets, CI's Apple credentials):
      when an unsigned pre-1.0 stable tag is explicitly intended.
 3. A tag does not touch `continuous` or the per-build releases of `main`.
 4. **Signed stable release publishing ([`SIGNING.md`](SIGNING.md)):** no Windows or PGP private key lives in GitHub
-   Actions; CI's Apple Developer ID (`release-signing`) signs the macOS app. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
+   Actions; CI's Apple Developer ID (`release-signing`) signs the macOS app and Azure Artifact Signing signs the Windows
+   installer through OIDC in the approved `stable-signing` job. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
    `docs/release/release-backup-key.asc`) live in this repository at the tag and fail closed until populated. On
    stable `vX.Y.Z` tags, CI embeds only the stable update manifest URL (`DW_ENABLE_UPDATER=1`; the two OpenPGP keys
    are pinned from `docs/release/`). The release signer takes CI's macOS signature (`ci/release/fetch-ci-macos.sh`;
    with `DW_STABLE_MACOS_LOCAL=1`, Dash Core Developer ID + `notarytool`/`stapler` on the Mac), signs locally on macOS
-   (YubiKey Authenticode via `osslsigncode`, and the release PGP key), stores the detached
+   (the release PGP key, and the YubiKey Authenticode fallback when Azure is unavailable), stores the detached
    signatures on this repository's branch `detached-sigs/<tag>`, and runs `.github/workflows/release-publish-signed.yml` (on
    `--ref vX.Y.Z` in the secret-less `release` environment). That attaches and verifies every signature against
    the exact attested unsigned build and publishes all **12** final assets (all attested):
@@ -215,7 +216,7 @@ reaches signing secrets, CI's Apple credentials):
 
 | Location | Kind | Used by | Purpose | Without it |
 |---|---|---|---|---|
-| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex `pgp_fingerprint` and `pgp_backup_fingerprint`, 10-char `apple_team_id`, and `windows_leaf_sha256` (`sha256:<64-hex>`) via reviewed PR | Fails closed (placeholders rejected) |
+| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex PGP fingerprints, 10-char `apple_team_id`, and either Azure `windows_signer` (organization and EKU) or the YubiKey `windows_leaf_sha256` via reviewed PR | Fails closed (placeholders rejected) |
 | `docs/release/release-backup-key.asc` | repo file (at tag) | stable builds, `sign-stable-release.sh` | The backup key, which stable apps also accept on an update manifest; never verifies `SHA256SUMS.asc` | Only the release key signs manifests |
 | `docs/release/release-key.asc` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml` | Pinned armored PGP release public key (never loaded from `detached-sigs/<tag>`). A candidate signed in CI is checked against `ci_pgp_fingerprint` and `docs/release/ci-release-key.asc` instead, a separate key that never verifies a stable release ([`CI-SIGNING.md`](CI-SIGNING.md)) | Fails closed |
 | `environment: release` | GitHub environment (0 secrets) | `release-publish-signed.yml` | Restricts signed-publish runs to `v*` tags | Manual workflow protection only |

@@ -131,6 +131,7 @@ on:
       - .github/workflows/release-publish-signed.yml
       - .github/workflows/release-sign.yml
       - .github/workflows/release-sign-stable.yml
+      - .github/workflows/windows-artifact-signing-dry-run.yml
       - ci/**
       - docs/release/*-notes.md
       - scripts/sign-stable-release*.sh
@@ -199,6 +200,7 @@ jobs:
       - run: ci/github/android-sign-test.sh
       - run: scripts/sign-stable-release-test.sh
       - run: ci/github/workflow-lint-test.sh
+      - run: ci/github/windows-artifact-signing-test.sh
       - run: ci/github/linux-host-deps-test.sh
       - run: ci/github/linux-glibc-floor-test.sh
       - run: ci/github/webkitgtk-build-test.sh

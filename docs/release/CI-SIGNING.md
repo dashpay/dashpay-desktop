@@ -139,7 +139,7 @@ signing the tag ([`RC-SIGNING.md`](RC-SIGNING.md) section 3) and every stable re
 export GNUPGHOME=$(mktemp -d)
 gpg --quick-generate-key "DashPay Desktop candidate signing (CI) <you@example.org>" ed25519 sign 2y   # asks for a new passphrase
 CI_FPR=$(gpg --list-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
-gpg --armor --export "$CI_FPR" > ci-release-key.asc && echo "$CI_FPR"          # both are public: step 5
+gpg --armor --export "$CI_FPR" > ci-release-key.asc && echo "$CI_FPR"          # both are public: step 6
 
 # Before anything is uploaded or deleted: what lets you revoke or re-install this key without GitHub.
 BACKUP=<a directory on the offline medium that holds your other signing material>
@@ -160,7 +160,33 @@ gpgconf --kill all && rm -rf "$GNUPGHOME" && unset GNUPGHOME
 Do not certify this key with your own. A certification would make gpg show CI's key as valid to everyone who
 trusts yours, and only the fingerprint would then tell a candidate's signature from a release's.
 
-### 4. Windows: the YubiKey stays where it is (10 minutes, once)
+### 4. Windows: Azure Artifact Signing for stable releases
+
+Stable signing defaults to Azure Artifact Signing in `release-sign-stable.yml`. The signing job runs from `main`, waits
+for the `stable-signing` approval, and uses GitHub's OIDC token. It stores no Azure password or certificate in GitHub.
+The production service principal has the **Artifact Signing Certificate Profile Signer** role only on the production
+profile. The dry-run service principal has that role only on the test profile.
+The exact Azure enrollment steps and the values the DCG representative must return are in the final checklist in this
+document's companion issue, #2727.
+
+The repository owner supplies the returned identifiers as GitHub variables after enrollment:
+
+- `AZURE_PROD_CLIENT_ID`, `AZURE_PROD_TENANT_ID` and `AZURE_PROD_SUBSCRIPTION_ID` in the `stable-signing` environment;
+- `AZURE_PROD_SIGNING_ENDPOINT`, `AZURE_PROD_SIGNING_ACCOUNT` and `AZURE_PROD_SIGNING_PROFILE` in the `stable-signing` environment;
+- `AZURE_TEST_CLIENT_ID`, `AZURE_TEST_TENANT_ID`, `AZURE_TEST_SUBSCRIPTION_ID`, `AZURE_TEST_SIGNING_ENDPOINT`,
+  `AZURE_TEST_SIGNING_ACCOUNT` and `AZURE_TEST_SIGNING_PROFILE` at repository scope for
+  [`windows-artifact-signing-dry-run.yml`](../../.github/workflows/windows-artifact-signing-dry-run.yml).
+
+Run the dry-run workflow on `main` with the run ID of a successful main `Release` run. It signs that run's installer with
+the test profile, verifies the Authenticode signer and timestamp, and creates no release. Do this before using Azure for
+a stable tag.
+
+Azure issues a new leaf certificate regularly. Step 4 of the stable rollout therefore waits for the first signed
+installer. Pin the organization (`O=`) and Azure identity EKU in `docs/release/signing-identities.json`, and commit the
+Microsoft Identity Verification Root Certificate Authority 2020 in `docs/release/windows-ca.pem`, in a separate pull
+request. Until that pull request is in the tag, use the YubiKey fallback below.
+
+### 5. Windows fallback: the YubiKey stays where it is (10 minutes, once)
 
 CI holds nothing for Windows. A code-signing key issued today must live in certified hardware, so the installer is
 signed on the YubiKey as in [`RC-SIGNING.md`](RC-SIGNING.md), and CI takes that signature from this repository's
@@ -168,9 +194,9 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
 
 - the tools and the YubiKey's PKCS#11 details ([section 2](RC-SIGNING.md#2-one-time-setup-on-the-signers-mac),
   "Tools" and "YubiKey PIV");
-- the certificate's SHA-256 for step 5, the `WIN_LEAF` line of that checklist's item a.
+- the certificate's SHA-256 for step 6, the `WIN_LEAF` line of that checklist's item a.
 
-### 5. Pin the public identities (one pull request to `main`, before the tag)
+### 6. Pin the public identities (one pull request to `main`, before the tag)
 
 `release-publish-signed.yml` reads these from the tagged commit, and placeholders fail closed.
 `docs/release/signing-identities.json`:
@@ -181,17 +207,22 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
   "pgp_fingerprint": "<your release key's, as it is today: it signs the tag and stable releases>",
   "ci_pgp_fingerprint": "<40 hex, CI's key from step 3>",
   "apple_team_id": "<10 characters, in parentheses in the Developer ID identity's name>",
-  "windows_leaf_sha256": "sha256:<64 lower-case hex, the YubiKey's certificate from step 4>"
+  "windows_signer": {
+    "organization": "<the Azure certificate's exact O= value>",
+    "eku": "<the identity-specific 1.3.6.1.4.1.311.97.... EKU>"
+  }
 }
 ```
+
+For the YubiKey fallback, use `windows_leaf_sha256` instead of `windows_signer`.
 
 - `docs/release/ci-release-key.asc`: the file from step 3. `pgp_fingerprint` and `release-key.asc` stay your own
   release key's and are not read for a candidate signed in CI; the two fingerprints must be two different keys,
   and `release-key.asc` must not carry a subkey that CI holds.
-- `docs/release/windows-ca.pem` (optional): the roots of the Windows certificate's CA. While it holds no
-  certificate, the checks use Homebrew's CA bundle.
+- `docs/release/windows-ca.pem`: the Microsoft Identity Verification Root Certificate Authority 2020 for Azure, or the
+  root and intermediate certificates for the YubiKey fallback. Azure requires this file.
 
-### 6. Android: the candidate APK key (10 minutes, optional)
+### 7. Android: the candidate APK key (10 minutes, optional)
 
 Without it, candidates publish no APK and say so. With it, every candidate carries an APK that testers can install
 over the previous one. Create the PKCS12 keystore and back it up offline before anything else: a lost key forces every
@@ -200,7 +231,7 @@ certificate in the repository variable `DW_ANDROID_RC_CERT_SHA256` (required: wi
 
 ## Each candidate
 
-1. The version bump, the notes and the pins of step 5 are on `main`, and `DW_SIGN_RC` is `1`
+1. The version bump, the notes and the pins of step 6 are on `main`, and `DW_SIGN_RC` is `1`
    ([`RC-SIGNING.md`](RC-SIGNING.md) section 1). Push the tag and wait for its Release run
    ([`RC-SIGNING.md`](RC-SIGNING.md) section 3). It ends with the notice that the tag holds unsigned binaries.
 2. Sign the Windows installer on the Mac with the YubiKey and push the signature. The PKCS#11 module and the
@@ -291,10 +322,10 @@ release-script tests use the same setup to exercise detached-signature verificat
   still be signed with it. A workflow that names a deleted environment creates it
   again without its rules, but with nothing in it.
 
-## Appendix: a cloud-held Windows key (not set up)
+## Appendix: a cloud-held Windows key
 
-Nothing above needs this, and `release-sign.yml` has no step for it. It is here because the scripts already carry
-the parts, should the YubiKey ever stop being the place for the Windows key:
+The stable workflow uses these scripts for Azure. They also carry the parts needed for other cloud-held keys, should
+the YubiKey ever stop being the place for the Windows key:
 
 - `ci/release/sign-windows.sh --jsign-jar` signs through [jsign](https://ebourg.github.io/jsign/), which speaks to
   Azure Artifact Signing (`TRUSTEDSIGNING`), DigiCert KeyLocker (`DIGICERTONE`), SSL.com eSigner (`ESIGNER`), Azure
@@ -303,8 +334,5 @@ the parts, should the YubiKey ever stop being the place for the Windows key:
   new certificate every day, so it is pinned by `windows_signer` instead (the organization, and the EKU Microsoft
   assigns to one validated identity), under roots in `docs/release/windows-ca.pem`;
   `ci/github/windows-verify-pinned.sh` then also requires a verified timestamp.
-- What it would take: an account with the service (Azure quotes 1 to 30 business days to validate an
-  organization), a step in `release-sign.yml` that signs in and runs `sign-windows.sh`, and a first live run to
-  prove it. For Azure the sign-in would be GitHub's OIDC token, whose subject for this repository carries numeric
-  IDs. Read it with
-  `gh api repos/dashpay/dashpay-desktop/actions/oidc/customization/sub --jq .sub_claim_prefix`.
+- The stable workflow's default path signs in with the repository's OIDC token, runs `sign-windows.sh` with a SHA-pinned
+  jsign release, and verifies the detached signature before the stable PGP key is imported.

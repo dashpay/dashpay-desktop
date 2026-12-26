@@ -11,7 +11,7 @@ checksums or the update manifest on their own machine, this page wins. The owner
 | `SHA256SUMS.asc` and the stable update manifest | the stable release key, `ECD49C103E7D3D731285265B0A6C10C8E8E3EF6E` (`pgp_fingerprint`) | the `stable-signing` environment, nowhere else: GitHub never shows a secret again, and no copy was kept |
 | the update manifest, when the release key cannot sign | the owner's own key, `29590362EC878A81FD3C202B52527BEDABE87984` (`pgp_backup_fingerprint`) | the owner's hardware, never in CI |
 | macOS app and disk image | CI's Developer ID | the `release-signing` environment |
-| Windows installer | the code-signing certificate in PIV slot **9a** | the owner's YubiKey. Slot 9c holds an unrelated key |
+| Windows installer | Azure Artifact Signing's Public Trust profile | Azure, reached with GitHub OIDC from the approved `stable-signing` job. The YubiKey remains the fallback |
 
 Installed copies trust the first two keys and no other. **If the release key is lost or leaked**, the owner signs one
 update manifest with the backup key, for a release that pins a new release key (`ci/release/pin-release-keys.sh`).
@@ -29,7 +29,8 @@ update manifest with the backup key, for a release that pins a new release key (
   through a candidate it also needs a published candidate of the same commit that has been out for 48 hours, and then it
   runs once more before anyone is asked. On the way through a pre-release the version must be newer than Latest.
 - The signing job checks the build attestations, the macOS signature and the Windows publisher before it imports the key.
-  It builds nothing and cannot write to the repository.
+  It builds nothing and cannot write to the repository. Azure uses the same approval and OIDC. Supplying
+  `windows_sig_ref` selects the YubiKey signature only on a tag that carries the YubiKey leaf pin.
 - `release-publish-signed.yml` checks every signature again, against the identities pinned at the tag.
 
 **What this does not stop.** A GitHub token with admin rights on the repository can change the environment's rules. The
@@ -55,8 +56,8 @@ only when all of these hold, and otherwise rejects the run and says why:
    - The title's commit is the announced one and the one the tag names (`git fetch --force origin tag vX.Y.Z`, then
      `git rev-parse "vX.Y.Z^{commit}"`). The job signs no other, even if the tag moves later. Run the gate with
      `--route prerelease --sha <that commit>`.
-   - The title also names the build and the Windows signature's commit. They are the ones that were announced. The job
-     checks them itself: the build's attestations, and the signature against the pinned publisher.
+   - The title names the build and says either `Azure Artifact Signing` or the YubiKey signature's commit. The job checks
+     the build's attestations and the selected signature against the pinned publisher.
    - Nobody has tested the app from these files yet, and this is the last decision of the second account. After it, the
      gate for Latest decides by the app tests alone. So if something about the version should wait, reject the run or open
      a `release-hold` now.
@@ -79,13 +80,13 @@ Latest. It needs no candidate: cut one (`vX.Y.Z-rc.N`) for a bigger change that 
 **One command does it**, from an up-to-date checkout of `main`:
 
 ```sh
-ci/release/ship.sh vX.Y.Z --repo dashpay/dashpay-desktop --commit <full SHA on main>   # then without --commit, as often as you like
+ci/release/ship.sh vX.Y.Z --repo dashpay/dashpay-desktop --commit <full SHA on main> --azure   # after the Azure pin is on main; repeat --azure on every call
 ```
 
 Each call reads the state from GitHub, does every step that is ready, and says what it waits for. It keeps no notes of
 its own, so it can be stopped at any time and continued from another machine. `--wait` goes on by itself until a person
-is needed. It stops for two things: the Windows signature (it prints the command) and the approval of the second
-account. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
+is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the second account. Before enrollment, it stops
+for the Windows signature and prints the YubiKey command. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
 cancelled, is for a person to look at. `--again <step>` then starts the signing, the publication, an app test or the
 update test anew; the build, CI and Nightly are re-run on GitHub. After the promotion it has the version before update
 to the new one on macOS and Linux. If that fails, it prints the command that takes the version back, and does not run
@@ -96,15 +97,15 @@ What it does, step by step, for when one has to be done by hand:
 1. **Choose a commit** of `main` with final notes (`docs/release/X.Y.Z-notes.md`), and **tag** it `vX.Y.Z` with a signed,
    annotated tag. `release.yml` builds. Meanwhile run what the commit still lacks:
    `gh workflow run ci.yml --ref vX.Y.Z`, and the same for `nightly.yml`.
-2. **Sign Windows** with `ci/release/windows-signature.sh "$TAG" --run-id "$RUN" --repo "$R"`, on the machine that has the
-   YubiKey. Agents ask for the PIN through a private prompt; it never goes into a chat, a log or a file that stays.
-   Whoever or whatever makes this signature, all that the following
-   steps take is a commit on `detached-sigs/<tag>` that holds it (`WIN`), and they check it against the pinned publisher.
-   So the hardware key can be replaced by a signing service without a change to them.
+2. **Sign Windows**. Before Azure enrollment, the existing `windows_leaf_sha256` pin remains active. Use
+   `ci/release/windows-signature.sh "$TAG" --run-id "$RUN" --repo "$R"` on the machine with the YubiKey and pass its
+   detached-sigs commit. After the Azure signer pin is on `main`, leave `windows_sig_ref` empty. If Azure is unavailable,
+   a reviewed pull request must change the pin back to `windows_leaf_sha256`, and that change must land in a new version's
+   tag before using the YubiKey fallback.
 3. **Sign the release.** The approver's list is above.
 
    ```sh
-   gh workflow run release-sign-stable.yml -R "$R" --ref main -f tag="$TAG" -f release_run_id="$RUN" -f windows_sig_ref="$WIN" -f route=prerelease -f tag_sha="$SHA"
+   gh workflow run release-sign-stable.yml -R "$R" --ref main -f tag="$TAG" -f release_run_id="$RUN" -f route=prerelease -f tag_sha="$SHA"
    ```
 
 4. **Publish the pre-release** with that run's ID. There is no rehearsal: every check that can refuse runs before
@@ -169,6 +170,54 @@ than it should be, run `ci/release/promote.sh` for the newest released version a
 
 **What this does not stop.** Every account that may edit releases can press the same button on GitHub. No script or
 workflow here does, except on the older way below: there `release-publish-signed.yml` publishes straight to Latest.
+
+## Azure enrollment checklist (DCG representative)
+
+The repository owner creates the GitHub variables after receiving the values below. The representative performs these
+steps in the Azure portal and Microsoft Entra. No tenant, account, profile or application identifier is committed here.
+
+1. In the paid Azure subscription, register `Microsoft.CodeSigning` under **Subscriptions ▸ Resource providers**.
+2. Create an **Artifact Signing Account** with the Basic SKU in a supported region. Record the account name and the
+   region endpoint, such as `https://eus.codesigning.azure.net/`.
+3. On the account, assign yourself **Artifact Signing Identity Verifier**. Under **Identity validations**, create a
+   **Public** organization identity for **Dash Core Group, Inc.** and complete Microsoft's business verification. Use
+   the legal publisher name, business identifier, address, company website and a company-domain primary email. The
+   named representative completes Microsoft's government-ID check.
+4. After the identity validation is **Completed**, create two profiles using that identity. Create one **Public Trust**
+   profile for production and one **Public Trust Test** profile for the main-only dry run. Record each profile name,
+   account name and endpoint.
+5. Create one Microsoft Entra app registration and service principal for production. Add one federated credential with
+   issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and the exact GitHub OIDC
+   subject `repo:dashpay@11511719/dashpay-desktop@1409635492:environment:stable-signing`.
+6. Create a separate Microsoft Entra app registration and service principal for the dry run. Add one federated
+   credential with the same issuer and audience, and subject
+   `repo:dashpay@11511719/dashpay-desktop@1409635492:ref:refs/heads/main`.
+7. At the production profile scope, assign the production service principal **Artifact Signing Certificate Profile
+   Signer**. At the test profile scope, assign only the test service principal that same role. Do not grant either
+   principal subscription-wide signing access.
+8. Return the following values to the repository owner. The owner records them as GitHub variables and runs the
+   main-only dry run before using the stable workflow.
+
+   - Entra application (client) ID
+   - Test Entra application (client) ID
+   - Entra tenant (directory) ID
+   - Test Entra tenant (directory) ID
+   - Azure subscription ID
+   - Test Azure subscription ID
+   - Production Artifact Signing endpoint URL, account name and profile name
+   - Test Artifact Signing endpoint URL, account name and profile name
+   - The certificate subject organization (`O=`) exactly as issued
+   - The identity-specific EKU beginning `1.3.6.1.4.1.311.97.`
+   - The SHA-256 fingerprint of the Microsoft Identity Verification Root Certificate Authority 2020
+
+   The expected Microsoft root is the DER certificate published at
+   <https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt>.
+   Its SHA-256 fingerprint is `5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270`.
+
+The owner pins the returned organization and EKU in `docs/release/signing-identities.json`, and adds the Microsoft root
+certificate to `docs/release/windows-ca.pem`, in a separate reviewed pull request. That pin is deliberately absent
+until the enrollment and the dry run produce the real values. The YubiKey fallback requires that reviewed pin change
+and a new version's tag. Passing `windows_sig_ref` alone cannot override the Azure signer pin.
 
 ## The older way: from a candidate straight to Latest
 

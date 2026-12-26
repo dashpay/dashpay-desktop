@@ -3675,10 +3675,16 @@ assert re.search(r"(?m)^on:\n  workflow_dispatch:\n", text) and "workflow_call" 
 assert re.findall(r"(?m)^    environment:\s*(\S+)", text) == ["stable-signing"] and "environment: stable-signing" in sign
 for job in (gate, stage):
     assert "secrets." not in job, "only the sign job may see the stable key"
-for job in (gate, sign):
-    assert "refs/heads/main" in job, "gate and sign must refuse any ref but main"
-    assert ": write" not in job, "gate and sign must not write"
-assert "id-token" not in text and "secrets: inherit" not in text and "continue-on-error" not in text
+for job in (gate,):
+    assert "refs/heads/main" in job, "gate must refuse any ref but main"
+    assert ": write" not in job and "id-token:" not in job, "gate must not write or mint OIDC tokens"
+assert "refs/heads/main" in sign, "the signing job must refuse any ref but main"
+assert "id-token: write" in sign and "secrets: inherit" not in text and "continue-on-error" not in text
+sign_permissions = re.search(r"(?m)^    permissions:\n((?:      [^\n]+\n)+)", sign).group(1)
+assert "id-token: write" in sign_permissions
+assert not [line for line in sign_permissions.splitlines() if line.endswith(": write") and line.strip() != "id-token: write"], \
+    "the sign job's only write permission must be id-token"
+assert "id-token:" not in stage and "id-token:" not in gate, "only the sign job may mint OIDC tokens"
 assert "    needs: gate\n" in sign and "    needs: sign\n" in stage
 steps = sign.split("\n      - ")[1:]
 def step(needle):
@@ -3686,7 +3692,7 @@ def step(needle):
     assert len(hits) == 1, f"{needle!r} is in {len(hits)} steps of the sign job, expected 1"
     return hits[0]
 key = step("ci-signing-keys.sh stable-pgp")
-for before in ("ci/release/fetch-unsigned.sh", "ci/release/fetch-windows-signature.sh", "ci/github/windows-verify-pinned.sh",
+for before in ("ci/release/fetch-unsigned.sh", "ci/release/fetch-windows-signature.sh", "ci/release/sign-windows.sh", "ci/github/windows-verify-pinned.sh",
                "ci/release/stable-gate.sh"):
     assert step(before) < key, f"{before} must come before the key"
 same = [i for i, st in enumerate(steps) if '"$now" == "$TAG_SHA"' in st]
@@ -3696,6 +3702,13 @@ assert "secrets." not in "".join(steps[:key]) + sign.split("\n      - ")[0], "no
 assert key < step("scripts/sign-stable-release.sh") < step("ci-signing-keys.sh cleanup")
 assert "if: ${{ always() }}" in steps[step("ci-signing-keys.sh cleanup")]
 assert sorted(set(re.findall(r"secrets\.(\w+)", text))) == ["STABLE_PGP_PASSPHRASE", "STABLE_PGP_PRIVATE_KEY"]
+assert "azure/login@053f7285eb20bf5469ef084617b0b24d3cec53fc" in sign
+assert "JSIGN_SHA256" in text and "--jsign-storetype TRUSTEDSIGNING" in sign
+assert '[[ -z "$INPUT_WIN_REF" || "$INPUT_WIN_REF" =~ ^[0-9a-f]{40}$ ]]' in sign
+assert "required: false" in text.split("windows_sig_ref:", 1)[1].split("type:", 1)[0]
+run_name = re.search(r"(?m)^run-name: (.+)$", text).group(1)
+assert "inputs.tag" in run_name and "inputs.tag_sha" in run_name and "inputs.release_run_id" in run_name
+assert "Azure Artifact Signing" in run_name and "inputs.windows_sig_ref" in run_name
 others = [p for p in Path(sys.argv[1]).parent.glob("*.yml") if p.name != "release-sign-stable.yml"]
 assert not [p.name for p in others if "STABLE_PGP" in p.read_text() or "stable-signing" in p.read_text()], "no other workflow may reach the stable key"
 PY
@@ -3715,7 +3728,7 @@ check "retry.sh: a second attempt that works is a success, and the command is no
 check "retry.sh: gives up after N attempts, with the exit code of the last" \
   'rrc=0; DW_RETRY_SECONDS=0 "$here/retry.sh" 3 "$work/flaky" "$work/tries-b" 9 2> /dev/null || rrc=$?; [[ $rrc -eq 7 && $(wc -l < "$work/tries-b") -eq 3 ]]'
 check "release-publish-signed.yml: signatures of a signing run are published under test, never through the route to Latest" \
-  '[[ $(grep -cF "DW_UNDER_TEST: \${{ inputs.sign_run_id && '"'1' || ''"' }}" "$here/../../.github/workflows/release-publish-signed.yml") -eq 2 ]] && grep -qF "Sign \$TAG at \$TAG_SHA for a pre-release, build \$BUILD_RUN, Windows signature " "$here/../../.github/workflows/release-publish-signed.yml" && grep -qF "inputs.route == '"'prerelease' && format(' at {0} for a pre-release, build {1}, Windows signature {2}', inputs.tag_sha, inputs.release_run_id, inputs.windows_sig_ref)"'" "$here/../../.github/workflows/release-sign-stable.yml"'
+  '[[ $(grep -cF "DW_UNDER_TEST: \${{ inputs.sign_run_id && '"'"'1'"'"' || '"'"''"'"' }}" "$here/../../.github/workflows/release-publish-signed.yml") -eq 2 ]] && grep -qF "Sign \$TAG at \$TAG_SHA for a pre-release, build \$BUILD_RUN, Windows signature " "$here/../../.github/workflows/release-publish-signed.yml" && grep -qF "inputs.windows_sig_ref ==" "$here/../../.github/workflows/release-sign-stable.yml" && grep -qF "Azure Artifact Signing" "$here/../../.github/workflows/release-sign-stable.yml"'
 check "release-publish-signed.yml passes no test-only Windows flag to release-attach.sh" \
   '! grep -qE -- "--skip-win-chain-verify|--allow-non-darwin" "$here/../../.github/workflows/release-publish-signed.yml"'
 
