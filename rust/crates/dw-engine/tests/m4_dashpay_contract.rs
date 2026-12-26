@@ -58,6 +58,12 @@ const IMPLEMENTED: &[&str] = &[
     "NetworkSession.protocol_compatibility",
     // Whether a payment that moves Dash first can start.
     "NetworkSession.payment_sync",
+    "NetworkSession.payment_waits",
+    "NetworkSession.payment_waits_no_more",
+    "NetworkSession.no_draft_waits",
+    "NetworkSession.payment_is_waiting",
+    "NetworkSession.hold_sync",
+    "NetworkSession.set_sync_on_hold",
     // DP2-01: the contacts read model.
     "DashPay.contacts",
     "DashPay.contact",

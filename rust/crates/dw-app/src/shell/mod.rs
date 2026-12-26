@@ -89,6 +89,8 @@ pub enum ShellEvent {
     /// A phone's screen is kept on, or no longer, while a long catch-up runs
     /// (`shell::awake`).
     Awake { on: bool },
+    /// Whether the sync waits for Wi-Fi has changed: read it (`sync_wait`).
+    SyncWait,
     /// The system Paste button (`device_paste_button`) was tapped: its text
     /// follows as `Pasted` with the same `id`.
     PasteBegan {

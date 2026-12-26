@@ -147,6 +147,8 @@ export interface DeviceBridge {
   pasteButton?(place: PastePlace | null): Promise<boolean>;
   /** Whether the clipboard holds text, read without asking the user. */
   pasteHint?(): Promise<boolean>;
+  /** Whether the connection may charge for data, or there is none. */
+  metered?(): Promise<boolean>;
   notifications?(ask: boolean): Promise<NotificationPermission>;
   notify?(title: string, body: string): Promise<void>;
   /** The shell's words outside the web view (app/shellTexts.ts). */
@@ -254,6 +256,7 @@ export function nativeBridge(info: DeviceInfo): DeviceBridge {
     notify: (title, body) => cmd.deviceNotify(title, body).then(() => undefined),
     setShellTexts: (texts) => cmd.deviceSetTexts(texts).then(() => undefined),
     ...(info.capabilities.screenBright ? { screenBright: (on: boolean) => cmd.deviceSetScreenBright(on).then(() => undefined) } : {}),
+    ...(info.mobile ? { metered: () => cmd.deviceMetered() } : {}),
     ...(info.capabilities.locate ? { locate: (fresh: boolean) => cmd.deviceLocate(fresh) } : {}),
     ...(info.capabilities.appSettings ? { openAppSettings: () => cmd.deviceOpenAppSettings().then(() => undefined) } : {}),
     ...(info.capabilities.locationSettings ? { openLocationSettings: () => cmd.deviceOpenLocationSettings().then(() => undefined) } : {}),
@@ -283,7 +286,12 @@ let pasteQueue: Promise<unknown> = Promise.resolve();
 let pasteAsked = 0;
 // Only the fixture build reads `?device=` (a release build is what its web view says it is).
 const search = typeof location === "undefined" || import.meta.env.MODE !== "fixture" ? "" : location.search;
-let bridge: DeviceBridge = fixtureLocate(fixtureCovers(fixturePasteButton(fixtureAppSettings(fixtureScanner(fixtureScreen(fixtureNotifications({ info: webDeviceInfo(nav?.userAgent ?? "", search, nav) })))))));
+let bridge: DeviceBridge = fixtureMetered(fixtureLocate(fixtureCovers(fixturePasteButton(fixtureAppSettings(fixtureScanner(fixtureScreen(fixtureNotifications({ info: webDeviceInfo(nav?.userAgent ?? "", search, nav) }))))))));
+
+/** The fixture build's phone on mobile data (`&metered=1`). */
+function fixtureMetered(web: DeviceBridge): DeviceBridge {
+  return web.info.mobile && search.includes("metered=1") ? { ...web, metered: async () => true } : web;
+}
 
 /** The fixture build's return cover (`&covers=1`): each `uncover` counts in `window.__dwUncovered`;
  * the e2e sends the presence events a shell would. */
@@ -568,6 +576,13 @@ export const device = {
       () => true,
       () => false,
     );
+  },
+  /** Whether the connection may charge for data: `null` without a connection; `false` on a computer,
+   * where nothing charges. A phone that can't say may charge. */
+  async metered(): Promise<boolean | null> {
+    if (!bridge.metered) return false;
+    if (nav?.onLine === false) return null;
+    return bridge.metered().catch(() => true);
   },
   /** Feedback after a copy to the clipboard: a light tap (Android 13+ also shows its own notice). */
   copied() {

@@ -903,7 +903,11 @@ impl NetworkSession {
     /// Open wallets whose history starts below the first stored header.
     /// While SPV runs, a scan still below that header waits for automatic
     /// backfill. Only a scan already past the gap warrants a reset notice.
-    pub async fn history_gap(self: &Arc<Self>) -> Result<Option<HistoryGap>, EngineError> {
+    /// `resumes`: SPV is stopped for a while only, so the same holds.
+    pub async fn history_gap(
+        self: &Arc<Self>,
+        resumes: bool,
+    ) -> Result<Option<HistoryGap>, EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
@@ -917,7 +921,7 @@ impl NetworkSession {
                 use dashcore::network::constants::NetworkExt;
                 this.network.core_network().hd_wallet_sync_floor()
             };
-            let syncing = this.platform_spv_state(&manager) != crate::SpvState::Stopped;
+            let syncing = resumes || this.platform_spv_state(&manager) != crate::SpvState::Stopped;
             let births: Vec<(WalletId, u32)> = {
                 let wm = manager.wallet_manager_arc();
                 let wm = wm.read().await;

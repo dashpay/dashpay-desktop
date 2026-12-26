@@ -256,6 +256,22 @@ commands! {
         Ok(broadcast(&state, d, tx, prepared, None).await?.into())
     }
 
+    /// The draft's payment waits for Dash on its way to the Dash wallet, from
+    /// before that Dash is moved: no wait for Wi-Fi stops the sync until the
+    /// payment is sent, can't be prepared, or the draft is closed, for eleven
+    /// minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+    /// moved now. `waits` false: it is not going to be sent.
+    #[facade("TxDraft::waits", "TxDraft::waits_no_more")]
+    fn draft_waits(state, draft: u64, waits: bool) -> () {
+        let d = draft_of(&state, draft)?;
+        if waits {
+            d.waits().await?;
+        } else {
+            d.waits_no_more();
+        }
+        Ok(())
+    }
+
     /// Discards a prepared transaction and releases its reserved inputs;
     /// idempotent, and refused once it was handed to the network. The
     /// prepared handle is dropped, the draft stays open and editable (use

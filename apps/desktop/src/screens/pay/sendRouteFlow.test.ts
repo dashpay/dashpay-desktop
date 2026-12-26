@@ -38,18 +38,19 @@ describe("a refusal of the figures", () => {
 
 describe("two-step payment words", () => {
   it("says that the sync stopped while the first step is on its way, or may be", () => {
-    const off = (v: SendRouteView) => routeText(v, amount, true, true);
+    const off = (v: SendRouteView) => routeText(v, amount, true, "stopped");
     const shows = "Not paid yet. The Dash for this payment may be on its way to your Dash wallet. If it is, it shows once the sync runs, and the payment goes on by itself or when you choose Resume. To start the sync again, restart the app.";
     const moving = view({ kind: "moving" }, "shielded");
     expect(off(moving)).toBe(shows);
     expect(off({ ...moving, auto: { kind: "armed" } })).toBe(shows);
     expect(off({ ...moving, step1Known: false })).toBe(shows);
-    expect(routeProgress({ ...moving, auto: { kind: "armed" } }, { credits: String, duffs: String, chain: "Dash", unit: "tDASH" } as never, true)).toEqual({ kind: "stopped", text: shows, resume: false, ended: false });
+    expect(routeProgress({ ...moving, auto: { kind: "armed" } }, { credits: String, duffs: String, chain: "Dash", unit: "tDASH" } as never, "stopped")).toEqual({ kind: "stopped", text: shows, resume: false, ended: false });
     // The Dash is there, and the payment would go by itself: not without the sync either.
     const armed = { ...view({ kind: "ready" }, "shielded"), arrivedDuffs: 25_001_000, auto: { kind: "armed" } as const };
     const there = "Not paid yet. The Dash for this payment is in your Dash wallet. The payment goes on by itself once the sync runs, or when you choose Resume. To start the sync again, restart the app.";
     expect(off(armed)).toBe(there);
-    expect(routeProgress(armed, { credits: String, duffs: String, chain: "Dash", unit: "tDASH" } as never, true)).toEqual({ kind: "stopped", text: there, resume: false, ended: false });
+    expect(routeText(armed, amount, true, "onHold")).toBe(there.replace("To start the sync again, restart the app.", "To sync again, connect to Wi-Fi, or choose Download now on Home."));
+    expect(routeProgress(armed, { credits: String, duffs: String, chain: "Dash", unit: "tDASH" } as never, "stopped")).toEqual({ kind: "stopped", text: there, resume: false, ended: false });
     expect([moving, armed, { ...armed, auto: { kind: "off" } as const }, view({ kind: "sent", txid: "ab" })].map(routeWaitsForSync)).toEqual([true, true, false, false]);
     // Waiting for the user, or over: the sync has no say.
     for (const state of [{ kind: "ready" }, { kind: "sent", txid: "ab" }, { kind: "notMoved" }] as const)

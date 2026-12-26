@@ -593,6 +593,18 @@ export class ImportKeysModel extends Model {
     super();
   }
 
+  /** Why `run` would refuse these inputs, or `null`. */
+  problem(kind: KeyKind, text: string, nameText: string): string | null {
+    const material = keyMaterial(kind, text);
+    if (typeof material === "string") return material;
+    return optionalName(nameText) === undefined ? nameRuleBroken(nameText) : null;
+  }
+
+  /** Shows a refusal found before `run`. */
+  refuse(message: string) {
+    this.#fail(message);
+  }
+
   async run(kind: KeyKind, text: string, nameText: string) {
     if (this.working) return;
     const material = keyMaterial(kind, text);

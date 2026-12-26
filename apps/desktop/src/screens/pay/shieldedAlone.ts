@@ -187,9 +187,10 @@ async function moveAside(api: AloneApi, walletId: string, amount: number, plan: 
     // Only what went, or may have, counts: a refused move brings nothing.
     const went = e instanceof ShieldedMoveStopped ? creditsToDuffs(e.moved) : hasCode(e, "platform.broadcast_unknown") ? plan.arrives : 0;
     if (went === 0) throw e;
-    if (!(await syncStopped(api, walletId))) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
+    const off = await syncStopped(api, walletId);
+    if (!off) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
     // A part went: the refusal says how much, and what is still in Shielded.
-    throw new PayFundingRefused(e instanceof ShieldedMoveStopped ? withRestart(said(e)) : stoppedAfterMove(true), true);
+    throw new PayFundingRefused(e instanceof ShieldedMoveStopped ? withRestart(said(e), off) : stoppedAfterMove(true, false, off), true);
   } finally {
     movingOf(walletId).delete(mine);
     shieldedSettled();
@@ -266,7 +267,8 @@ export async function runAlone(
           }
         }
       }
-      if (await syncStopped(api, walletId)) throw new PayFundingRefused(stoppedAfterMove(!addresses.every((a) => whole.has(a)) && landed < expected), true);
+      const off = await syncStopped(api, walletId);
+      if (off) throw new PayFundingRefused(stoppedAfterMove(!addresses.every((a) => whole.has(a)) && landed < expected, false, off), true);
       if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
       await wait(ARRIVAL_POLL_MS);
     }

@@ -10,7 +10,7 @@ const STARTING = "The wallet is still starting. You can send this payment in a m
 const STOPPED = "Syncing has stopped, so this payment can't be sent. Nothing was paid. To start the sync again, restart the app.";
 
 const os = (name: string) => (name.startsWith("android") ? "android" : "ios");
-const sync = (page: Page, state: "ready" | "starting" | "checking" | "stopped" | "rescanning" | "rescanFirst") => page.evaluate((state) => void (window.__dwFixture!.world.paymentSync = state), state);
+const sync = (page: Page, state: "ready" | "starting" | "checking" | "stopped" | "rescanning" | "rescanFirst" | "onHold") => page.evaluate((state) => void (window.__dwFixture!.world.paymentSync = state), state);
 const hold = (page: Page) => page.getByTestId("pay-sync-hold");
 const asked = (page: Page) => page.evaluate(() => window.__dwFixture!.calls.filter((c) => ["authorize", "authorize_set", "unshield_to_core", "send_route_start"].includes(c)));
 
@@ -50,7 +50,7 @@ test("Send from Shielded on a phone waits for the sync, and goes once it runs", 
   await settle(page);
   await onScreen(page, "pay-sync-hold");
   expect(await horizontalOverflow(page)).toEqual([]);
-  for (const [state, text] of [["rescanning", "The wallet is still syncing. Try again once it has finished."], ["rescanFirst", "Your Dash is held until a check finishes. Run Rescan from the wallet's birth in Repair."]] as const) {
+  for (const [state, text] of [["onHold", "Syncing waits for Wi-Fi, so this payment can't be sent. Nothing was paid. To sync again, connect to Wi-Fi, or choose Download now on Home."], ["rescanning", "The wallet is still syncing. Try again once it has finished."], ["rescanFirst", "Your Dash is held until a check finishes. Run Rescan from the wallet's birth in Repair."]] as const) {
     await sync(page, state);
     await expect(hold(page)).toHaveText(text);
     await expect(go).toBeDisabled();

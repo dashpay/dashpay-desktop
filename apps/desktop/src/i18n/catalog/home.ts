@@ -55,6 +55,15 @@ export const home = {
     /** No network, or no peer answering: what is shown may be out of date. */
     offline: "No connection",
   },
+  /** The sync held back until the phone is on Wi-Fi. */
+  wifiWait: {
+    title: "Waiting for Wi-Fi",
+    /** The download had begun, and Wi-Fi went away. */
+    paused: "Download paused until Wi-Fi is back",
+    /** Something on its way, such as a payment, ends first. */
+    later: "The sync will wait for Wi-Fi once what is under way is done",
+    now: "Download now",
+  },
   /** The breakdown under the hero: each pool's name and what it is. */
   pools: {
     core: { title: "Dash", subtitle: "Dash wallet" },

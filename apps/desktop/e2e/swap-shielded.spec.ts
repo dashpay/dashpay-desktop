@@ -777,3 +777,31 @@ test("the notice of a payment that was not sent stays away once dismissed, and t
   await openRequest(page);
   await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
 });
+
+/** The draft whose payment waits for its Dash: a sync that is to wait for Wi-Fi stops only once none does. */
+const waits = (page: Page) => page.evaluate(() => window.__dwFixture!.world.paymentWaits);
+const WAIT_CALLS = ["draft_waits", "unshield_to_core", "shielded_move"];
+
+test("a swap says that it waits before its Dash moves", async ({ page }) => {
+  await sell(page, "light", 0);
+  await page.getByTestId("dex-sell-amount").fill("0.5");
+  await toReview(page);
+  await page.getByTestId("dex-sell-confirm").click();
+  await confirm(page);
+  await expect.poll(() => made(page, WAIT_CALLS)).toEqual(["draft_waits", "unshield_to_core"]);
+  expect(await waits(page)).toEqual(expect.any(Number));
+});
+
+test("a payment request says that it waits before its Dash moves, and after a restart while it counts on that Dash", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, 0);
+  await openRequest(page);
+  await confirm(page);
+  await expect.poll(() => made(page, WAIT_CALLS)).toEqual(["draft_waits", "unshield_to_core"]);
+  await relaunch(page);
+  await openRequest(page);
+  await confirm(page);
+  await expect.poll(() => made(page, WAIT_CALLS)).toEqual(["draft_waits"]);
+  expect(await waits(page)).toEqual(expect.any(Number));
+});

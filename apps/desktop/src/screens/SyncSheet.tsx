@@ -105,7 +105,7 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
         </p>
       )}
       {/* The long look's own text asks for the same. */}
-      {awake && stalled === null && !notes?.long && (
+      {awake && !notes?.long && (
         <p className="sheet-text mg-muted" data-testid="sync-sheet-keep-open">
           {t("shell.sync.keepOpen")}
         </p>

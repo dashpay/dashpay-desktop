@@ -24,6 +24,7 @@ import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
 import { paymentTotal, refusesFigures, routeErrorText, routeOpen, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
+import { syncOffOf } from "./paymentSync";
 import { usePaymentSyncHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
 import { ReviewedWalletPayee, walletPayeeSub } from "./WalletPayeeView";
@@ -184,7 +185,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
     held.current = syncHeld;
   }, [flow, syncHeld]);
   const holdId = useId();
-  const syncOff = usePaymentSync(walletId, !!route && routeWaitsForSync(route)).data === "stopped";
+  const syncOff = syncOffOf(usePaymentSync(walletId, !!route && routeWaitsForSync(route)).data);
   const { refetch: rereadRoutes } = routes;
   useEffect(() => {
     if (syncOff) void rereadRoutes();

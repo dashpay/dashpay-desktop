@@ -44,6 +44,7 @@ import { useActionToast } from "../contacts/afterAction";
 import { targetTitle } from "./CoinControl";
 import { KeepsRoom, reviewStands, type ReviewedPayee } from "./payeeName";
 import { AcceptFailed, acceptFailedText, acceptUnderLease, acceptedText, reviewNames } from "./contact";
+import { syncRefusalText } from "./paymentSync";
 import { usePaymentSyncHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
 import { ReviewedWalletPayee } from "./WalletPayeeView";
@@ -907,8 +908,15 @@ export function ConfirmSheet({
     let promised = confirmed;
     let moveCost = 0;
     if (funding && grant) {
+      const waiting = pays?.kind === "draft" ? pays.draft : null;
       setFunded(true);
       try {
+        // From here until it is sent, a phone that loses its Wi-Fi goes on syncing for this payment.
+        if (waiting !== null) {
+          await b.draftWaits(waiting, true).catch((e: unknown) => {
+            throw new PayFundingRefused(syncRefusalText(e) ?? t("pay.sync.unread"));
+          });
+        }
         const fresh = await funding.run(moveGrant?.id ?? null);
         moveCost = fresh.cost;
         moved = funding.moved;
@@ -926,6 +934,7 @@ export function ConfirmSheet({
           authId = grant.id;
         }
       } catch (e) {
+        if (waiting !== null) void b.draftWaits(waiting, false).catch(() => null);
         funding.giveUp?.();
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
         if (e instanceof PayFundingRefused) notSent(e.text, e.behind, e.moved || moved !== "");

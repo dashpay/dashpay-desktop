@@ -73,6 +73,8 @@ export interface World {
   incoming?: import("./incoming").IncomingWorld;
   /** Whether a payment that waits for Dash on its way can start (`paymentSync=`); ready when unset, `unread`: it can't be asked. */
   paymentSync?: PaymentSyncName | "unread";
+  /** The draft whose payment waits for Dash on its way (`draft_waits`), the last one it was said of. */
+  paymentWaits?: number | null;
   dexSellProvider?: DexProvider;
   /** The share of the value sent that a swap pays out (0.994 when unset). */
   dexPayoutShare?: number;

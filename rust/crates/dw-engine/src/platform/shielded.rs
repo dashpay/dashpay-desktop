@@ -1059,10 +1059,12 @@ impl DashPay {
             )
             .await
         });
-        move_progress::report(&self.session, wallet, progress_id, call, |outcome| {
+        let moved = move_progress::report(&self.session, wallet, progress_id, call, |outcome| {
             move_progress::spend_outcome(outcome.state)
         })
-        .await
+        .await?;
+        self.session.payment_moved(wallet, purpose);
+        Ok(moved)
     }
 
     /// What moving `credits` from Shielded to the wallet's own Platform
@@ -1185,14 +1187,16 @@ impl DashPay {
             )
             .await
         });
-        move_progress::report_move(
+        let moved = move_progress::report_move(
             &self.session,
             wallet,
             progress_id,
             call,
             move_progress::move_outcome,
         )
-        .await
+        .await?;
+        self.session.payment_moved(wallet, purpose);
+        Ok(moved)
     }
 
     /// Runs the rest of the unfinished move `id` under `grant`, which covers

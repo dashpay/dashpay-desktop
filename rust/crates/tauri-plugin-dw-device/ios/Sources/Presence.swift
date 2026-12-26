@@ -29,6 +29,12 @@ struct BrightArgs: Decodable {
   var on: Bool
 }
 
+/// Whether the screen is kept on for a catch-up; the higher `change` is the newer word.
+struct ScreenKept: Encodable {
+  let on: Bool
+  let change: Int
+}
+
 struct AwakeArgs: Decodable {
   var on: Bool
 }
@@ -189,12 +195,16 @@ extension DevicePlugin {
       }
       self.awakeWanted = args.on
       self.keepScreen()
-      invoke.resolve()
+      invoke.resolve(self.screenKept)
     }
   }
 
   func keepScreen() {
     let awake = awakeWanted && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    if awake != screenKept.on {
+      screenKept = ScreenKept(on: awake, change: screenKept.change + 1)
+      try? trigger("screenKept", data: screenKept)
+    }
     UIApplication.shared.isIdleTimerDisabled = !away && (brightWanted || awake)
   }
 

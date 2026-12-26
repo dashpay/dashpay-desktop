@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, hashKey } from "@tanstack/react-query";
 import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
-import type { GrantPurposeSpec, OutPoint } from "./generated/types";
+import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
 import { creditsToDuffs, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
@@ -101,6 +101,7 @@ export const keys = {
   sync: ["sync"] as const,
   rescanProgress: ["rescanProgress"] as const,
   historyGap: ["historyGap"] as const,
+  syncWait: ["syncWait"] as const,
   scanHeightAll: ["scanHeight"] as const,
   scanHeight: (walletId: string) => ["scanHeight", walletId] as const,
   historyAll: (walletId: string) => ["history", walletId] as const,
@@ -807,6 +808,20 @@ export function usePoolBalances(walletId: string) {
 export function useNetworkChoice() {
   const b = useBackend();
   return useQuery({ queryKey: keys.networkChoice, queryFn: () => b.networkChoice(), retry: false });
+}
+
+const syncWaitQuery = (b: Backend, enabled: boolean) => queryOptions({ queryKey: keys.syncWait, queryFn: () => b.syncWait(), enabled: device.info.mobile && enabled });
+
+/** Whether a phone's sync waits for Wi-Fi: read again on the shell's `syncWait` (app/vaultLockGuard.ts). */
+export function useSyncWait(): SyncWait | undefined {
+  return useQuery(syncWaitQuery(useBackend(), true)).data;
+}
+
+/** Whether the sync runs without a wait for Wi-Fi, asked while `needed`: an answer that a change since has
+ * outdated is none, and no answer is a wait. */
+export function useSyncGoesOn(needed: boolean): boolean {
+  const { data, isStale } = useQuery(syncWaitQuery(useBackend(), needed));
+  return !device.info.mobile || (data !== undefined && !isStale && !data.waits && !data.waitsLater);
 }
 
 /** The sync as the status bar and the screens show it: the engine's reading, with a new block's

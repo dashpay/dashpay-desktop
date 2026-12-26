@@ -15,7 +15,7 @@ const STOPPED = "Syncing has stopped, so this payment can't be sent. Nothing was
 const MOVED = "Nothing was paid from this wallet. The Dash for this card is in your Dash wallet or on its way there. It shows once the sync runs. Pay for the card only once it is there. To start the sync again, restart the app.";
 const MOVES = ["authorize", "authorize_set", "unshield_to_core", "shielded_move", "platform_move_to_core", "send_route_start"];
 
-type State = "ready" | "starting" | "checking" | "stopped" | "rescanning" | "rescanInterrupted" | "rescanFirst" | "unread";
+type State = "ready" | "starting" | "checking" | "stopped" | "rescanning" | "rescanInterrupted" | "rescanFirst" | "onHold" | "unread";
 const RESCANNING = "The wallet is still syncing. Try again once it has finished.";
 const RESCANS = [
   ["rescanning", RESCANNING],
@@ -313,6 +313,49 @@ test("Send whose Dash arrived says that it isn't sent once the sync stops, in it
   await expect(page.getByTestId("route-sheet")).toContainText(said);
   await sync(page, "ready");
   await expect(page.getByTestId("route-sheet")).not.toContainText("Not paid yet.");
+});
+
+const ON_HOLD = "Syncing waits for Wi-Fi, so this payment can't be sent. Nothing was paid. To sync again, connect to Wi-Fi, or choose Download now on Home.";
+/** The draft whose payment waits for its Dash: a sync that is to wait for Wi-Fi stops only once none does. */
+const waits = (page: Page) => page.evaluate(() => window.__dwFixture!.world.paymentWaits);
+const waitCalls = (page: Page) => page.evaluate(() => window.__dwFixture!.calls.filter((c) => ["draft_waits", "unshield_to_core", "shielded_move", "draft_prepare"].includes(c)));
+
+test("a card's payment says that it waits before its Dash moves, and one that counts on Dash moved earlier does too", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0);
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.getByTestId("pay-confirm-send").click();
+  await expect.poll(() => waitCalls(page)).toEqual(["draft_waits", "unshield_to_core"]);
+  expect(await waits(page)).toEqual(expect.any(Number));
+  // Given up: the sync may stop.
+  await sync(page, "stopped");
+  const refused = page.getByRole("dialog", { name: "Payment not sent" });
+  await expect(refused.getByRole("alert")).toHaveText(MOVED, { timeout: 15_000 });
+  expect(await waits(page)).toBeNull();
+  await sync(page, "ready");
+  await refused.getByRole("button", { name: "Back to payment" }).click();
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.getByTestId("pay-confirm-send").click();
+  await expect.poll(() => waits(page)).toEqual(expect.any(Number));
+  await reaches(page, 12_545_678);
+  await expect(page.getByText("TEST-6A3A-36D8-F87E")).toBeVisible({ timeout: 15_000 });
+  expect(await waitCalls(page)).toEqual(["draft_waits", "unshield_to_core", "draft_waits", "draft_waits", "draft_prepare"]);
+});
+
+test("a payment that begins while the sync is about to wait for Wi-Fi is refused with that, and nothing moves", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0);
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  // The review has read "ready" and learns no better before the engine's refusal.
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.hold("payment_sync", undefined, true);
+    f.world.paymentSync = "onHold";
+  });
+  await page.getByTestId("pay-confirm-send").click();
+  await expect(page.getByRole("dialog", { name: "Payment not sent" }).getByRole("alert")).toHaveText(ON_HOLD);
+  expect((await waitCalls(page)).filter((c) => c !== "draft_waits")).toEqual([]);
 });
 
 test("a payment from the Dash wallet does not ask", async ({ page }) => {

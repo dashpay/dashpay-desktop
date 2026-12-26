@@ -44,6 +44,7 @@ mod quit_tests;
 pub mod settings;
 pub mod shell;
 pub mod state;
+mod sync_owner;
 pub mod updates;
 #[cfg(test)]
 mod upgrade_path_tests;
@@ -682,10 +683,15 @@ pub(crate) fn app_builder<R: Runtime>(
         .plugin(shell::camera::plugin())
         .on_permission_request(shell::camera::on_permission_request)
         // Start-up breakdown for U5, next to the renderer's own marks (`startup_mark`).
-        .on_page_load(move |_, payload| {
+        .on_page_load(move |webview, payload| {
             let mark = match payload.event() {
                 tauri::webview::PageLoadEvent::Started => {
                     shell::webview_health::page_load_started();
+                    if let Some(state) = webview.try_state::<AppState>()
+                        && let Some(session) = state.session_for_lock()
+                    {
+                        session.no_draft_waits();
+                    }
                     "page-load-started"
                 }
                 tauri::webview::PageLoadEvent::Finished => "page-load-finished",

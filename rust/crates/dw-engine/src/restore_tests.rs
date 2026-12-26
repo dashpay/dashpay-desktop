@@ -5505,9 +5505,12 @@ fn onboarding_sync_waits_for_backfill_before_recommending_a_reset() {
     start_offline_spv(&engine, &session);
     create_vault(&engine, &session);
     let id = import_from_genesis(&engine, &session);
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     engine.block_on(session.stop_spv()).unwrap();
-    let gap = engine.block_on(session.history_gap()).unwrap().unwrap();
+    let gap = engine
+        .block_on(session.history_gap(false))
+        .unwrap()
+        .unwrap();
     assert_eq!(gap.wallets, [id]);
     assert_eq!(gap.start_height, HEIGHT);
 }
@@ -5528,7 +5531,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
     let to = bip44_address(&engine, &session, id, 3);
     let tx = pays(1, &to);
 
-    let gap = engine.block_on(session.history_gap()).unwrap();
+    let gap = engine.block_on(session.history_gap(false)).unwrap();
 
     assert_eq!(
         gap,
@@ -5538,7 +5541,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
         })
     );
     engine.block_on(session.reset_chain_data()).unwrap();
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     let birth = birth_height(&engine, &session, id);
     assert_eq!(
         synced_height(&engine, &session, id),
@@ -5560,7 +5563,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
     engine.block_on(session.stop_spv()).unwrap();
     let start = header_start().unwrap();
     assert!(start.is_some_and(|h| h <= birth), "{start:?}");
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     replay_at(
         &engine,
         &session,
@@ -6478,7 +6481,7 @@ fn a_wallet_born_at_the_first_stored_header_is_not_reported() {
     let (_dir, engine, session, _) = engine_wallet();
     store_header_anchor(&engine, &session, 0);
 
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
 }
 
 #[test]

@@ -8,16 +8,19 @@
 
 use dw_engine::platform::{DashPayStartup, PaymentSync, PlatformCadence};
 use dw_engine::{
-    ChainLockInfo, CoinJoinFailure, EngineError, EngineWarning, HistoryGap, MasternodeCount, NodeInfo, PeerInfo, PlatformStatus,
-    RescanFrom, RescanProgress, SpvState, WarningCode,
+    ChainLockInfo, CoinJoinFailure, EngineError, EngineWarning, HistoryGap, MasternodeCount, NetworkSession, NodeInfo,
+    PeerInfo, PlatformStatus, RescanFrom, RescanProgress, SpvState, WarningCode,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use ts_rs::TS;
 
 use crate::dto::platform::{StartupStatus, SyncLoopStatus};
 use crate::dto::{NetworkInfo, SyncStatus, mirror_enum};
+use crate::error::AppError;
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
+use crate::sync_owner::{Choice, Shown};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
 
@@ -323,14 +326,16 @@ pub enum PaymentSyncName {
     RescanInterrupted,
     /// Coins a chain reorganization gave back are held until a rescan.
     RescanFirst,
+    /// A phone's sync waits for Wi-Fi, or is about to.
+    OnHold,
 }
 mirror_enum!(PaymentSync => PaymentSyncName {
-    Ready, Starting, Checking, Stopped, Rescanning, RescanInterrupted, RescanFirst,
+    Ready, Starting, Checking, Stopped, Rescanning, RescanInterrupted, RescanFirst, OnHold,
 });
 
 /// SPV as a command sees it. The engine's build has not finished: `starting`,
 /// without waiting. A failed build is that error. Otherwise the session's state.
-pub(crate) async fn spv_state_of(state: &AppState) -> Result<SpvStateName, crate::error::AppError> {
+pub(crate) async fn spv_state_of(state: &AppState) -> Result<SpvStateName, AppError> {
     use crate::state::EngineBuildView;
 
     match state.engine.build_view() {
@@ -445,6 +450,57 @@ impl From<PlatformStatus> for PlatformReachability {
     }
 }
 
+/// Whether the sync is off until the phone's connection charges for nothing.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWait {
+    /// Of two answers the one with the higher number is the newer.
+    #[ts(type = "number")]
+    pub number: u64,
+    pub waits: bool,
+    /// It waits although its download had begun: Wi-Fi went away.
+    pub paused: bool,
+    /// It will wait, once a payment or another step on its way has ended.
+    pub waits_later: bool,
+}
+
+impl From<Shown> for SyncWait {
+    fn from(s: Shown) -> Self {
+        Self {
+            number: s.number,
+            waits: s.waits,
+            paused: s.paused,
+            waits_later: s.waits_later,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WifiAnswer {
+    Wait,
+    DownloadNow,
+}
+
+impl From<WifiAnswer> for Choice {
+    fn from(answer: WifiAnswer) -> Self {
+        match answer {
+            WifiAnswer::Wait => Self::Wait,
+            WifiAnswer::DownloadNow => Self::Now,
+        }
+    }
+}
+
+/// Resets `session`'s chain data; its sync is off.
+pub(crate) async fn reset_chain_data_of(session: &Arc<NetworkSession>) -> Result<(), AppError> {
+    match session.reset_chain_data().await {
+        Err(EngineError::CoinJoin(CoinJoinFailure::MixingActive)) => {
+            Err(crate::api::network::mixing_busy_error())
+        }
+        r => Ok(r?),
+    }
+}
+
 commands! {
     /// Raw sync state of the active network; the renderer derives the percentage.
     #[facade("NetworkSession::sync_snapshot")]
@@ -504,47 +560,87 @@ commands! {
     /// data, for the notice on Home; `null` when there are none.
     #[facade("NetworkSession::history_gap")]
     fn history_gap(state) -> Option<WalletHistoryGap> {
-        Ok(state.session().await?.history_gap().await?.map(Into::into))
+        // Read before the session: a wait shows before its stop has happened.
+        let waits = state.sync.shown().waits;
+        Ok(state.session().await?.history_gap(waits).await?.map(Into::into))
     }
 
-    /// "Rebuild index": deletes the SPV chain data and keeps wallets, vault
-    /// and app data. SPV must be stopped; the next `startSpv` syncs headers
-    /// again and rescans each wallet from its birth height. Refused with
+    /// "Rebuild index": stops SPV, deletes its chain data, keeps wallets,
+    /// vault and app data, and has SPV sync headers again and rescan each
+    /// wallet from its birth height. SPV goes on as before whether the reset succeeds
+    /// or not; a download that waits for Wi-Fi goes on waiting. Refused with
     /// `app.network_busy` while mixing, as a network switch is, and with
     /// `coinjoin.inputs_held` while a signed round's inputs are held.
     #[facade("NetworkSession::reset_chain_data")]
-    fn reset_chain_data(state) -> () {
-        match state.session().await?.reset_chain_data().await {
-            Err(EngineError::CoinJoin(CoinJoinFailure::MixingActive)) => {
-                Err(crate::api::network::mixing_busy_error())
-            }
-            r => Ok(r?),
-        }
+    fn reset_chain_data(state, answer: Option<WifiAnswer>) -> () {
+        state.session().await?;
+        state.sync.reset(answer.map(Into::into)).await
     }
 
     /// Edits a wallet's birth height. Lower than its filter checkpoint: a
     /// rescan of the wallet from `height` is scheduled. Above the known
-    /// tip: `height_out_of_range`.
+    /// tip: `height_out_of_range`. `answer`: to "Wait for Wi-Fi?", if a phone
+    /// asked, as in `resetChainData`.
     #[facade("NetworkSession::set_birth_height")]
-    fn set_birth_height(state, wallet_id: String, height: u32) -> () {
+    fn set_birth_height(state, wallet_id: String, height: u32, answer: Option<WifiAnswer>) -> () {
         let id = parse_wallet_id(&wallet_id)?;
-        Ok(state.session().await?.set_birth_height(id, height).await?)
+        let session = state.session().await?;
+        let set = async { Ok(session.set_birth_height(id, height).await?) };
+        state.sync.downloading(answer.map(Into::into), false, set).await
     }
 
     /// Starts SPV. Returns once the start is scheduled: the wallets'
     /// DashPay bring-up runs first, `spvState` is `starting` meanwhile and
     /// `spvStateChanged` reports the start. Idempotent while starting or
-    /// running.
+    /// running. A download that waits for Wi-Fi goes on waiting.
     #[facade("NetworkSession::start_spv")]
     fn start_spv(state) -> () {
-        Ok(state.session().await?.start_spv().await?)
+        let network = state.session().await?.network().dir_name();
+        state.sync.settled(state.sync.ask(&network)).await
+    }
+
+    /// Whether the sync waits for Wi-Fi. Read again on `ShellEvent::SyncWait`.
+    /// A computer's never does.
+    #[facade()]
+    fn sync_wait(state) -> SyncWait {
+        Ok(state.sync.shown().into())
+    }
+
+    /// The answer to "Wait for Wi-Fi?", kept until the download it is given for
+    /// is through, after a restart too. `for_import`: given before an import,
+    /// which must begin only once this has returned; `wifi_import_ended` takes
+    /// the number that is returned. An answer that can't be kept is an error
+    /// and changes nothing.
+    #[facade("NetworkSession::wallet_load_states")]
+    fn answer_wifi(state, answer: WifiAnswer, for_import: bool) -> u32 {
+        let network = state.window_network().dir_name();
+        // Wallets that can't be read would each look like the import's.
+        let wallets = match state.session_for_lock().filter(|_| for_import) {
+            Some(session) => {
+                let stored = session.wallet_load_states()?;
+                Some(stored.iter().map(|w| w.wallet_id.to_string()).collect())
+            }
+            None => for_import.then(Vec::new),
+        };
+        let number = (state.sync.answer(&network, answer.into(), wallets)).map_err(EngineError::from)?;
+        Ok(u32::try_from(number).unwrap_or(u32::MAX))
+    }
+
+    /// The import that `answer_wifi` was told of has ended. `failed`: it added
+    /// no wallet, so the answer goes and the one before it holds again. An
+    /// answer given meanwhile stays.
+    #[facade()]
+    fn wifi_import_ended(state, answer: u32, failed: bool) -> () {
+        let network = state.window_network().dir_name();
+        Ok((state.sync.import_ended(&network, answer.into(), failed)).map_err(EngineError::from)?)
     }
 
     /// Stops SPV: cancels a bring-up still running, quiesces the Platform
     /// loops, then stops dash-spv. Idempotent.
     #[facade("NetworkSession::stop_spv")]
     fn stop_spv(state) -> () {
-        Ok(state.session().await?.stop_spv().await?)
+        state.session().await?;
+        state.sync.settled(state.sync.stop()).await
     }
 
     /// Whether a payment of the wallet that waits for Dash on its way to the

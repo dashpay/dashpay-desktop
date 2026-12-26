@@ -3,19 +3,17 @@ import type { WalletSummary } from "../api/generated/types";
 import { appError } from "../onboarding/testWorld";
 import { historyGapModel, HistoryGapModel, HistoryGapText } from "./historyGap";
 import { RepairText, resetChainAndResync } from "./repair";
-import { guardWhileLocked, refusedWhileLocked, resetWalletGate } from "../api/lockGate";
-import type { Backend } from "../api/backend";
 
 const wallet = (walletId: string, name: string): WalletSummary => ({ walletId, name, customName: name, dpnsUsername: null, watchOnly: false, trezor: false, hasMnemonic: true, legacyIssued: false, raisedLookahead: false, hd: true, birthHeight: 900_000, createdAt: null, balances: null });
 
-function fakeApi(fail?: "stop" | "reset") {
+function fakeApi(fails = false) {
   const calls: string[] = [];
-  const step = (name: string) => async () => {
-    calls.push(name);
-    if (fail === name) throw appError(name === "reset" ? "spv_running" : "internal");
+  const resetChainData = async () => {
+    calls.push("reset");
+    if (fails) throw appError("spv_running");
     return null;
   };
-  return { calls, api: { stopSpv: step("stop"), resetChainData: step("reset"), startSpv: step("start") } };
+  return { calls, api: { resetChainData } };
 }
 
 describe("history gap notice", () => {
@@ -34,23 +32,23 @@ describe("history gap notice", () => {
     expect(HistoryGapText.reset).toBe(RepairText.resetChainDataButton);
   });
 
-  it("resets with sync stopped, then starts sync again", async () => {
+  it("has the app reset the chain data once it was confirmed", async () => {
     const { calls, api } = fakeApi();
     const model = new HistoryGapModel(api);
     expect(await model.confirm()).toBe(false);
     model.ask();
     expect(model.state.kind).toBe("confirming");
     expect(await model.confirm()).toBe(true);
-    expect(calls).toEqual(["stop", "reset", "start"]);
+    expect(calls).toEqual(["reset"]);
     expect(model.state.kind).toBe("shown");
   });
 
-  it("a failed reset says why and starts sync again", async () => {
-    const { calls, api } = fakeApi("reset");
+  it("a failed reset says why", async () => {
+    const { calls, api } = fakeApi(true);
     const model = new HistoryGapModel(api);
     model.ask();
     expect(await model.confirm()).toBe(false);
-    expect(calls).toEqual(["stop", "reset", "start"]);
+    expect(calls).toEqual(["reset"]);
     expect(model.state).toEqual({ kind: "failed", text: "Stop syncing first." });
   });
 
@@ -82,26 +80,6 @@ describe("history gap notice", () => {
     expect(model.hides(["a", "b"])).toBe(false);
   });
 
-  it("a lock after the stop refuses the reset but starts sync again", async () => {
-    const { calls, api } = fakeApi();
-    resetWalletGate(false);
-    const locking = {
-      ...api,
-      stopSpv: async () => {
-        await api.stopSpv();
-        resetWalletGate(true);
-        return null;
-      },
-    };
-    const guarded = guardWhileLocked(locking as unknown as Backend);
-    try {
-      await expect(resetChainAndResync(guarded)).rejects.toSatisfy(refusedWhileLocked);
-      expect(calls).toEqual(["stop", "start"]);
-    } finally {
-      resetWalletGate(false);
-    }
-  });
-
   it("Home and Repair asking at once share one reset", async () => {
     const { calls, api } = fakeApi();
     const home = new HistoryGapModel(api);
@@ -110,6 +88,6 @@ describe("history gap notice", () => {
     const second = resetChainAndResync(api);
     expect(await first).toBe(true);
     await second;
-    expect(calls).toEqual(["stop", "reset", "start"]);
+    expect(calls).toEqual(["reset"]);
   });
 });

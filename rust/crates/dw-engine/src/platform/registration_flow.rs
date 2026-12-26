@@ -80,7 +80,7 @@ use super::registration_rows::{Decoded, Funding, Phase, PlatformPlan, ProfileRec
 use super::registration_shielded::{IndexMatch, ShieldedAsk, ShieldedOutcome};
 use super::startup::StartupStatus;
 use crate::coins::CoinFence;
-use crate::{DashNetwork, NetworkSession, WalletId};
+use crate::{DashNetwork, NetworkSession, SyncPhase, WalletId};
 
 /// The asset lock of a registration with a plain name: 0.03 DASH, as the
 /// iOS wallet locks (`DWDashPayConstants.m`).
@@ -4808,6 +4808,35 @@ impl RegistrationLib for PwLib {
     }
 }
 
+impl NetworkSession {
+    /// The blocks still to scan for the chain, or for the loaded wallet that is
+    /// furthest behind it. `None` until the headers are synced. Measured
+    /// against the chain, as a wallet just imported is its own target until
+    /// dash-spv has noticed it (`WalletState::scan_target`).
+    pub fn blocks_to_scan(&self) -> Option<u32> {
+        let sync = self.sync_snapshot().ok()?;
+        let of = |phase| sync.phases.iter().find(move |p| p.phase == phase);
+        of(SyncPhase::Headers).filter(|p| sync.running && p.done)?;
+        let filters = of(SyncPhase::Filters)?;
+        let states = self.wallet_load_states().ok()?;
+        let loaded = states.iter().filter(|w| w.loaded);
+        // One whose state is not read yet has everything before it.
+        let scanned =
+            loaded.map(|w| (self.hub.wallet_state(&w.wallet_id)).map_or(0, |s| s.synced_height));
+        Some(furthest_behind(
+            filters.target_height?,
+            filters.current_height?,
+            scanned,
+        ))
+    }
+}
+
+/// How far the chain's scan, at `current`, or a wallet's of `scanned` is below
+/// `target`.
+fn furthest_behind(target: u32, current: u32, scanned: impl Iterator<Item = u32>) -> u32 {
+    target.saturating_sub(scanned.fold(current, u32::min))
+}
+
 /// SPV and `wallet`'s scan have caught up, as the session's hub saw them
 /// (a replay; `fence` reads it live, 0.1.x-bal §1).
 pub(crate) fn wallet_synced(session: &NetworkSession, wallet: WalletId) -> bool {
@@ -4821,6 +4850,19 @@ pub(crate) fn wallet_synced(session: &NetworkSession, wallet: WalletId) -> bool 
 #[cfg(test)]
 mod flows_tests {
     use super::*;
+
+    #[test]
+    fn a_wallet_just_imported_is_behind_though_the_chain_is_caught_up() {
+        let behind =
+            |wallets: &[u32]| furthest_behind(2_580_000, 2_580_000, wallets.iter().copied());
+        assert_eq!(behind(&[]), 0);
+        assert_eq!(behind(&[2_580_000]), 0);
+        assert_eq!(behind(&[2_580_000, 900_000]), 1_680_000);
+        assert_eq!(
+            furthest_behind(2_580_000, 100, [2_580_000].into_iter()),
+            2_579_900
+        );
+    }
 
     const KEY: (WalletId, i64) = (WalletId([3; 32]), 1);
 

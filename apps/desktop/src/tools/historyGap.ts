@@ -80,7 +80,10 @@ export class HistoryGapModel extends Model {
     if (this.state.kind !== "confirming") return false;
     this.#set({ kind: "working" });
     try {
-      await resetChainAndResync(this.api);
+      if (!(await resetChainAndResync(this.api))) {
+        this.#set({ kind: "shown" });
+        return false;
+      }
     } catch (e) {
       this.#set({ kind: "failed", text: repairErrorText(e) });
       return false;

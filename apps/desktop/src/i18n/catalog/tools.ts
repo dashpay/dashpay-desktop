@@ -268,6 +268,8 @@ export const tools = {
     birthHeightInvalid: "Enter a block height.",
     birthHeightSaved: "The wallet's birth height is now {height}.",
     resetDone: "The chain data was deleted; syncing again.",
+    /** A phone whose download waits for Wi-Fi. */
+    resetWaits: "The chain data was deleted. It syncs again on Wi-Fi.",
     stuckTitle: "Stuck username funding",
     stuckHint: "These payments may not have reached the network. Send coins to yourself to settle the payment, then continue the registration.",
     resolveStuck: "Resolve stuck funding",

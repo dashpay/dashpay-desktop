@@ -466,9 +466,10 @@ export async function runFunding(
       if (went === 0) throw new PayFundingRefused(said(e));
       const lost = !(e instanceof ShieldedMoveStopped);
       sent(who, went, first.short.available, lost);
-      if (!(await syncStopped(api, walletId))) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
+      const off = await syncStopped(api, walletId);
+      if (!off) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
       // A part went: the refusal says how much, and what is still in Shielded.
-      throw new PayFundingRefused(lost ? stoppedAfterMove(true, card) : withRestart(said(e)), true);
+      throw new PayFundingRefused(lost ? stoppedAfterMove(true, card, off) : withRestart(said(e), off), true);
     } finally {
       shieldedSettled();
     }
@@ -485,7 +486,8 @@ export async function runFunding(
     if ("paid" in now) return { estimate: now.paid, cost };
     // All of it is in and the Dash wallet is still short (a fee above the room moved for it): the next payment brings the rest.
     if (onTheWay.has(who) && arriving(who, now.short.available) === 0) throw new PayFundingRefused(t("pay.confirm.fundedAgain"), true);
-    if (await syncStopped(api, walletId)) throw new PayFundingRefused(stoppedAfterMove(onTheWay.get(who)?.unknown ?? true, card), true);
+    const off = await syncStopped(api, walletId);
+    if (off) throw new PayFundingRefused(stoppedAfterMove(onTheWay.get(who)?.unknown ?? true, card, off), true);
     if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
     await wait(ARRIVAL_POLL_MS);
   }

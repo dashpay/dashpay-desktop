@@ -8,7 +8,7 @@
 // `World.send.broadcast` picks what the next broadcast does.
 
 import type { AddressClass, AddressInfo, AppError, CoinSource, ChangePolicy, ContactRecipient, DisplayUnit, FeeMode, FeePolicy, OutPoint, PreparedTxSummary, QrMatrix, ReceiveRequest, Recipient, TxActionRefusalName, TxDetailExtrasInfo, TxEstimate, TxRow, Utxo, LockResolutionName, PaymentLockInfo, TxCounterparty, TxNote, TxNoteImportOutcome, HomePools, PaymentTarget } from "../api/generated/types";
-import type { Ctx, Handlers } from "./handlers";
+import { refuseUnsynced, type Ctx, type Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import { mainUsername } from "./dashpay";
 import { EXP, experimentalOverride } from "../settings/experimental";
@@ -1100,6 +1100,12 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       if (pay && lock) setPaymentLock(ctx, prep.walletId, pay, null);
       delete world.send.prepared[prepared];
       return { txid: prep.summary.txid };
+    },
+    draft_waits: ({ draft, waits }, { world }) => {
+      if (!world.send.drafts[draft]) throw fail("app.unknown_handle", "unknown handle");
+      if (waits) refuseUnsynced(world, "payment");
+      world.paymentWaits = waits ? draft : null;
+      return null;
     },
     draft_abandon: ({ draft, prepared }, { world }) => {
       if (preparedOf(world, draft, prepared).handedOver) throw fail("send.prepared_tx_spent", "the transaction may be on the network");

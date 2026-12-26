@@ -20,6 +20,7 @@
     "allow-draft-prepare",
     "allow-draft-broadcast",
     "allow-draft-abandon",
+    "allow-draft-waits",
     "allow-prepared-summary",
     "allow-draft-create-unsigned",
     "allow-analyze-psbt",

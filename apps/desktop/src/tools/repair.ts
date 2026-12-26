@@ -8,10 +8,10 @@
 import { errorMessage } from "../api/errorText";
 import { hasCode, isAppError, type Backend } from "../api/backend";
 import { resetSyncProgress } from "../api/syncDisplay";
-import { startSpvPastLock } from "../api/lockGate";
 import type { NetworkInfo, RegistrationStatus, RescanStart, RescanStatus, ShieldRepairBlocked, StuckFundingRefusalName, StuckShieldFunding, StuckTopUpFunding } from "../api/generated/types";
 import { messageTable, t } from "../i18n";
 import { birthHeightFor, checkpointTime, SAFETY_MARGIN_SECS } from "../onboarding/birthHeight";
+import { askDownload, type DownloadApi } from "../app/downloadAnswer";
 import { failureText, Model } from "../onboarding/model";
 import { REG_COPY } from "../dashpay/registration";
 import { forgetTopUp } from "../dashpay/topup";
@@ -47,6 +47,9 @@ export const RepairText = {
     return t("tools.repair.birthHeightInvalid");
   },
   birthHeightSaved: (h: number) => t("tools.repair.birthHeightSaved", { height: String(h) }),
+  get resetWaits() {
+    return t("tools.repair.resetWaits");
+  },
   get resetDone() {
     return t("tools.repair.resetDone");
   },
@@ -262,13 +265,12 @@ export interface StuckTopUp {
   name: string | null;
 }
 
-export type ResyncApi = Pick<Backend, "stopSpv" | "resetChainData" | "startSpv">;
+export type ResyncApi = Pick<Backend, "resetChainData"> & DownloadApi;
 
-/** "Reset chain data and resync" (D11), from Repair or Home's history-gap notice. The engine
- * resets only a stopped client; sync starts again whatever the stop or the reset did (the stop can
- * fail after SPV stopped, on a Platform drain). The first failure is the one thrown; a restart that
- * then fails too would only hide it. */
-export function resetChainAndResync(api: ResyncApi): Promise<void> {
+/** "Reset chain data and resync" (D11), from Repair or Home's history-gap notice. The app stops the
+ * sync for it and lets it go on after it, whatever the reset did and whether this page is still there. A phone may
+ * ask first whether the download waits for Wi-Fi; `false`: that was closed, and nothing was reset. */
+export function resetChainAndResync(api: ResyncApi): Promise<boolean> {
   let reset = resets.get(api);
   if (!reset) {
     reset = runReset(api).finally(() => resets.delete(api));
@@ -278,21 +280,17 @@ export function resetChainAndResync(api: ResyncApi): Promise<void> {
 }
 
 /** The reset under way per backend: Home and Repair asking at once share it. */
-const resets = new WeakMap<object, Promise<void>>();
+const resets = new WeakMap<object, Promise<boolean>>();
+
+async function runReset(api: ResyncApi): Promise<boolean> {
+  const answer = await askDownload(api);
+  if (answer === "closed") return false;
+  await api.resetChainData(answer);
+  return true;
+}
 
 /** A reset of `api`'s chain data runs: its own stop of sync is not a stopped sync to read for. */
 export const resetUnderway = (api: object): boolean => resets.has(api);
-
-async function runReset(api: ResyncApi) {
-  try {
-    await api.stopSpv();
-    await api.resetChainData();
-  } catch (e) {
-    await startSpvPastLock(api).catch(() => undefined);
-    throw e;
-  }
-  await startSpvPastLock(api);
-}
 
 export type Confirmation = "resetChainData" | "dropUnconfirmed" | "resolveStuck";
 
@@ -308,8 +306,6 @@ type Api = Pick<
   | "rescan"
   | "rescanProgress"
   | "cancelRescan"
-  | "stopSpv"
-  | "startSpv"
   | "resetChainData"
   | "setBirthHeight"
   | "dropUnconfirmed"
@@ -322,7 +318,8 @@ type Api = Pick<
   | "identities"
   | "stuckShieldFundings"
   | "listWallets"
->;
+> &
+  DownloadApi;
 
 export class RepairModel extends Model {
   state: RepairState = { kind: "idle" };
@@ -441,8 +438,9 @@ export class RepairModel extends Model {
         if (dropped > 0) resetSyncProgress(this.api);
         return { kind: "done", text: RepairText.dropped(dropped) };
       }
-      await resetChainAndResync(this.api);
-      return { kind: "done", text: RepairText.resetDone };
+      if (!(await resetChainAndResync(this.api))) return { kind: "idle" };
+      const wait = await this.api.syncWait?.().catch(() => null);
+      return { kind: "done", text: wait?.waits ? RepairText.resetWaits : RepairText.resetDone };
     }, what);
   }
 
@@ -459,7 +457,11 @@ export class RepairModel extends Model {
     if (height === null) return this.#set({ kind: "failed", text: RepairText.birthHeightInvalid });
     const previous = this.progress?.startedAt;
     await this.#run(async () => {
-      await this.api.setBirthHeight(this.walletId, height);
+      // Only an earlier start has blocks downloaded that were left out.
+      const now = (await this.api.listWallets().catch(() => [])).find((w) => w.walletId === this.walletId)?.birthHeight;
+      const answer = now == null || height < now ? await askDownload(this.api, height) : null;
+      if (answer === "closed") return { kind: "idle" };
+      await this.api.setBirthHeight(this.walletId, height, answer);
       return { kind: "done", text: RepairText.birthHeightSaved(height) };
     });
     if (this.progress && this.progress.startedAt !== previous) resetSyncProgress(this.api);

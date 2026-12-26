@@ -393,11 +393,16 @@ impl NetworkSession {
             let _op = this.enter().await?;
             let manager = this.manager()?;
             let _lifecycle = this.platform.lifecycle.lock().await;
-            let drained = this.stop_platform(&manager).await;
-            this.stop_spv_inner(&manager).await?;
-            drained
+            this.stop_spv_held(&manager).await
         })
         .await
+    }
+
+    /// [`Self::stop_spv`] for a caller that holds `platform.lifecycle`.
+    pub(super) async fn stop_spv_held(&self, manager: &Manager) -> Result<(), EngineError> {
+        let drained = self.stop_platform(manager).await;
+        self.stop_spv_inner(manager).await?;
+        drained
     }
 
     /// Cancels the supervisor (and with it a running bring-up), waits for its

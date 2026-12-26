@@ -38,6 +38,7 @@ import type { WalletFileInfo } from "../api/generated/types";
 import { MethodGlyph, useLockTimer } from "./LockScreen";
 import { useStatusBarOver } from "../app/statusBar";
 import { DateField, dayLabel, dayText, parseDay } from "../components/DateField";
+import { DownloadSheet } from "../components/DownloadQuestion";
 import { DashMark } from "../components/icons/dashMark";
 import { VectorIcon } from "../components/icons/vector";
 import { focusIsLost } from "../components/sheet";
@@ -72,7 +73,7 @@ export function Onboarding({
   const t = useT();
   const backend = useBackend();
   const [model] = useState(() => {
-    const m = new OnboardingModel(backend, network.kind, { files: { api: backend, network: network.dirName }, device: backend });
+    const m = new OnboardingModel(backend, network.kind, { files: { api: backend, network: network.dirName }, device: backend, metered: () => device.metered() });
     m.phone = device.info.mobile;
     return m;
   });
@@ -314,12 +315,14 @@ function Step({
           >
             {t(model.vaultState === "noVault" ? "onboarding.continue" : "onboarding.options.finish")}
           </DashButton>
+          <AskDownload model={model} />
         </SecretStep>
       );
     case "restoreFile":
       return (
         <SecretStep>
           <RestoreFile model={model} network={network.dirName} />
+          <AskDownload model={model} />
         </SecretStep>
       );
     case "working":
@@ -1275,6 +1278,12 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       </p>
     </div>
   );
+}
+
+/** A large download over a connection that may charge for data: asked once, before it starts. */
+function AskDownload({ model }: { model: OnboardingModel }) {
+  if (model.download === null) return null;
+  return <DownloadSheet bytes={model.download} onAnswer={(answer) => void model.answerDownload(answer)} onClose={() => model.dismissDownload()} />;
 }
 
 /** Today on this device's calendar, as a date field's value. */

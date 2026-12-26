@@ -352,7 +352,9 @@ impl Fixture {
     }
 
     fn gap(&self) -> Option<HistoryGap> {
-        self.engine.block_on(self.session.history_gap()).unwrap()
+        self.engine
+            .block_on(self.session.history_gap(false))
+            .unwrap()
     }
 
     fn wait_scanned(&self, id: WalletId, height: u32) {

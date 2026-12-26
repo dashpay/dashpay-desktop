@@ -82,3 +82,35 @@ for (const textScale of [1, 1.3])
     await expect(row).toHaveCount(0);
     expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => /broadcast|shielded_move$|^authorize/.test(c)))).toEqual([]);
   });
+
+test("Dash an unsent payment moved has arrived, and the sync waits for Wi-Fi: the next payment says so, and Home has Download now", async ({ page }, info) => {
+  test.slow();
+  await sending(page, info.project.name);
+  await page.evaluate(() => window.__dwFixture!.relaunch());
+  await expect(page.getByTestId("unsent-payment-notice")).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => {
+    const { world, emit, shellEvent } = window.__dwFixture!;
+    const w = world.wallets[0];
+    const { activity, purchases } = world.pending.shielded!;
+    w.coins = [...w.coins, { ...w.coins[0], outpoint: { txid: "5d".repeat(32), vout: 0 }, address: activity[0].counterparty!, amount: 15_200_000, isChange: false, spendable: true, reserved: false, userLocked: false }];
+    for (const p of purchases ?? []) p.arrived = true;
+    world.paymentSync = "onHold";
+    world.tools.wait = { number: 1, waits: true, paused: false, waitsLater: false };
+    emit({ kind: "balances", network: world.launch.network.dirName, walletId: w.summary.walletId, balances: null });
+    shellEvent({ kind: "syncWait" });
+  });
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "openUri" }));
+  await page.getByTestId("open-uri-input").fill("dash:?r=https://shop.example/pr/1042");
+  await page.getByTestId("open-uri-open").tap();
+  await page.getByTestId("pay-request-review").tap();
+  await expect(page.getByTestId("pay-sync-hold")).toHaveText("Syncing waits for Wi-Fi, so this payment can't be sent. Nothing was paid. To sync again, connect to Wi-Fi, or choose Download now on Home.");
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => /broadcast|shielded_move$|^authorize/.test(c)))).toEqual([]);
+  await page.locator(".sheet-close").tap();
+  // Back from the request, then from Send.
+  await page.getByRole("button", { name: "Back" }).tap();
+  await expect(page.getByTestId("pay-request")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back" }).tap();
+  await page.getByTestId("wifi-wait-now").tap({ timeout: 10_000 });
+  await expect(page.getByTestId("wifi-wait")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "answer_wifi"))).toHaveLength(1);
+});

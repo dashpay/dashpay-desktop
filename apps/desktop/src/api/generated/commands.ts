@@ -315,6 +315,7 @@ import type {
   SyncLoopStatus,
   SyncPassReport,
   SyncStatus,
+  SyncWait,
   TaxCategoryName,
   TimedHistoryRows,
   TipAddresses,
@@ -369,6 +370,7 @@ import type {
   WalletName,
   WalletSummary,
   WatchOnlyOptions,
+  WifiAnswer,
   WithdrawAmount,
   WithdrawOutcome,
   WithdrawQuote,
@@ -1594,33 +1596,63 @@ export function historyGap(): Promise<WalletHistoryGap | null> {
 }
 
 /**
- * "Rebuild index": deletes the SPV chain data and keeps wallets, vault
- * and app data. SPV must be stopped; the next `startSpv` syncs headers
- * again and rescans each wallet from its birth height. Refused with
+ * "Rebuild index": stops SPV, deletes its chain data, keeps wallets,
+ * vault and app data, and has SPV sync headers again and rescan each
+ * wallet from its birth height. SPV goes on as before whether the reset succeeds
+ * or not; a download that waits for Wi-Fi goes on waiting. Refused with
  * `app.network_busy` while mixing, as a network switch is, and with
  * `coinjoin.inputs_held` while a signed round's inputs are held.
  */
-export function resetChainData(): Promise<null> {
-  return invoke<null>("reset_chain_data");
+export function resetChainData(answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("reset_chain_data", { answer });
 }
 
 /**
  * Edits a wallet's birth height. Lower than its filter checkpoint: a
  * rescan of the wallet from `height` is scheduled. Above the known
- * tip: `height_out_of_range`.
+ * tip: `height_out_of_range`. `answer`: to "Wait for Wi-Fi?", if a phone
+ * asked, as in `resetChainData`.
  */
-export function setBirthHeight(walletId: string, height: number): Promise<null> {
-  return invoke<null>("set_birth_height", { walletId, height });
+export function setBirthHeight(walletId: string, height: number, answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("set_birth_height", { walletId, height, answer });
 }
 
 /**
  * Starts SPV. Returns once the start is scheduled: the wallets'
  * DashPay bring-up runs first, `spvState` is `starting` meanwhile and
  * `spvStateChanged` reports the start. Idempotent while starting or
- * running.
+ * running. A download that waits for Wi-Fi goes on waiting.
  */
 export function startSpv(): Promise<null> {
   return invoke<null>("start_spv");
+}
+
+/**
+ * Whether the sync waits for Wi-Fi. Read again on `ShellEvent::SyncWait`.
+ * A computer's never does.
+ */
+export function syncWait(): Promise<SyncWait> {
+  return invoke<SyncWait>("sync_wait");
+}
+
+/**
+ * The answer to "Wait for Wi-Fi?", kept until the download it is given for
+ * is through, after a restart too. `for_import`: given before an import,
+ * which must begin only once this has returned; `wifi_import_ended` takes
+ * the number that is returned. An answer that can't be kept is an error
+ * and changes nothing.
+ */
+export function answerWifi(answer: WifiAnswer, forImport: boolean): Promise<number> {
+  return invoke<number>("answer_wifi", { answer, forImport });
+}
+
+/**
+ * The import that `answer_wifi` was told of has ended. `failed`: it added
+ * no wallet, so the answer goes and the one before it holds again. An
+ * answer given meanwhile stays.
+ */
+export function wifiImportEnded(answer: number, failed: boolean): Promise<null> {
+  return invoke<null>("wifi_import_ended", { answer, failed });
 }
 
 /**
@@ -2080,6 +2112,17 @@ export function draftPrepare(draft: number, grantId: string): Promise<PreparedTx
  */
 export function draftBroadcast(draft: number, prepared: number): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("draft_broadcast", { draft, prepared });
+}
+
+/**
+ * The draft's payment waits for Dash on its way to the Dash wallet, from
+ * before that Dash is moved: no wait for Wi-Fi stops the sync until the
+ * payment is sent, can't be prepared, or the draft is closed, for eleven
+ * minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+ * moved now. `waits` false: it is not going to be sent.
+ */
+export function draftWaits(draft: number, waits: boolean): Promise<null> {
+  return invoke<null>("draft_waits", { draft, waits });
 }
 
 /**
@@ -4122,6 +4165,14 @@ export function deviceLocate(fresh: boolean): Promise<Located> {
 }
 
 /**
+ * Whether the phone's connection may charge for data; `true` without a
+ * connection.
+ */
+export function deviceMetered(): Promise<boolean> {
+  return invoke<boolean>("device_metered");
+}
+
+/**
  * The renderer drew the app's return from the background (the lock
  * screen when Auto-Lock locked, else the app): a phone takes away the
  * cover it laid over the app as it stopped. Nothing elsewhere.
@@ -5918,9 +5969,12 @@ export type CommandArgs = {
   node_info: {  };
   warnings: {  };
   history_gap: {  };
-  reset_chain_data: {  };
-  set_birth_height: { walletId: string; height: number };
+  reset_chain_data: { answer: WifiAnswer | null };
+  set_birth_height: { walletId: string; height: number; answer: WifiAnswer | null };
   start_spv: {  };
+  sync_wait: {  };
+  answer_wifi: { answer: WifiAnswer; forImport: boolean };
+  wifi_import_ended: { answer: number; failed: boolean };
   stop_spv: {  };
   payment_sync: { walletId: string };
   spv_running: {  };
@@ -5972,6 +6026,7 @@ export type CommandArgs = {
   draft_estimate: { draft: number };
   draft_prepare: { draft: number; grantId: string };
   draft_broadcast: { draft: number; prepared: number };
+  draft_waits: { draft: number; waits: boolean };
   draft_abandon: { draft: number; prepared: number };
   prepared_summary: { prepared: number };
   draft_create_unsigned: { draft: number };
@@ -6225,6 +6280,7 @@ export type CommandArgs = {
   device_open_location_settings: {  };
   device_set_screen_bright: { on: boolean };
   device_locate: { fresh: boolean };
+  device_metered: {  };
   device_uncover: {  };
   device_page_loaded: {  };
   device_set_texts: { texts: ShellTexts };
@@ -6572,6 +6628,9 @@ export type CommandResults = {
   reset_chain_data: null;
   set_birth_height: null;
   start_spv: null;
+  sync_wait: SyncWait;
+  answer_wifi: number;
+  wifi_import_ended: null;
   stop_spv: null;
   payment_sync: PaymentSyncName;
   spv_running: boolean;
@@ -6623,6 +6682,7 @@ export type CommandResults = {
   draft_estimate: TxEstimate;
   draft_prepare: PreparedTxHandle;
   draft_broadcast: BroadcastOutcome;
+  draft_waits: null;
   draft_abandon: null;
   prepared_summary: PreparedTxSummary;
   draft_create_unsigned: string;
@@ -6876,6 +6936,7 @@ export type CommandResults = {
   device_open_location_settings: null;
   device_set_screen_bright: null;
   device_locate: Located;
+  device_metered: boolean;
   device_uncover: null;
   device_page_loaded: null;
   device_set_texts: null;
@@ -7225,6 +7286,9 @@ export const COMMANDS: Record<CommandName, string> = {
   reset_chain_data: "chain",
   set_birth_height: "chain",
   start_spv: "chain",
+  sync_wait: "chain",
+  answer_wifi: "chain",
+  wifi_import_ended: "chain",
   stop_spv: "chain",
   payment_sync: "chain",
   spv_running: "chain",
@@ -7276,6 +7340,7 @@ export const COMMANDS: Record<CommandName, string> = {
   draft_estimate: "send",
   draft_prepare: "send",
   draft_broadcast: "send",
+  draft_waits: "send",
   draft_abandon: "send",
   prepared_summary: "send",
   draft_create_unsigned: "send",
@@ -7529,6 +7594,7 @@ export const COMMANDS: Record<CommandName, string> = {
   device_open_location_settings: "device",
   device_set_screen_bright: "device",
   device_locate: "device",
+  device_metered: "device",
   device_uncover: "device",
   device_page_loaded: "device",
   device_set_texts: "device",
@@ -8216,6 +8282,9 @@ export const LOCKED_COMMANDS: readonly CommandName[] = [
   "trezor_cancel",
   "bitrefill_gift_card_cancel_sign_in",
   "start_spv",
+  "sync_wait",
+  "answer_wifi",
+  "wifi_import_ended",
   "take_links",
   "route_link",
   "shell_sync",
@@ -8225,6 +8294,7 @@ export const LOCKED_COMMANDS: readonly CommandName[] = [
   "scan_qr_image",
   "classify_address",
   "device_info",
+  "device_metered",
   "device_haptic",
   "device_share",
   "device_set_status_bar",

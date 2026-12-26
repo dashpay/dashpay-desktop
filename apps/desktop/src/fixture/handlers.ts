@@ -18,7 +18,7 @@
 import { shieldedSeam } from "./shieldedSeam";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
-import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults } from "../api/generated/commands";
+import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
 import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck } from "../api/generated/types";
 import { isCheckable } from "../api/lockReport";
 import { CREDITS_PER_DUFF } from "../api/pending";
@@ -64,6 +64,8 @@ export interface Ctx {
   moveStage?: (stage: import("../api/generated/types").MoveStage) => void;
   world: World;
   emit(event: AppEvent): void;
+  /** An event of the shell (absent outside a page). */
+  emitShell?(event: ShellEvent): void;
   /** Runs `then` as the call answers: at once, or when a held call is released. */
   whenAnswered?(then: () => void): void;
   /** Quits and relaunches the page as `FixtureHandle.relaunch` does (absent outside a page). */

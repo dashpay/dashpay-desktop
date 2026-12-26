@@ -7,6 +7,8 @@ export const pay = {
     late: "The wallet is taking longer than usual to start. Nothing was paid. You can wait here or try again later.",
     checking: "The wallet is checking its stored blocks. This can take a few minutes. You can send this payment after that.",
     stopped: "Syncing has stopped, so this payment can't be sent. Nothing was paid.",
+    /** A phone's sync waits for Wi-Fi, or is about to once another payment is sent. `pay.sync.wifi` follows. */
+    onHold: "Syncing waits for Wi-Fi, so this payment can't be sent. Nothing was paid.",
     /** The wallet gave no answer whether it syncs. In the review it goes once there is one. */
     unread: "Can't check right now whether the wallet is syncing. Nothing was paid. Try again in a moment.",
     /** The sync stopped once Dash was moved for the payment, and before the payment itself was sent. */
@@ -15,6 +17,8 @@ export const pay = {
     movedUnknown: "Nothing was paid. The Dash for this payment may be on its way to your Dash wallet. If it is, it shows once the sync runs. Look there before you pay again. If it is there, pay from your Dash wallet.",
     /** Follows each text about a stopped sync, as a sentence of its own. */
     restart: "To start the sync again, restart the app.",
+    /** In its place where the sync waits for Wi-Fi. `{now}`: the button on Home that syncs over mobile data, "Download now". */
+    wifi: "To sync again, connect to Wi-Fi, or choose {now} on Home.",
   },
   notSelectable: {
     reserved: "Reserved by a payment in progress",

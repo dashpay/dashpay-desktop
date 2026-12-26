@@ -142,17 +142,19 @@ describe("fixture Peers and Repair", () => {
     expect(await cmd.cancelRescan()).toBe(false);
   });
 
-  it("resets chain data only while SPV is stopped", async () => {
-    expect(await code(cmd.resetChainData())).toBe("spv_running");
-    await cmd.stopSpv();
-    expect(await cmd.spvRunning()).toBe(false);
-    await cmd.resetChainData();
+  it("resets chain data and goes on syncing, unless that waits for Wi-Fi", async () => {
+    await cmd.resetChainData(null);
+    expect([await cmd.spvRunning(), await cmd.syncWait()]).toMatchObject([true, { waits: false }]);
+    const answer = await cmd.answerWifi("wait", true);
+    await cmd.resetChainData(null);
     await cmd.startSpv();
+    expect([await cmd.spvRunning(), await cmd.syncWait()]).toMatchObject([false, { number: answer, waits: true }]);
+    await cmd.wifiImportEnded(answer, true);
     expect(await cmd.spvRunning()).toBe(true);
   });
 
   it("a lower birth height schedules a rescan from it (IOS-113, IOS-034)", async () => {
-    await cmd.setBirthHeight(W, 1_100_000);
+    await cmd.setBirthHeight(W, 1_100_000, null);
     expect(await cmd.rescanProgress()).toMatchObject({ fromHeight: 1_100_000 });
     await cmd.cancelRescan();
     expect(await cmd.dropUnconfirmed(null)).toBe(1);

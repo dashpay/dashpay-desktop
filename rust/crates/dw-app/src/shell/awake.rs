@@ -17,7 +17,7 @@
 //! screen that stays on to sleep, so the wallet locks after its Auto-Lock
 //! time without a touch meanwhile (settings/autoLock.ts).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dw_engine::NetworkSession;
 use dw_engine::sync::STALL_AFTER;
@@ -45,9 +45,6 @@ fn left(sync: &SyncStatus) -> u32 {
         .unwrap_or(0)
 }
 
-/// How often it is asked whether the screen may stay on, while a catch-up wants it.
-const ASK_EVERY: Duration = Duration::from_secs(5);
-
 /// Whether the screen is kept on, by the sync's events so far and what allows it.
 pub(crate) struct Keeper {
     /// The catch-up under way was long once: so it is to its end, however
@@ -58,9 +55,6 @@ pub(crate) struct Keeper {
     /// The connection charged for nothing, and the wallet locks by itself, when
     /// that was last asked.
     allowed: bool,
-    asked: Option<Instant>,
-    /// The last question about that: only its answer counts.
-    question: u64,
     /// Bumped by every event of a sync that is not stalled.
     progress: u64,
     /// The progress whose stall was answered.
@@ -73,8 +67,6 @@ impl Keeper {
             long: false,
             given_up: false,
             allowed: false,
-            asked: None,
-            question: 0,
             progress: 0,
             answered: None,
         }
@@ -84,7 +76,8 @@ impl Keeper {
         self.wants() && self.allowed
     }
 
-    fn wants(&self) -> bool {
+    /// A long catch-up would have the screen on.
+    pub(crate) fn wants(&self) -> bool {
         self.long && !self.given_up
     }
 
@@ -99,7 +92,6 @@ impl Keeper {
             | AppEvent::SessionClosed { .. } => {
                 *self = Self {
                     progress: self.progress + 1,
-                    question: self.question + 1,
                     ..Self::new()
                 };
                 return None;
@@ -123,23 +115,56 @@ impl Keeper {
         self.given_up |= self.progress == progress;
     }
 
-    /// Whether to ask `now` if the screen may stay on, with what
-    /// [`Self::allow`] takes.
-    pub(crate) fn asks(&mut self, now: Instant) -> Option<u64> {
-        let waited = |at| now.saturating_duration_since(at) >= ASK_EVERY;
-        if !self.wants() || !self.asked.is_none_or(waited) {
-            return None;
+    /// Whether the screen may stay on, by the last look at the connection and
+    /// the wallet.
+    pub(crate) fn allow(&mut self, allowed: bool) {
+        self.allowed = allowed;
+    }
+}
+
+/// How long to wait before the plugin is asked again after a call that failed.
+/// It doubles up to a minute.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+const ASK_AGAIN_MOST: Duration = Duration::from_secs(60);
+
+/// What the phone's screen does, by the plugin's own word and not by what it
+/// was asked: until it says that the screen may sleep, Auto-Lock goes on
+/// counting in front.
+pub(crate) struct Screen {
+    kept: bool,
+    /// The change its last word was about.
+    change: u64,
+    pause: Duration,
+}
+
+impl Screen {
+    pub(crate) const fn new() -> Self {
+        Self {
+            kept: false,
+            change: 0,
+            pause: ASK_AGAIN,
         }
-        self.asked = Some(now);
-        self.question += 1;
-        Some(self.question)
     }
 
-    /// The answer to `question`; a late one says nothing any more.
-    pub(crate) fn allow(&mut self, question: u64, allowed: bool) {
-        if question == self.question {
-            self.allowed = allowed;
+    pub(crate) fn kept(&self) -> bool {
+        self.kept
+    }
+
+    /// The plugin's word, in an answer or by itself; whether it is news.
+    pub(crate) fn heard(&mut self, on: bool, change: u64) -> bool {
+        self.pause = ASK_AGAIN;
+        if change < self.change {
+            return false;
         }
+        self.change = change;
+        std::mem::replace(&mut self.kept, on) != on
+    }
+
+    /// The plugin did not answer: ask it again after this long.
+    pub(crate) fn failed(&mut self) -> Duration {
+        let pause = self.pause;
+        self.pause = (pause * 2).min(ASK_AGAIN_MOST);
+        pause
     }
 }
 
@@ -217,7 +242,7 @@ pub(crate) mod tests {
     }
 
     fn wifi(keeper: &mut Keeper) {
-        keeper.allow(keeper.question, true);
+        keeper.allow(true);
     }
 
     #[test]
@@ -292,32 +317,52 @@ pub(crate) mod tests {
 
     #[test]
     fn mobile_data_does_not_keep_the_screen_on() {
-        let start = Instant::now();
         let mut keeper = Keeper::new();
-        assert_eq!(keeper.asks(start), None, "nothing to keep it on for");
         keeper.hear(&quiet_for(1));
-        assert!(!keeper.on(), "not known yet");
-        let first = keeper.asks(start).unwrap();
-        assert_eq!(keeper.asks(start + ASK_EVERY / 2), None);
-        keeper.allow(first, true);
+        assert!(keeper.wants() && !keeper.on(), "not known yet");
+        keeper.allow(true);
         assert!(keeper.on());
-        // Wi-Fi goes, and comes back.
-        let gone = keeper.asks(start + ASK_EVERY).unwrap();
-        keeper.allow(gone, false);
+        keeper.allow(false);
+        assert!(!keeper.on(), "Wi-Fi is gone");
+        keeper.allow(true);
+        assert!(keeper.on(), "and back");
+        // Wi-Fi goes while the sync is stalled, and no event comes.
+        keeper.hear(&quiet_for(STALL_AFTER.as_secs())).unwrap();
+        assert!(keeper.on());
+        keeper.allow(false);
         assert!(!keeper.on());
-        let back = keeper.asks(start + 2 * ASK_EVERY).unwrap();
-        keeper.allow(gone, true);
-        assert!(!keeper.on(), "a late answer");
-        keeper.allow(back, true);
-        assert!(keeper.on());
-        // The sync ended, and the next catch-up has not asked yet.
-        let late = keeper.asks(start + 3 * ASK_EVERY).unwrap();
+        // The sync ended: the next catch-up has a look of its own.
+        keeper.allow(true);
         keeper.hear(&AppEvent::SessionClosed {
             network: "mainnet".into(),
         });
-        keeper.allow(late, true);
         keeper.hear(&quiet_for(1));
         assert!(!keeper.on());
+    }
+
+    #[test]
+    fn a_screen_the_plugin_did_not_release_counts_as_kept() {
+        let mut screen = Screen::new();
+        assert!(screen.heard(true, 1) && screen.kept());
+        // The release fails, and is asked for again, each time later.
+        assert_eq!(screen.failed(), ASK_AGAIN);
+        assert_eq!(screen.failed(), ASK_AGAIN * 2);
+        assert!(screen.kept());
+        assert!(screen.heard(false, 2) && !screen.kept());
+        assert_eq!(screen.failed(), ASK_AGAIN);
+        assert!(!screen.kept(), "one that was never confirmed is off");
+        let longest = (0..12).map(|_| screen.failed()).max();
+        assert_eq!(longest, Some(ASK_AGAIN_MOST));
+    }
+
+    #[test]
+    fn battery_saver_ends_it_by_itself_and_a_late_answer_changes_nothing() {
+        let mut screen = Screen::new();
+        screen.heard(true, 1);
+        assert!(screen.heard(false, 2), "Battery Saver");
+        assert!(!screen.heard(true, 1) && !screen.kept(), "late");
+        assert!(screen.heard(true, 3) && screen.kept());
+        assert!(!screen.heard(true, 3), "no news");
     }
 
     /// A choice: the look reads the phone's own files, once, and a sleep only
@@ -331,7 +376,7 @@ pub(crate) mod tests {
         });
         let mut keeper = Keeper::new();
         keeper.hear(&look);
-        assert_eq!(keeper.asks(Instant::now()), None);
+        assert!(!keeper.wants());
         keeper.hear(&quiet_for(1));
         wifi(&mut keeper);
         assert!(keeper.on(), "the catch-up after it does");

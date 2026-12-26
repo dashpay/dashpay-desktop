@@ -444,6 +444,46 @@ async fn view_of(
         .ok_or_else(|| refused("unknown"))
 }
 
+/// Step 1 of the payment: what the source's own record of it is, or `None` where it
+/// moved nothing.
+async fn step1(
+    dashpay: &DashPay,
+    source: SendRouteSource,
+    (q, own): (Step1Quote, String),
+    grant: String,
+    confirm_unrecorded: bool,
+) -> Result<Option<String>, AppError> {
+    match source {
+        SendRouteSource::Platform => dashpay
+            .move_to_core(
+                engine::WithdrawAmount::Credits { credits: q.input },
+                own,
+                q.exit_of,
+                grant,
+                None,
+                engine::MovePurpose::Payment,
+            )
+            .await
+            .map(|o| {
+                let failed = o.state == engine::PlatformActivityState::Failed;
+                (!failed).then_some(o.id)
+            })
+            .map_err(AppError::from),
+        SendRouteSource::Shielded => dashpay
+            .unshield_to_core(
+                q.input,
+                Some(own),
+                grant,
+                confirm_unrecorded,
+                engine::MovePurpose::Payment,
+                None,
+            )
+            .await
+            .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
+            .map_err(AppError::from),
+    }
+}
+
 /// `sendRouteStart`: records the route, then runs step 1 to a fresh own
 /// receiving address under `grant`. Step 1's outcome is noted when it says
 /// the move went out; on any failure the record stays unnoted and the
@@ -486,35 +526,19 @@ pub(crate) async fn start(
     };
     let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
     let id = record.id.clone();
-    let moved = match source {
-        SendRouteSource::Platform => dashpay
-            .move_to_core(
-                engine::WithdrawAmount::Credits { credits: q.input },
-                own,
-                q.exit_of,
-                grant,
-                None,
-                engine::MovePurpose::Payment,
-            )
-            .await
-            .map(|o| {
-                let failed = o.state == engine::PlatformActivityState::Failed;
-                (!failed).then_some(o.id)
-            })
-            .map_err(AppError::from),
-        SendRouteSource::Shielded => dashpay
-            .unshield_to_core(
-                q.input,
-                Some(own),
-                grant,
-                confirm_unrecorded,
-                engine::MovePurpose::Payment,
-                None,
-            )
-            .await
-            .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
-            .map_err(AppError::from),
+    // From here on nothing but the user stops the sync before step 2 is sent.
+    let waits = engine::Waiting::route(wallet, &id);
+    let moved = match session.payment_waits(wallet, waits).await {
+        Ok(()) => step1(dashpay, source, (q, own), grant, confirm_unrecorded).await,
+        Err(e) => Err(e.into()),
     };
+    let may_come = match &moved {
+        Ok(sent) => sent.is_some(),
+        Err(e) => e.code == ErrorCode::Platform(PlatformCode::BroadcastUnknown),
+    };
+    if !may_come {
+        session.payment_waits_no_more(waits);
+    }
     let outcome = match moved {
         Ok(Some(reference)) => {
             let reference = (!reference.is_empty()).then_some(reference);

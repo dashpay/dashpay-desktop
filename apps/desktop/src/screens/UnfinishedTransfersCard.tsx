@@ -8,7 +8,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import type { NetworkInfo, UnfinishedLock } from "../api/generated/types";
-import { keys, useBackend, useKeyless, usePendingPlatformFunds, usePoolBalances, useShieldedMoves, useShieldedStatus, useUnfinishedTransfers } from "../api/queries";
+import { keys, useBackend, useKeyless, usePendingPlatformFunds, usePoolBalances, useShieldedMoves, useShieldedStatus, useSyncGoesOn, useUnfinishedTransfers } from "../api/queries";
 import { AddressLine } from "../components/AddressLine";
 import { DashButton } from "../components/basics";
 import { CopyValue } from "../components/detail";
@@ -109,9 +109,12 @@ export function PendingTransfersDriver({ walletId }: { walletId: string }) {
   const shieldReady = s !== null && s.active && s.ready && !shieldedSyncing(s);
   useEffect(() => finisher.update({ shields, funds, shieldReady }), [finisher, shields, funds, shieldReady]);
   // A move out of Shielded left unfinished runs the rest by itself.
-  // Not while a payment of unknown outcome lost its record: the engine refuses the finish then.
+  // Not while a payment of unknown outcome lost its record: the engine refuses the finish then. Nor while a phone's
+  // sync waits for Wi-Fi, or may: the Dash wallet would not see the Dash come in.
+  const goesOn = useSyncGoesOn((moves.data?.length ?? 0) > 0);
+  const moverReady = shieldReady && goesOn;
   const unrecorded = (s?.unrecordedSpends.length ?? 0) > 0;
-  useEffect(() => mover.update(moves.isError ? null : moves.data, shieldReady, unrecorded), [mover, moves.data, moves.isError, shieldReady, unrecorded]);
+  useEffect(() => mover.update(moves.isError ? null : moves.data, moverReady, unrecorded), [mover, moves.data, moves.isError, moverReady, unrecorded]);
   // Only a transfer still on its way changes by itself: one that failed, waits for the user or is
   // Checking waits for an action, and the events of that action read the lists again.
   const waiting = finisher.transfers.some((p) => p.state === "pending");

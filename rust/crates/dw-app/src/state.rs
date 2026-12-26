@@ -23,6 +23,7 @@ use crate::error::{AppCode, AppError, EngineCode};
 use crate::instance::InstanceLock;
 use crate::launch::LaunchOptions;
 use crate::shell::Shell;
+use crate::sync_owner::{self, SyncOwner};
 
 /// Debug builds only: milliseconds [`AppState::shutdown_engine`] waits
 /// before it shuts the engine down, to stand in for a slow shutdown when
@@ -111,6 +112,8 @@ pub struct AppState {
     /// `switch_network` opens another. `open_network(null)` opens it, and
     /// `launch_info` reports it to a renderer that boots again.
     window_network: StdMutex<DashNetwork>,
+    /// Whether the window's network syncs, decided in one place.
+    pub(crate) sync: Arc<SyncOwner>,
     /// Broadcasts handed to the engine that have not returned
     /// ([`AppState::broadcasting`]): a network switch refuses meanwhile.
     /// Taken, once the session is found, by `draft_broadcast`,
@@ -591,6 +594,7 @@ impl Drop for FinishEngine {
 /// The session slot while a command holds it. What it holds as it is let go
 /// is what [`AppState::session_for_lock`] reads from then on.
 pub(crate) struct SessionSlot<'a> {
+    sync: &'a SyncOwner,
     seen: &'a StdMutex<Option<Arc<NetworkSession>>>,
     slot: tokio::sync::MutexGuard<'a, Option<Arc<NetworkSession>>>,
 }
@@ -613,7 +617,17 @@ impl Drop for SessionSlot<'_> {
     fn drop(&mut self) {
         // Before the slot itself is let go: no command sees a session the
         // locks cannot.
-        *self.seen.lock().unwrap_or_else(|p| p.into_inner()) = self.slot.clone();
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let same = match (&*seen, &*self.slot) {
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            (None, None) => true,
+            _ => false,
+        };
+        *seen = self.slot.clone();
+        drop(seen);
+        if !same {
+            self.sync.session_changed();
+        }
     }
 }
 
@@ -706,17 +720,21 @@ impl AppState {
                 }
             });
         }));
+        let sync = sync_owner::of(app, &data_root);
+        let sink_sync = Arc::clone(&sync);
         let sink_app = app.clone();
         let sink_memory = Arc::clone(&memory);
         let sink_wc = Arc::clone(&walletconnect);
         let engine_build: EngineBuild = std::sync::Arc::new(move || {
             let wc = Arc::clone(&sink_wc);
+            let sink_sync = Arc::clone(&sink_sync);
             let route_app = sink_app.clone();
             let sink = Arc::new(TauriSink::new_with_observer(
                 sink_app.clone(),
                 Arc::clone(&sink_memory),
                 Some(Arc::new(move |event| {
                     wc.observe_engine_event(event);
+                    sink_sync.hear(event);
                     // A secret copied on the desktop leaves the clipboard
                     // with the lock, a wipe or the session's close (a phone
                     // clears its own after a minute).
@@ -776,6 +794,7 @@ impl AppState {
             engine_build,
             data_root,
             earlier_network_data,
+            sync,
             gift_cards: Default::default(),
             dex: Default::default(),
             bip70: Default::default(),
@@ -1091,6 +1110,7 @@ impl AppState {
     /// the active session, so two of them never interleave.
     pub(crate) async fn session_slot(&self) -> SessionSlot<'_> {
         SessionSlot {
+            sync: &self.sync,
             seen: &self.session_seen,
             slot: self.session.lock().await,
         }

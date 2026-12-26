@@ -1,7 +1,11 @@
 // Tools ▸ Repair, by parity ID (the Swift `ToolsViewModelTests`, ported), and the stuck funding
 // Repair (E0-04 C9).
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NetworkInfo } from "../api/generated/types";
+import { resetWalletGate } from "../api/lockGate";
+import { answerPending, pendingDownload } from "../app/downloadAnswer";
+import { device } from "../app/device";
 import type { FeePolicy, IdentitySummary, RegistrationQuote, RegistrationStatus, RescanStart, RescanStatus, StuckShieldFunding, StuckTopUpFunding } from "../api/generated/types";
 import { feedSync, shownSync } from "../api/syncDisplay";
 import { syncPercent } from "../format/sync";
@@ -62,8 +66,6 @@ function setup(lock = {}) {
       progress = null;
       return true;
     }),
-    stopSpv: vi.fn(async () => (calls.push("stop"), null)),
-    startSpv: vi.fn(async () => (calls.push("start"), null)),
     resetChainData: vi.fn(async () => (calls.push("reset"), null)),
     setBirthHeight: vi.fn(async (_: string, height: number) => {
       if (height > 1_200_000) throw appError("height_out_of_range");
@@ -90,6 +92,8 @@ function setup(lock = {}) {
   const grants = new GrantModel(vault.api);
   return { model: new RepairModel(api, grants, WALLET_A), api, calls, vault, grants };
 }
+
+afterEach(() => void vi.restoreAllMocks());
 
 describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
   it("QT117_rescanWithProgressAndCancel", async () => {
@@ -153,32 +157,30 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     expect(calls).toEqual([]);
     model.ask("resetChainData");
     await model.confirm();
-    expect(calls).toEqual(["stop", "reset", "start"]);
+    expect(calls).toEqual(["reset"]);
     expect(model.state).toEqual({ kind: "done", text: RepairText.resetDone });
   });
 
-  it("QT148_resetWhileSPVRunsReportsTheEngineCode, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("QT148_aFailedResetReportsTheEngineCode", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(appError("spv_running"));
     model.ask("resetChainData");
     await model.confirm();
     expect(model.state).toEqual({ kind: "failed", text: "Stop syncing first." });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("a reset while mixing is refused as a network switch is, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("a reset while mixing is refused as a network switch is", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(
       appError("app.network_busy", { kind: "networkBusy", flows: [], stalled: false, mixing: true, broadcast: false, draining: false }),
     );
     model.ask("resetChainData");
     await model.confirm();
     expect(model.state).toEqual({ kind: "failed", text: "CoinJoin is mixing. Stop mixing first, then try again." });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("a reset while a signed round's inputs are held says to wait, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("a reset while a signed round's inputs are held says to wait", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(appError("coinjoin.inputs_held"));
     model.ask("resetChainData");
     await model.confirm();
@@ -186,26 +188,39 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
       kind: "failed",
       text: "A mixing round is still settling. Try again in up to an hour.",
     });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("QT148_aStopThatFailsAfterStoppingStillStartsSyncAgain", async () => {
-    const { model, api, calls } = setup();
-    api.stopSpv.mockRejectedValueOnce(appError("platform.timeout"));
+  it("a phone's answer goes with the reset and with an earlier start; a closed question changes nothing", async () => {
+    const { api, grants } = setup();
+    resetWalletGate(false);
+    vi.spyOn(device, "info", "get").mockReturnValue({ ...device.info, mobile: true });
+    vi.spyOn(device, "metered").mockResolvedValue(true);
+    const asks = { ...api, activeNetwork: async () => ({ kind: "mainnet" }) as NetworkInfo, answerWifi: vi.fn(), listWallets: async () => [{ walletId: WALLET_A, birthHeight: 2_000_000 }], now: () => new Date("2026-12-21T00:00:00Z") };
+    const model = new RepairModel(asks as never, grants, WALLET_A);
+    const answered = async (run: Promise<void>, answer: "now" | "wait" | null) => {
+      await vi.waitFor(() => expect(pendingDownload()).not.toBeNull());
+      answerPending(answer);
+      await run;
+    };
     model.ask("resetChainData");
-    await model.confirm();
-    expect(calls).toEqual(["start"]);
-    expect(api.resetChainData).not.toHaveBeenCalled();
-    expect(model.state.kind).toBe("failed");
+    await answered(model.confirm(), null);
+    expect([model.state, api.resetChainData.mock.calls]).toEqual([{ kind: "idle" }, []]);
+    model.ask("resetChainData");
+    await answered(model.confirm(), "wait");
+    expect(api.resetChainData).toHaveBeenLastCalledWith("wait");
+    await answered(model.setBirthHeight("1000"), "now");
+    expect(api.setBirthHeight).toHaveBeenLastCalledWith(WALLET_A, 1000, "downloadNow");
+    await model.setBirthHeight("2000001");
+    expect(api.setBirthHeight, "a later start downloads nothing").toHaveBeenLastCalledWith(WALLET_A, 2_000_001, null);
   });
 
-  it("QT148_aRestartThatFailsTooLeavesTheFirstFailureShown", async () => {
-    const { model, api } = setup();
-    api.resetChainData.mockRejectedValueOnce(appError("spv_running"));
-    api.startSpv.mockRejectedValueOnce(appError("platform.timeout"));
+  it("a reset says the sync waits where a phone's download waits for Wi-Fi", async () => {
+    const { api, grants } = setup();
+    const syncWait = async () => ({ number: 3, waits: true, paused: false, waitsLater: false });
+    const model = new RepairModel({ ...api, syncWait }, grants, WALLET_A);
     model.ask("resetChainData");
     await model.confirm();
-    expect(model.state).toEqual({ kind: "failed", text: "Stop syncing first." });
+    expect(model.state).toEqual({ kind: "done", text: "The chain data was deleted. It syncs again on Wi-Fi." });
   });
 
   it("QT117_rescanFromATypedHeightNeedsAWholeNumber", async () => {

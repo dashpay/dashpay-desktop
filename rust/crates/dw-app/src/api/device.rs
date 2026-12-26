@@ -224,6 +224,13 @@ commands! {
         native(state.shell.device(), move |d| d.locate(fresh)).await
     }
 
+    /// Whether the phone's connection may charge for data; `true` without a
+    /// connection.
+    #[facade()]
+    fn device_metered(state) -> bool {
+        native(state.shell.device(), |d| d.metered()).await
+    }
+
     /// The renderer drew the app's return from the background (the lock
     /// screen when Auto-Lock locked, else the app): a phone takes away the
     /// cover it laid over the app as it stopped. Nothing elsewhere.

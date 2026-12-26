@@ -3,6 +3,8 @@
 // passphrase first and adds the wallet at the last correct chip).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Backend } from "../api/backend";
+import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
 import { effectiveDashPayStatus, isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { failureText } from "./model";
 import { birthHeightFor } from "./birthHeight";
@@ -1012,6 +1014,127 @@ describe("failureText: Close Wallet and the network close (DEC-1046)", () => {
     expect(failureText(appError("storage"))).toBe(
       "DashPay Desktop could not read or write its data folder. Check that the disk has free space, then try again or restart DashPay Desktop.",
     );
+  });
+});
+
+describe("a restore's large download", () => {
+  beforeEach(() => resetWalletGate(false));
+  afterEach(() => resetWalletGate(false));
+  const phone = (metered: boolean | null, network: "mainnet" | "regtest" = "mainnet") => {
+    const world = unlockedWorld();
+    const order: string[] = [];
+    const wait = vi.fn(async (answer: string, _forImport: boolean) => (order.push(answer), 7));
+    const ended = vi.fn(async (_answer: number, _failed: boolean) => null);
+    const importing = world.importWallet.bind(world);
+    world.importWallet = async (...args) => (order.push("import"), importing(...args));
+    const api = guardWhileLocked(Object.assign(world, { answerWifi: wait, wifiImportEnded: ended }) as unknown as Backend) as unknown as typeof world;
+    const model = new OnboardingModel(api, network, { random: seeded(42n), now: () => new Date("2026-12-21T00:00:00Z"), metered: async () => metered });
+    model.phone = true;
+    return { world, wait, ended, order, model };
+  };
+  const typed = async (model: OnboardingModel) => {
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+  };
+
+  it("is asked about once, before anything is imported, and closing it answers nothing", async () => {
+    const { world, wait, ended, order, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    expect(model.download).toBeGreaterThan(1.4e9);
+    expect([model.step, world.imports.length]).toEqual(["restorePhrase", 0]);
+    model.dismissDownload();
+    await model.finishRestore();
+    expect(model.download).not.toBeNull();
+    await model.answerDownload("wait");
+    expect(model.step).toBe("done");
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+    expect([order, ended.mock.calls]).toEqual([["wait", "import"], [[7, false]]]);
+  });
+
+  it("takes the answer back when the import fails, and asks again when it could not be kept", async () => {
+    const { world, wait, ended, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    world.importWallet = async () => Promise.reject(appError("storage"));
+    await model.answerDownload("wait");
+    expect([model.step, ended.mock.calls]).toEqual(["failed", [[7, true]]]);
+
+    const full = phone(true);
+    full.wait.mockRejectedValueOnce(appError("io"));
+    await typed(full.model);
+    await full.model.finishRestore();
+    await full.model.answerDownload("wait");
+    expect([full.model.step, full.world.imports.length, full.ended.mock.calls]).toEqual(["failed", 0, []]);
+    expect(full.model.failure).toBe("Your choice couldn't be saved, so nothing was done. Try again.");
+    full.model.back();
+    await full.model.finishRestore();
+    expect(full.model.download).not.toBeNull();
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it("Download now also ends an earlier wallet's wait", async () => {
+    const { wait, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    await model.answerDownload("now");
+    expect(model.step).toBe("done");
+    expect(wait.mock.calls).toEqual([["downloadNow", true]]);
+  });
+
+  it("keeps the answer when the screen goes while the wallet is added", async () => {
+    const { world, wait, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    const importing = world.importWallet.bind(world);
+    world.importWallet = async (...args) => {
+      model.dispose();
+      resetWalletGate(true);
+      return importing(...args);
+    };
+    await model.answerDownload("wait");
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+  });
+
+  it("forgets the answer once a date makes the download small", async () => {
+    const world = new FakeWorld();
+    const wait = vi.fn(async () => 7);
+    const model = new OnboardingModel(Object.assign(world, { answerWifi: wait }), "mainnet", { random: seeded(42n), now: () => new Date("2026-12-21T00:00:00Z"), metered: async () => true });
+    model.phone = true;
+    await typed(model);
+    await model.finishRestore();
+    await model.answerDownload("wait");
+    expect(model.step).toBe("choosePassphrase");
+    model.back();
+    model.setScanDate("2026-12-01");
+    model.setScanStart("date");
+    await model.finishRestore();
+    expect(model.step).toBe("choosePassphrase");
+    expect(await model.submitPassphrase("vault pass", "vault pass")).toBe(true);
+    expect(model.step).toBe("done");
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it("waits unasked without a connection, whose next one may charge", async () => {
+    const { wait, model } = phone(null);
+    await typed(model);
+    await model.finishRestore();
+    expect([model.download, model.step]).toEqual([null, "done"]);
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+  });
+
+  it("asks nothing on a free connection, for a recent wallet, or on a network of little data", async () => {
+    for (const [metered, network, day] of [[false, "mainnet", ""], [true, "mainnet", "2026-12-01"], [true, "regtest", ""]] as const) {
+      const { wait, model } = phone(metered, network);
+      await typed(model);
+      if (day) {
+        model.setScanDate(day);
+        model.setScanStart("date");
+      }
+      await model.finishRestore();
+      expect([model.download, model.step]).toEqual([null, "done"]);
+      expect(wait).not.toHaveBeenCalled();
+    }
   });
 });
 
