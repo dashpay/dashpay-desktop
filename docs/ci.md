@@ -98,9 +98,10 @@ otherwise:
 - `changes` asks the public status board (`ci/github/build-pool.sh`), and the lint, renderer and Android jobs go the same
   way. The library build asks again for the shards, which start when it is done, often much later. The answer is the pool
   when three runners are idle beyond the jobs already waiting. It is also the pool when that is full, if at least six
-  runners are up, no more jobs wait than there are runners, and more than 40 wait for hosted Ubuntu runners, of which the
-  organization has 20: on 2026-12-23 the median wait was 2.5 minutes for the pool and 82 for `ubuntu-24.04`. A board that
-  is down or over ten minutes old means hosted.
+  runners are up and it is still the shorter wait: more than 20 jobs, plus 40 for each job that waits per pool runner,
+  wait for the organization's 20 hosted Ubuntu runners. The figures come from the runs of 2026-12-25 and 12-26, when these
+  jobs waited 5 minutes for the pool at the median and 109 for `ubuntu-24.04`. A board that is down or over ten minutes
+  old means hosted.
 - A pull request from a fork or a GitHub App's bot account, and a dispatch, always take hosted runners. So does the lint
   on `main`, which saves the cache it restores elsewhere.
 - The VMs have Docker and Node but no compiler. `.github/actions/pool-runner` adds one, clang, CMake, rustup (pinned by
