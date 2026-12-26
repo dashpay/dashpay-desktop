@@ -206,6 +206,9 @@ jobs:
       - name: Which jobs main and a pull request run, how a red main is reported, the fee test check and the build pool's room (docs/ci.md, "Main", "Runners")
         working-directory: .
         run: ci/github/main-suite-test.sh && ci/github/main-result-test.sh && ci/github/nightly-result-test.sh && ci/github/build-pool-test.sh && ci/github/pr-jobs-test.sh && ci/github/playwright-files-test.sh
+      - name: How scripts/fuzz.sh runs its targets at once
+        working-directory: .
+        run: ci/github/fuzz-test.sh
       - name: The list of stored wallet formats is complete (ci/release/stored-formats.txt)
         working-directory: .
         run: ci/release/stored-formats.sh check

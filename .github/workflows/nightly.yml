@@ -6,7 +6,7 @@
 #   tests/mix_shield_release_check.rs (dwcli's `mix-shield-test`), which PR CI, testing in debug
 #   only, never runs;
 # - fee-bounds: what Platform charges against the highest fee the app shows (ci/github/fee-bounds.sh);
-# - fuzz: scripts/fuzz.sh, libFuzzer on the parsers of untrusted input (H-02), 10 minutes a target;
+# - fuzz: scripts/fuzz.sh, libFuzzer on the parsers of untrusted input (H-02), 15 minutes a target;
 # - kill9: dw-engine's kill -9 matrix (H-03), each row a child process killed with SIGKILL and
 #   the data folder opened again; a `kill9_finding_<issue>` row reproduces an open issue and is
 #   skipped until its fix; then the Orchard prover warm-up in a cold process (E0-12);
@@ -321,7 +321,7 @@ jobs:
           RUSTC_WRAPPER: ${{ github.workspace }}/ci/github/rustc-one-large.sh
         run: ../ci/github/fee-bounds.sh
 
-  # Blocking: libFuzzer on the parsers of untrusted input (H-02), 10 minutes a target, from the
+  # Blocking: libFuzzer on the parsers of untrusted input (H-02), 15 minutes a target, from the
   # previous nights' corpus. What a target finds is uploaded as `fuzz-findings`.
   fuzz:
     name: Fuzz the untrusted-input parsers (H-02)
@@ -332,6 +332,10 @@ jobs:
     env:
       DW_FUZZ_TOOLCHAIN: nightly-2026-10-09
       DW_FUZZ_WORK: ${{ github.workspace }}/.fuzz
+      # One target per CPU of the runner; libFuzzer runs each in one thread. The most memory a target used is 650 MB.
+      DW_FUZZ_JOBS: "4"
+      # A target that shares its core with another runs about half as fast, so an input gets twice the default 30 s.
+      DW_FUZZ_TIMEOUT: "60"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -353,8 +357,8 @@ jobs:
           path: .fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - name: scripts/fuzz.sh (10 minutes a target)
-        run: scripts/fuzz.sh "$DW_FUZZ_WORK" 600
+      - name: scripts/fuzz.sh (15 minutes a target, four at a time)
+        run: scripts/fuzz.sh "$DW_FUZZ_WORK" 900
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: always()
         with:

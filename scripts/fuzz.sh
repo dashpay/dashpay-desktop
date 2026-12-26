@@ -13,18 +13,27 @@
 #
 # Needs cargo-fuzz and a nightly toolchain. Env: DW_FUZZ_TOOLCHAIN (default
 # nightly-2026-10-09), DW_FUZZ_TIMEOUT (seconds one input may take, default
-# 30), DW_FUZZ_RSS_MB (memory limit, default 4096). Exits 1 when a target
-# found something, after running the others.
+# 30), DW_FUZZ_RSS_MB (memory limit, default 4096), DW_FUZZ_JOBS (targets that
+# run at once, default 1; each takes one CPU). Exits 1 when a target found
+# something, after running the others.
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,18p' "$0" >&2
+  sed -n '2,19p' "$0" >&2
   exit 2
 fi
 
 case "$2" in
   '' | *[!0-9]* | 0*)
     echo "seconds per target must be a positive whole number, not '$2'" >&2
+    exit 2
+    ;;
+esac
+
+at_once="${DW_FUZZ_JOBS:-1}"
+case "$at_once" in
+  *[!0-9]* | 0*)
+    echo "DW_FUZZ_JOBS must be a positive whole number, not '$at_once'" >&2
     exit 2
     ;;
 esac
@@ -72,11 +81,10 @@ fi
 "${fuzz[@]}" build "${opts[@]}"
 cargo run -p dw-fuzz --features engine --example write_seeds --locked -- "$work/seeds"
 
-status=0
 mkdir -p "$work/logs"
-for target in "${targets[@]}"; do
+fuzz_one() {
+  local target=$1 log="$work/logs/$1.log" runs
   mkdir -p "$work/corpus/$target" "$work/artifacts/$target"
-  log="$work/logs/$target.log"
   if "${fuzz[@]}" run "${opts[@]}" "$target" "$work/corpus/$target" "$work/seeds/$target" -- \
     -max_total_time="$seconds" \
     -timeout="${DW_FUZZ_TIMEOUT:-30}" \
@@ -88,7 +96,27 @@ for target in "${targets[@]}"; do
   else
     echo "$target: FOUND SOMETHING (artifacts/$target/)"
     tail -n 80 "$log"
-    status=1
+    return 1
   fi
+}
+
+# Each target gets a process group of its own, so that an interrupted run ends its fuzzer too.
+set -m
+pids=()
+stop() {
+  local pid
+  for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+}
+trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for target in "${targets[@]}"; do
+  while (($(jobs -rp | wc -l) >= at_once)); do sleep 1; done
+  fuzz_one "$target" &
+  pids+=($!)
+done
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
 done
 exit "$status"
