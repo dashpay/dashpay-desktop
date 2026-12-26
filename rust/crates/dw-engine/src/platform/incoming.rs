@@ -157,13 +157,23 @@ pub(crate) struct Outgoing {
     /// which may be any payment.
     pub(crate) out: Option<u64>,
     pub(crate) outputs: Vec<u64>,
-    /// UNIX seconds the history dates it; `None` when undated.
-    pub(crate) time: Option<u64>,
+    /// The block it is in; `None` while it is in none the wallet knows.
+    pub(crate) height: Option<u32>,
 }
 
-/// A transaction dated `time` may be of `at` or later.
-fn reaches(time: Option<u64>, at: u64) -> bool {
-    time.is_none_or(|t| at <= t.saturating_add(shielded_kept::CLOCK_SKEW_SECS))
+/// Whether a transaction in the block at `height` may be later than a move
+/// recorded with the chain settled to `scanned`. By the chain, never by the
+/// clock: this device's may be hours off a block's time. Where either is not
+/// known, it may.
+fn may_follow(height: Option<u32>, scanned: Option<u32>) -> bool {
+    height.zip(scanned).is_none_or(|(h, s)| h > s)
+}
+
+/// The height no later payment can be mined at or below: how far the wallet
+/// is scanned, but no further than the best ChainLock, as a reorg may mine
+/// one in place of a block above it. `None` while either is not known.
+fn settled_height(scanned: Option<u32>, chainlock: Option<u32>) -> Option<u32> {
+    scanned.zip(chainlock).map(|(s, c)| s.min(c))
 }
 
 impl Outgoing {
@@ -172,24 +182,26 @@ impl Outgoing {
         Self {
             out: None,
             outputs: Vec::new(),
-            time: None,
+            height: None,
         }
     }
 
-    fn may_be(&self, duffs: u64, at: u64) -> bool {
+    fn may_be(&self, duffs: u64, scanned: Option<u32>) -> bool {
         (self.out.is_none_or(|out| out == duffs) || self.outputs.contains(&duffs))
-            && reaches(self.time, at)
+            && may_follow(self.height, scanned)
     }
 
-    /// Those that a move recorded at `since` or later may have been made for:
+    /// Those that a move recorded with the chain settled to `scanned` or
+    /// further ([`may_follow`]) may have been made for:
     /// of `view`'s history, and of the payments `marked` as sent before they
     /// were handed to the network, which the history does not have yet.
     fn since(
         view: &crate::history::ChainView<'_>,
-        since: u64,
+        scanned: Option<u32>,
         marked: &crate::tx_actions::Sent,
     ) -> Vec<Self> {
-        let of = |tx: &dashcore::Transaction, time| Self {
+        let height = |e: &crate::history::TxEntry| e.context.block_info().map(|b| b.height());
+        let of = |tx: &dashcore::Transaction, height| Self {
             out: Some(
                 (tx.output.iter())
                     .filter(|o| !view.owned.contains_key(&o.script_pubkey))
@@ -197,7 +209,7 @@ impl Outgoing {
                     .sum(),
             ),
             outputs: tx.output.iter().map(|o| o.value).collect(),
-            time,
+            height,
         };
         let unheard = (marked.iter())
             .filter(|(txid, _)| !view.history.contains_key(*txid))
@@ -207,7 +219,7 @@ impl Outgoing {
                     .map_or_else(Self::unread, |tx| of(tx, None))
             });
         (view.history.values())
-            .filter(|e| !e.is_abandoned() && reaches(crate::history::timestamp_of(e), since))
+            .filter(|e| !e.is_abandoned() && may_follow(height(e), scanned))
             .filter(|e| {
                 (e.tx.input.iter().enumerate()).any(|(i, input)| {
                     crate::history::resolve_own_input(
@@ -219,7 +231,7 @@ impl Outgoing {
                     .is_some()
                 })
             })
-            .map(|e| of(&e.tx, crate::history::timestamp_of(e)))
+            .map(|e| of(&e.tx, height(e)))
             .chain(unheard)
             .collect()
     }
@@ -242,6 +254,10 @@ pub(crate) struct PurchaseLink {
     script: String,
     credits: u64,
     at: u64,
+    /// The [`settled_height`] then: a payment made since is in a later
+    /// block, or in none yet. An earlier version wrote none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scanned: Option<u32>,
 }
 
 impl PurchaseLink {
@@ -643,6 +659,10 @@ impl<'a> PurchaseSlot<'a> {
             script: hex::encode(to.script_pubkey().as_bytes()),
             credits,
             at: unix_now(),
+            scanned: settled_height(
+                session.wallet_scan_height(&wallet),
+                session.hub.best_chainlock().map(|(height, _)| height),
+            ),
         };
         match guard(&session.platform.purchase_intents).entry(wallet) {
             Entry::Occupied(_) => Err(PlatformError::Internal {
@@ -735,6 +755,7 @@ impl PurchaseLink {
             script: hex::encode(script.as_bytes()),
             credits,
             at,
+            scanned: None,
         }
     }
 }
@@ -837,11 +858,12 @@ async fn read_purchase(
             .filter(|(id, _)| shielded_kept::may_still_pay(false, id, artifacts.as_deref()))
             .filter_map(|(id, link)| link.withdrawal(*id)),
     );
-    let since = (withdrawals.iter())
-        .filter(|w| links.get(&w.id).is_some_and(|l| l.purchase.order == order))
-        .map(|w| w.at)
+    // `None`, the least, where one of them has none.
+    let scanned = (withdrawals.iter())
+        .filter_map(|w| links.get(&w.id).filter(|l| l.purchase.order == order))
+        .map(|l| l.scanned)
         .min()
-        .unwrap_or(u64::MAX);
+        .flatten();
     // Before the history: a mark goes only once the history has its payment.
     let (marked, marks_read) = (session)
         .appdb_op(move |db| Ok(crate::tx_actions::load_sent(db, wallet_id)))
@@ -857,7 +879,7 @@ async fn read_purchase(
                 (u, standing)
             })
             .collect::<Vec<_>>();
-        (unlocks, Outgoing::since(view, since, &marked))
+        (unlocks, Outgoing::since(view, scanned, &marked))
     }))
     .await
     .map_err(PlatformError::from)?;
@@ -884,7 +906,9 @@ async fn read_purchase(
 /// One is arriving until the coin list may spend its payout:
 /// an unlock paired to it ([`shielded_kept::pairs`]) is settled, or one of
 /// `own`, the unmined unlocks spent as the wallet's own (none with "Spend
-/// unconfirmed funds" off).
+/// unconfirmed funds" off). A linked one pays an address issued for it alone,
+/// so its payout is known by that, whatever this device's clock said; of
+/// equal parts paying one address the oldest is paid first.
 pub(crate) fn purchase_moves<'a>(
     moves: &[MoveRecord],
     withdrawals: &[OwnWithdrawal],
@@ -896,8 +920,16 @@ pub(crate) fn purchase_moves<'a>(
         .filter(|m| attributed(m))
         .collect();
     let to_core = to_core(&moves);
+    let mut withdrawals: Vec<&OwnWithdrawal> = withdrawals.iter().collect();
+    withdrawals.sort_by_key(|w| w.at);
     let mut awaited: Vec<Awaited> = to_core.iter().map(|(_, a)| a.clone()).collect();
-    awaited.extend(withdrawals.iter().map(OwnWithdrawal::awaited));
+    awaited.extend(withdrawals.iter().map(|w| {
+        let mut awaited = w.awaited();
+        if links.contains_key(&w.id) {
+            awaited.at = 0;
+        }
+        awaited
+    }));
     let spendable: HashSet<dashcore::OutPoint> = (unlocks.iter())
         .filter(|(u, s)| *s == Standing::Settled || own.contains(&u.outpoint.txid))
         .map(|(u, _)| u.outpoint)
@@ -908,11 +940,13 @@ pub(crate) fn purchase_moves<'a>(
             .filter(|(_, outs)| outs.iter().any(|o| spendable.contains(o)))
             .map(|(i, _)| i)
             .collect();
-    let mut linked: Vec<(usize, &OwnWithdrawal)> = withdrawals.iter().enumerate().collect();
-    linked.sort_by_key(|(_, w)| w.at);
-    (linked.into_iter())
+    (withdrawals.into_iter().enumerate())
         .filter_map(|(i, w)| {
-            let link = &links.get(&w.id)?.purchase;
+            let PurchaseLink {
+                purchase: link,
+                scanned,
+                ..
+            } = links.get(&w.id)?;
             let made = PurchaseMove {
                 id: hex::encode(w.id),
                 address: dashcore::Address::from_script(&w.script, network)
@@ -922,7 +956,7 @@ pub(crate) fn purchase_moves<'a>(
                 duffs: link.duffs,
                 brings: w.duffs.saturating_sub(shielded_kept::UNLOCK_FEE),
                 arriving: !arrived.contains(&(to_core.len() + i)),
-                maybe_paid: sent.iter().any(|s| s.may_be(link.duffs, w.at)),
+                maybe_paid: sent.iter().any(|s| s.may_be(link.duffs, *scanned)),
             };
             Some((link, made))
         })

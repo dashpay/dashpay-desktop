@@ -873,6 +873,7 @@ fn a_purchase_move_arrives_once_its_payout_can_be_spent() {
         script: hex::encode(core().as_bytes()),
         credits: 2 * C * 1_000_000,
         at: AT,
+        scanned: None,
     };
     let links = HashMap::from([([1; 32], link("a")), ([2; 32], link("b"))]);
     let mut withdrawals: Vec<OwnWithdrawal> = [3, 1, 2]
@@ -908,29 +909,75 @@ fn a_purchase_move_arrives_once_its_payout_can_be_spent() {
     assert_eq!(read(settled, &[]), of([false, true]));
     let both = vec![(paid(1), Standing::Settled), (paid(2), Standing::Settled)];
     assert_eq!(read(both, &[]), of([false, false]));
+    // Mined, by its block's time, a day before this device said it was made.
+    let mut early = paid(1);
+    early.time = Some(AT - 86_400);
+    let settled = vec![(early, Standing::Settled)];
+    assert_eq!(read(settled, &[]), of([false, true]));
 }
 
-/// A payment of the same amount sent since the move, or undated, may be the
-/// one it was made for: to one payee or to several in all.
+/// Of a move's equal parts the one payout that is in is the oldest's,
+/// whatever order the records are read in.
+#[test]
+fn one_payout_of_equal_parts_is_the_oldest_ones() {
+    let credits = 2 * C * 1_000_000;
+    let part = |at| {
+        let purchase = PurchaseIntent {
+            provider: "payment".into(),
+            order: "alone".into(),
+            duffs: 3_000_000,
+        };
+        PurchaseLink::of_step(purchase.into(), &core(), credits, at)
+    };
+    let (older, newer) = (AT, AT + 2 * 86_400);
+    let links = HashMap::from([([1; 32], part(newer)), ([2; 32], part(older))]);
+    let mut withdrawals = vec![withdrawal(1, credits), withdrawal(2, credits)];
+    (withdrawals[0].at, withdrawals[1].at) = (newer, older);
+    let mut paid = unlock(1, 2_000_000 - CORE_FEE);
+    paid.time = Some(newer + 60);
+    let unlocks = (vec![(paid, Standing::Settled)], &HashSet::new());
+    let sent = (dashcore::Network::Testnet, &[][..]);
+    let read: Vec<(u64, bool)> = purchase_moves(&[], &withdrawals, unlocks, &links, sent)
+        .into_iter()
+        .map(|(_, made)| (made.at, made.arriving))
+        .collect();
+    assert_eq!(read, [(older, false), (newer, true)]);
+}
+
+/// A block above the best ChainLock may still be replaced.
+#[test]
+fn a_moves_height_is_no_higher_than_the_best_chainlock() {
+    assert_eq!(settled_height(Some(1_000), Some(998)), Some(998));
+    assert_eq!(settled_height(Some(1_000), Some(1_001)), Some(1_000));
+    assert_eq!(settled_height(Some(1_000), None), None);
+    assert_eq!(settled_height(None, Some(1_000)), None);
+}
+
+/// A payment of the same amount in a later block than the chain was settled
+/// to when the move was recorded, or in none, may be the one it was made for:
+/// to one payee or to several in all. Whatever this device's clock said.
 #[test]
 fn a_moves_payment_may_have_been_sent() {
-    let sent = |out: u64, outputs: &[u64], time: Option<u64>| Outgoing {
+    const SETTLED: u32 = 1_000;
+    let sent = |out: u64, outputs: &[u64], height: Option<u32>| Outgoing {
         out: Some(out),
         outputs: outputs.to_vec(),
-        time,
+        height,
     };
     for (sent, may) in [
-        (sent(1_000, &[1_000, 50], Some(AT + 60)), true),
-        (sent(1_000, &[400, 600, 50], Some(AT + 60)), true),
+        (sent(1_000, &[1_000, 50], Some(SETTLED + 1)), true),
+        (sent(1_000, &[400, 600, 50], Some(SETTLED + 1)), true),
         // To an address of the wallet's own.
-        (sent(0, &[1_000], Some(AT + 60)), true),
+        (sent(0, &[1_000], Some(SETTLED + 1)), true),
         (sent(1_000, &[1_000], None), true),
-        // A block's time may be behind this device's.
-        (sent(1_000, &[1_000], Some(AT - 7_000)), true),
-        (sent(1_000, &[1_000], Some(AT - 7_201)), false),
-        (sent(1_001, &[1_001], Some(AT + 60)), false),
+        (sent(1_000, &[1_000], Some(SETTLED)), false),
+        (sent(1_001, &[1_001], Some(SETTLED + 1)), false),
+        (sent(1_001, &[1_001], None), false),
     ] {
-        assert_eq!(sent.may_be(1_000, AT), may, "{sent:?}");
+        assert_eq!(sent.may_be(1_000, Some(SETTLED)), may, "{sent:?}");
     }
-    assert!(Outgoing::unread().may_be(1_000, AT));
+    // Recorded with no height: any payment of the amount may be it.
+    assert!(sent(1_000, &[1_000], Some(1)).may_be(1_000, None));
+    assert!(!sent(1_001, &[1_001], Some(1)).may_be(1_000, None));
+    assert!(Outgoing::unread().may_be(1_000, Some(SETTLED)));
 }

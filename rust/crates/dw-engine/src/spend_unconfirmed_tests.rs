@@ -1148,6 +1148,7 @@ pub(super) fn keep_payments_move(session: &NetworkSession, id: WalletId, to: &Ad
         "script": hex::encode(to.script_pubkey().as_bytes()),
         "credits": (UNLOCKED + 190) * 1_000,
         "at": 1_796_400_000,
+        "scanned": session.wallet_scan_height(&id).unwrap(),
     })
     .to_string();
     let scope = dw_appdb::local_scope(&id.to_string());
@@ -1252,6 +1253,31 @@ fn another_payment_is_not_the_one_a_move_was_made_for() {
     let coin = CoinSource::Outpoints(vec![OutPoint::new(own.txid(), 0)]);
     super::own_spend_disk_tests::send(&engine, &session, id, coin, PAY + 1, false);
     assert!(!payments_moves(&engine, &session, id)[0].maybe_paid);
+}
+
+/// A payment mined after its move stays one that may have been sent, whatever
+/// this device's clock said when the move was recorded: here it was years ahead
+/// of the block's.
+#[test]
+fn a_mined_payment_is_not_older_than_its_move_by_a_wrong_clock() {
+    let (_dir, engine, mut session, id, to) = wallet_with_a_payments_move();
+    let own = unlock(&to, UNLOCKED, 42);
+    mined(&engine, &session, id, REQUESTED + 1, vec![own.clone()]);
+    let coin = CoinSource::Outpoints(vec![OutPoint::new(own.txid(), 0)]);
+    let payment = super::own_spend_disk_tests::send(&engine, &session, id, coin, PAY, false);
+    mined(&engine, &session, id, REQUESTED + 2, vec![payment.clone()]);
+    let dated = |session: &NetworkSession| {
+        let entry = session.hub.history.get(&id, &payment.txid()).unwrap();
+        crate::history::timestamp_of(&entry).unwrap()
+    };
+    let read = |session: &Arc<NetworkSession>| payments_moves(&engine, session, id).remove(0);
+    let made = read(&session);
+    assert!(!made.arriving, "its Dash is in");
+    assert!(dated(&session) + 7_200 < made.at, "the clock was ahead");
+    assert!(made.maybe_paid);
+    session = reopen(&engine, session);
+    let made = read(&session);
+    assert!(made.maybe_paid && !made.arriving, "after a restart");
 }
 
 /// A removed wallet's moves go with it, also when it is added again.
