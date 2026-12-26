@@ -504,7 +504,7 @@ scripts/atspi-walk-docker.sh OUT  # the screen-reader check (AT-SPI names), buil
 
 **Four Chromium shards in `playwright.yml`, WebKit + visual in `nightly.yml`.** Full Chromium runs assign desktop spec
 files by descending size to the currently lightest shard, then run four shards (`Playwright / shard 1 of 4` .. `4 of
-4`, `timeout-minutes: 60` each). `Playwright / report` merges their blob reports into the one HTML report of the
+4`, `timeout-minutes: 60` each) with one worker per CPU. `Playwright / report` merges their blob reports into the one HTML report of the
 `ui-playwright` artifact, with all shards' `test-results/`. The required check `UI tests (Playwright, axe)` fails unless
 the selected suite passed. On a pull request, targeted changes run the smoke specs (`scenarios`, `screens`, `a11y`) plus
 the changed desktop specs, ordinary renderer changes run the smoke specs alone, and shared harness changes run all four
