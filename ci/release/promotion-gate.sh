@@ -11,15 +11,26 @@
 #   2. the version is newer than Latest, and its commit is on main;
 #   3. ci.yml and nightly.yml are green on the commit (gate-lib.sh);
 #   4. the installed-app tests on macOS, Windows and Linux are green for exactly these files: for each, the newest run on
-#      main whose title names the tag and the SHA-256 of its SHA256SUMS. GitHub sets the title from the run's inputs, and
-#      the run fails when the release's SHA256SUMS has another checksum, so no run of other files counts;
-#   5. no open issue is labelled release-blocker or release-hold.
+#      main whose title names the tag and a checksum over the files. GitHub sets the title from the run's inputs, and the run
+#      fails when the files it tests have another checksum, so no run of other files counts. That checksum is one of two:
+#      - the SHA-256 of the release's SHA256SUMS: the run tested the published files;
+#      - the one over the files of the tag's build, before they were signed (build-files.sh). It is worked out here again
+#        from the published files: SHA256SUMS, with the checksum that the Windows installer has once its
+#        Authenticode signature is off (pe-signature.py). Nothing else differs between the two, so when it is the one in the
+#        title, the Linux and macOS files are the tested ones byte for byte, and the installer is but for its signature.
+#        Whether Windows accepts that signature and starts what it signs, a second green run must show, the start test,
+#        for the SHA-256 of this SHA256SUMS;
+#   5. the version before was offered this one and updated to it on macOS and Linux, for exactly this update manifest, which
+#      names the checksum of each file (ci/update-test/). Not asked when no older version is out;
+#   6. no open issue is labelled release-blocker or release-hold.
 #
-#   6. if a stored format of the wallet changed (stored-formats.sh) since Latest, or since a version that was taken back after
+#   7. if a stored format of the wallet changed (stored-formats.sh) since Latest, or since a version that was taken back after
 #      Latest, the update of existing wallets was tested by the plan in docs/release/CHECKLIST.md, section 7: copies of those
 #      versions stay installed and update to this one. --plan-result is the issue or comment in this repository with the
 #      result, by an account that can write here. For each such version it has the line
 #          Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <the SHA-256 of the release's SHA256SUMS>
+#      or, written before the signing, the checksum over the build's files as in 4:
+#          Test plan passed: vOLD to vX.Y.Z, build files <checksum>
 #
 # It asks for no waiting time. --record writes the answer with the runs it relied on, as Markdown for the release page.
 set -euo pipefail
@@ -41,6 +52,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 die() { echo "::error::promotion-gate: $*" >&2; exit 1; }
 # shellcheck source=ci/release/gate-lib.sh
 source "$here/gate-lib.sh"
+# shellcheck source=ci/release/fetch-lib.sh
+source "$here/fetch-lib.sh"
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag must be a stable vX.Y.Z (got '$tag')"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be owner/name"
 version=${tag#v}
@@ -94,37 +107,88 @@ done
 require_no_hold
 require_green "$sha" "$tag"
 
-apps=()
-app_test() { # app_test WORKFLOW TITLE COMMAND
-  local want="$2 of $tag, SHA256SUMS $sums" run status conclusion rid head
-  run=$(gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
-    --jq "[.workflow_runs[] | select(.display_title == \"$want\")] | sort_by(.created_at, .id) | last // empty | \"\(.status) \(.conclusion) \(.id) \(.head_sha)\"") ||
+# build_files: the checksums that build-files.sh can have printed for the build of these files go to `early`: one, or a few that differ
+# in how many zero bytes the unsigned installer ended with. Only worked out when a run or a plan's result names one. When the
+# installer is not an unsigned one plus a signature, there are none, and `no_early` says why.
+early='' no_early='' early_known=
+build_files() {
+  local exe=$prefix-windows-x64-setup.exe id hashes h
+  [[ -z "$early_known" ]] || return 0
+  early_known=1
+  id=$(jq -r --arg n "$exe" '.assets[] | select(.name == $n) | .id' "$work/release.json")
+  gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" > "$work/$exe" || die "cannot download $exe"
+  [[ "$(sha256 < "$work/$exe")" == "$(awk -v n="$exe" '$2 == n {print $1}' "$work/SHA256SUMS")" ]] || die "the downloaded $exe is not the one that SHA256SUMS lists"
+  if ! hashes=$(python3 -I "$here/pe-signature.py" strip "$work/$exe" 2> "$work/strip"); then
+    no_early="; runs from before the signing do not count, because the installer cannot be compared with the tested one: $(tail -n 1 "$work/strip")"
+    return 0
+  fi
+  for h in $hashes; do
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || die "cannot read the checksum of the unsigned installer"
+    early+=" $(awk -v n="$exe" -v h="$h" '$2 == n {$1 = h} {print $1 "  " $2}' "$work/SHA256SUMS" | LC_ALL=C sort -k2 | sha256)"
+  done
+}
+
+on_main() { git merge-base --is-ancestor "$2" refs/remotes/origin/main || die "$1 did not run on a commit of main"; }
+# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id commit title".
+runs_of() {
+  gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
+    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.head_sha) \(.display_title)\"" ||
     die "cannot list the runs of $1"
-  read -r status conclusion rid head <<< "${run:-none none none none}"
-  [[ "$status $conclusion" == "completed success" ]] ||
-    die "$2: no green run for these files (newest: $status $conclusion $rid); run it with: $3 -f tag=$tag -f sha=$sha -f sums=$sums"
-  git merge-base --is-ancestor "$head" refs/remotes/origin/main || die "$2: run $rid did not run on a commit of main"
+}
+apps=()
+app_test() { # app_test WORKFLOW NAME COMMAND. `when` says what the run that counts tested: published or build
+  local late runs run status='' conclusion='' rid='' head='' title newest=none
+  late=$(late_title "$2" "$tag" "$sums") when=
+  runs=$(runs_of "$1" ".display_title == \"$late\" or (.display_title | startswith(\"$2 of $tag, build \"))")
+  while read -r status conclusion rid head title; do
+    if [[ -n "$title" && "$title" == "$late" ]]; then when=published; break; fi
+    [[ "$title" =~ ,\ build\ ([0-9]+),\ files\ ([0-9a-f]{64})$ ]] || continue
+    run=${BASH_REMATCH[1]}
+    build_files
+    for h in $early; do
+      [[ "$title" != "$(early_title "$2" "$tag" "$run" "$h")" ]] || { when=build; break 2; }
+    done
+  done <<< "$runs"
+  [[ -z "$when" ]] || newest="$status $conclusion $rid"
+  [[ -n "$when" && "$status $conclusion" == "completed success" ]] ||
+    die "$2: no green run for these files (newest: $newest)$no_early; run it with: $3 -f tag=$tag -f sha=$sha -f sums=$sums"
+  on_main "$2: run $rid" "$head"
+  apps+=("$2$([[ $when == published ]] || echo ", before the signing")|$rid")
+}
+green() { # green WORKFLOW NAME TITLE COMMAND: the newest run with exactly this title is green
+  local runs status conclusion rid head
+  runs=$(runs_of "$1" ".display_title == \"$3\"")
+  read -r status conclusion rid head _ <<< "${runs:-none none none none}"
+  [[ "$status $conclusion" == "completed success" ]] || die "$2: no green run for these files (newest: $status $conclusion $rid); run it with: $4"
+  on_main "$2: run $rid" "$head"
   apps+=("$2|$rid")
 }
 for test in "${app_tests[@]}"; do
-  IFS='|' read -r workflow name _ <<< "$test"
+  IFS='|' read -r workflow name word <<< "$test"
   app_test "$workflow" "$name" "gh workflow run $workflow --ref main"
+  if [[ "$word" == windows && "$when" == build ]]; then
+    green "$workflow" "Windows start test" "$(start_title "$tag" "$sums")" "gh workflow run $workflow --ref main -f tag=$tag -f sha=$sha -f sums=$sums -f check=start"
+  fi
 done
+
+version_before "$tag"
+[[ -z "$passed_over" ]] || echo "promotion-gate: $passed_over"
+if [[ -n "$before" ]]; then
+  git fetch --quiet origin "+refs/tags/$before:refs/tags/$before" || die "cannot fetch the tag $before"
+  old=$(git rev-parse --verify "refs/tags/$before^{commit}")
+  manifest=$(sha256 < "$work/attested/stable-update.json")
+  for test in "${update_tests[@]}"; do
+    IFS='|' read -r workflow name <<< "$test"
+    green "$workflow" "$name update test from $before" "$(offer_title "$name" "$before" "$tag" "$manifest")" \
+      "gh workflow run $workflow --ref main -f tag=$before -f sha=$old -f update_to=$version -f manifest=$manifest"
+  done
+fi
 
 age=$(jq '((now - (.published_at | fromdate)) / 3600) | floor' "$work/release.json")
 taken_back_since "$latest" "$tag"
-compared=
-formats=
+changed_formats "$sha"
 plan_lines=()
-for old in $latest $back; do
-  git fetch --quiet origin "+refs/tags/$old:refs/tags/$old" || die "cannot fetch the tag $old"
-  changed=$("$here/stored-formats.sh" changed "refs/tags/$old" "$sha") || die "cannot compare the stored formats of $old and $tag"
-  compared+="${compared:+, }$old$([[ "$old" == "$latest" ]] || echo " (taken back)")"
-  [[ -n "$changed" ]] || continue
-  plan_lines+=("Test plan passed: $old to $tag, SHA256SUMS $sums")
-  formats+="${formats:+; }since $old: $(paste -sd ';' - <<< "$changed" | sed 's/;/; /g')"
-done
-if [[ -z "$compared" ]]; then formats="nothing to compare with"; else formats="${formats:-no} (compared with $compared)"; fi
+for old in $plan_from; do plan_lines+=("Test plan passed: $old to $tag, SHA256SUMS $sums"); done
 
 plan_result="not needed"
 if ((${#plan_lines[@]})); then
@@ -148,7 +212,14 @@ and name its address: --plan-result URL"
   [[ "$may" == admin || "$may" == write ]] || die "$author, who wrote --plan-result, cannot write to $repo: anybody can comment, so that does not count"
   jq -r '.body // ""' "$work/plan.json" | tr -d '\r' > "$work/plan.txt"
   for line in "${plan_lines[@]}"; do
-    grep -qxF -- "$line" "$work/plan.txt" || die "$need. --plan-result does not have this line: $line"
+    ! grep -qxF -- "$line" "$work/plan.txt" || continue
+    # Written before the signing, it names the build's files.
+    from_build=${line%SHA256SUMS *}"build files" found=0
+    if grep -qF -- "$from_build " "$work/plan.txt"; then
+      build_files
+      for h in $early; do ! grep -qxF -- "$from_build $h" "$work/plan.txt" || found=1; done
+    fi
+    ((found)) || die "$need. --plan-result does not have this line: $line$no_early"
   done
   plan_result="[passed]($plan)"
 fi

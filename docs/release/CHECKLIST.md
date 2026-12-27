@@ -296,7 +296,8 @@ versions to start from: Latest, and versions that were taken back after it, beca
 Go through the plan once for each of them. If no format changed, or no version is out yet, the gate doesn't ask.
 
 Run it on testnet with the final files. It ends when every step has passed, not after a set time. It can start as soon
-as the tag's build is done, because the Linux files don't change afterwards.
+as the tag's build is done, because the Linux and macOS files don't change afterwards, and the Windows installer only
+gets its signature. `ci/release/ship.sh` says so and prints the line for the result.
 
 - [ ] 1. In the old version, make a wallet with a payment received and one sent, a DashPay username, a contact and a
       Shielded balance, and a second wallet with a payment. Lock a coin, label an address, make a payment request and
@@ -319,13 +320,15 @@ as the tag's build is done, because the Linux files don't change afterwards.
 A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
 one.
 
-When every step has passed and the version is published, check that the files you tested have the checksums in its
-`SHA256SUMS`. Then write the result in an issue or a comment of this repository, with an account that can write to it:
+When every step has passed, write the result, before or after the signing. Check first that the files you tested are the
+ones the line names: `ci/release/build-files.sh` downloads and checks the files of a build and prints the checksum over
+them, and the published ones are in `SHA256SUMS`. Write the result in an issue or a comment of this repository, with an account that can write to it:
 the systems, the date, what step 8 showed, and which steps did not run on which system. It is public, so leave out
-addresses and anything about your own wallets. Add this line for each version you started from; the gate prints it with
-the checksum filled in:
+addresses and anything about your own wallets. Add one of these lines for each version you started from. `ship.sh`
+prints the first, for the files of the build, and the gate prints the second, for the published ones:
 
 ```text
+Test plan passed: vOLD to vX.Y.Z, build files <checksum that build-files.sh prints>
 Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <SHA-256 of SHA256SUMS>
 ```
 

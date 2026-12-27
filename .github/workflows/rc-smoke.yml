@@ -7,10 +7,14 @@
 # candidate's pre-release warning). The job fails if the app exits on its own at any step.
 # Screenshots, the app logs and any crash records land in the artifact rc-smoke-windows-<theme>.
 #
+# With `build` it tests that Release run's installer before it is signed. After the signing, check=start then tests
+# what only the signed one can show: Windows accepts its Authenticode signature, it installs, and the app reaches its first
+# screen. promotion-gate.sh proves that the published installer is the tested one plus that signature.
+#
 #   gh workflow run rc-smoke.yml -f tag=v1.0.0-rc.27 -f sha=<commit the tag points at> [-f theme=dark]
 name: RC installed-app smoke
-# promotion-gate.sh finds the run by this title.
-run-name: ${{ inputs.sums && format('Windows app test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || format('Windows installed-app smoke of {0}', inputs.tag) }}
+# promotion-gate.sh and ship.sh find the run by this title.
+run-name: ${{ inputs.build && format('Windows app test of {0}, build {1}, files {2}', inputs.tag, inputs.build, inputs.files) || inputs.check == 'start' && format('Windows start test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || inputs.sums && format('Windows app test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || format('Windows installed-app smoke of {0}', inputs.tag) }}
 
 on:
   workflow_dispatch:
@@ -32,14 +36,33 @@ on:
         type: choice
         options: [light, dark]
         default: light
+      build:
+        description: ID of the tag's Release run. Tests that build's files instead of the published ones, before signing (docs/release/STABLE-SIGNING.md)
+        type: string
+        default: ""
+      files:
+        description: With build, the checksum over its files that ci/release/build-files.sh prints
+        type: string
+        default: ""
+      check:
+        description: The whole app test, or only the signed installer's signature, installation and first screen (start, with sums)
+        type: choice
+        options: [app, start]
+        default: app
+      signing:
+        description: With check=start, the ID of the run that signed the files, while they are not published yet
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
+  attestations: read
 
 # Deduplicate concurrent dispatches for the same ref, tag, commit, files and theme; light and dark stay distinct, and a run
 # without `sums` never cancels the app test that promotion-gate.sh waits for.
 concurrency:
-  group: rc-smoke-${{ github.ref }}-${{ inputs.tag }}-${{ inputs.sha }}-${{ inputs.sums }}-${{ inputs.theme }}
+  group: rc-smoke-${{ github.ref }}-${{ inputs.tag }}-${{ inputs.sha }}-${{ inputs.sums }}-${{ inputs.build }}-${{ inputs.files }}-${{ inputs.check }}-${{ inputs.theme }}
   cancel-in-progress: true
 
 defaults:
@@ -50,6 +73,10 @@ env:
   TAG: ${{ inputs.tag }}
   EXPECTED_SHA: ${{ inputs.sha }}
   EXPECTED_SUMS: ${{ inputs.sums }}
+  BUILD: ${{ inputs.build }}
+  FILES: ${{ inputs.files }}
+  CHECK: ${{ inputs.check }}
+  SIGNING: ${{ inputs.signing }}
   REPO: ${{ github.repository }}
   GH_TOKEN: ${{ github.token }}
 
@@ -62,6 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: What this run tests
+        run: ci/release/app-test-inputs.sh windows
       - name: Download the installer and verify it against SHA256SUMS
         run: |
           out="$RUNNER_TEMP/rc-smoke"; mkdir -p "$out" "$RUNNER_TEMP/assets"
@@ -69,6 +98,22 @@ jobs:
           tag_sha=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
           echo "$TAG -> $tag_sha"
           [[ "$tag_sha" == "$EXPECTED_SHA" ]] || { echo "::error::$TAG points at $tag_sha, not $EXPECTED_SHA"; exit 1; }
+          assets=$(cygpath -u "$RUNNER_TEMP")/assets
+          if [[ "$KIND" == build ]]; then
+            ci/release/build-files.sh --tag "$TAG" --sha "$EXPECTED_SHA" --run-id "$BUILD" --repo "$REPO" --files "$FILES" \
+              --system windows --out "$assets" 2>&1 | tee "$out/checksum.txt"
+            echo "NOT CHECKED: the Authenticode signature, which is made after this test" | tee -a "$out/checksum.txt"
+            echo "::notice::Before signing: this run tests build $BUILD. The installer's Authenticode signature was not checked; check=start does that on the signed one"
+            cp "$assets/BUILD-FILES" "$out/"
+          elif [[ "$KIND" == signed ]]; then
+            ci/release/signed-files.sh --tag "$TAG" --repo "$REPO" ${SIGNING:+--signing "$SIGNING"} --sums "$EXPECTED_SUMS" \
+              --system windows --out "$assets" 2>&1 | tee "$out/checksum.txt"
+          fi
+          if [[ "$KIND" != release ]]; then
+            file=$assets/dashpay-desktop-${TAG#v}-windows-x64-setup.exe
+            { echo "ASSET=$file"; echo "ASSET_FOR_WINDOWS=$(cygpath -w "$file")"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
           gh release view "$TAG" -R "$REPO" --json isPrerelease,publishedAt,url | tee "$out/release.json"
           pattern='*-windows-x64-setup.exe'
           cd "$RUNNER_TEMP/assets"
@@ -80,6 +125,16 @@ jobs:
           echo "$line" | sha256sum -c - | tee "$out/checksum.txt"
           cp SHA256SUMS "$out/"
           echo "ASSET=$(pwd)/$file" >> "$GITHUB_ENV"
+
+      - name: Windows accepts the installer's Authenticode signature
+        if: ${{ inputs.check == 'start' }}
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature -LiteralPath $env:ASSET_FOR_WINDOWS
+          $line = "Authenticode: $($s.Status), signer $($s.SignerCertificate.Subject), timestamp $($s.TimeStamperCertificate.Subject)"
+          Write-Host $line; $line | Add-Content (Join-Path $env:OUT 'checksum.txt')
+          if ($s.Status -ne 'Valid') { Write-Host "::error::the installer's signature is not valid: $($s.StatusMessage)"; exit 1 }
+          if ($null -eq $s.TimeStamperCertificate) { Write-Host '::error::the signature has no timestamp, so it ends with its certificate'; exit 1 }
 
       # As release.yml: per user and silent into a private directory (/D= last, unquoted). The
       # installer starts the app when it finishes; that copy and its WebView2 processes are stopped.
@@ -124,7 +179,7 @@ jobs:
         shell: powershell
         env:
           DW_QA_THEME: ${{ inputs.theme }}
-        run: ci/rc-smoke/windows-flow.ps1 -Exe $env:INSTALLED_EXE -Out (Join-Path $env:OUT 'flow') -Theme $env:DW_QA_THEME -Tag $env:TAG -Sha $env:EXPECTED_SHA
+        run: ci/rc-smoke/windows-flow.ps1 -Exe $env:INSTALLED_EXE -Out (Join-Path $env:OUT 'flow') -Theme $env:DW_QA_THEME -Tag $env:TAG -Sha $env:EXPECTED_SHA -StartOnly:($env:CHECK -eq 'start')
 
       - name: Crash records of the app
         if: always()
@@ -151,13 +206,13 @@ jobs:
         env:
           THEME: ${{ inputs.theme }}
         run: |
-          { echo "## windows: $TAG (installed release asset, $THEME)"; echo
+          { echo "## windows: $TAG (installed, $KIND files, $THEME)"; echo
             cat "$OUT/checksum.txt" 2>/dev/null; echo; cat "$OUT/stack-reserve.txt" 2>/dev/null; echo
             cat "$OUT/flow/summary.md" 2>/dev/null; echo; echo '```'; cat "$OUT/crash-events.txt" 2>/dev/null; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: rc-smoke-windows-${{ inputs.theme }}
+          name: rc-smoke-windows-${{ inputs.theme }}${{ inputs.build && '-build' || '' }}${{ inputs.check == 'start' && '-start' || '' }}
           path: ${{ runner.temp }}/rc-smoke/
           if-no-files-found: warn

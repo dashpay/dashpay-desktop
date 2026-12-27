@@ -10,10 +10,16 @@
 # the shared testnet fixture. Screenshots, the window trees (phrase-like text redacted) and the app
 # log land in the artifact macos-qa-<tag>-<theme>.
 #
+# With `build` it tests that Release run's files before anything is published. CI has signed, notarized and stapled them
+# there already, so every check of the app and the disk image is the same; only the PGP signature does not exist yet.
+# With `manifest`, too, it runs before a version becomes Latest: the release `tag` is offered the signed files of
+# `update_to` by a stand-in for github.com on the runner (ci/update-test/), installs them and restarts. Only those steps
+# run, and they spend nothing.
+#
 #   gh workflow run macos-qa.yml --ref <branch> -f tag=v1.0.0-rc.N -f sha=<commit the tag points at>
 name: macOS release QA
 # promotion-gate.sh and ship.sh find the run by this title. A run of only some steps gets another one.
-run-name: ${{ inputs.sums && format('macOS app test{0} of {1}, SHA256SUMS {2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('macOS update test{0} from {1} to v{2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('macOS release QA of {0}', inputs.tag) }}
+run-name: ${{ inputs.build && format('macOS app test{0} of {1}, build {2}, files {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.build, inputs.files) || inputs.manifest && format('macOS update test before release{0} from {1} to v{2}, update manifest {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to, inputs.manifest) || inputs.sums && format('macOS app test{0} of {1}, SHA256SUMS {2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('macOS update test{0} from {1} to v{2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('macOS release QA of {0}', inputs.tag) }}
 
 on:
   workflow_dispatch:
@@ -43,15 +49,32 @@ on:
         description: After the update check, download and install this newer version in the app (empty skips)
         type: string
         default: ""
+      build:
+        description: ID of the tag's Release run. Tests that build's files instead of the published ones, before signing (docs/release/STABLE-SIGNING.md)
+        type: string
+        default: ""
+      files:
+        description: With build, the checksum over its files that ci/release/build-files.sh prints
+        type: string
+        default: ""
+      manifest:
+        description: With update_to, the SHA-256 of that version's stable-update.json. Tests the update before that version is Latest
+        type: string
+        default: ""
+      signing:
+        description: With manifest, the ID of the run that signed the newer version's files, while they are not published yet
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
   attestations: read
 
 # Every run spends from the one testnet fixture wallet: one run at a time, never cancelled midway. All
-# wait their turn: without `queue: max` a third run would cancel the second.
+# wait their turn: without `queue: max` a third run would cancel the second. The update test before a release spends nothing.
 concurrency:
-  group: macos-qa-testnet-fixture
+  group: ${{ inputs.manifest && format('macos-update-{0}', github.run_id) || 'macos-qa-testnet-fixture' }}
   cancel-in-progress: false
   queue: max
 
@@ -64,6 +87,10 @@ env:
   EXPECTED_SHA: ${{ inputs.sha }}
   EXPECTED_SUMS: ${{ inputs.sums }}
   UPDATE_TO: ${{ inputs.update_to }}
+  BUILD: ${{ inputs.build }}
+  FILES: ${{ inputs.files }}
+  MANIFEST: ${{ inputs.manifest }}
+  SIGNING: ${{ inputs.signing }}
   REPO: ${{ github.repository }}
 
 jobs:
@@ -75,20 +102,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: What this run tests
+        run: ci/release/app-test-inputs.sh macos
       - name: Download the dmg and verify it as the release notes describe
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           out="$RUNNER_TEMP/macos-qa"; mkdir -p "$out" "$RUNNER_TEMP/assets"
           echo "OUT=$out" >> "$GITHUB_ENV"
-          [[ -z "$EXPECTED_SUMS" || -z "$UPDATE_TO" ]] || { echo "::error::with update_to the later steps test the newer version, so the run is no app test of sums"; exit 1; }
           # When no update can be found, as after the only version was taken back, the app must say that nothing is published.
           feed=$(ci/github/stable-feed.sh "$REPO"); echo "stable updates: $feed"
-          [[ "$feed" == usable ]] || echo "DW_QA_NO_FEED=1" >> "$GITHUB_ENV"
+          [[ "$feed" == usable || "$KIND" == signed ]] || echo "DW_QA_NO_FEED=1" >> "$GITHUB_ENV"
           sw_vers | tee "$out/macos.txt"; uname -m | tee -a "$out/macos.txt"
           tag_sha=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
           echo "$TAG -> $tag_sha"
           [[ "$tag_sha" == "$EXPECTED_SHA" ]] || { echo "::error::$TAG points at $tag_sha, not $EXPECTED_SHA"; exit 1; }
+          if [[ "$KIND" == build ]]; then
+            ci/release/build-files.sh --tag "$TAG" --sha "$EXPECTED_SHA" --run-id "$BUILD" --repo "$REPO" --files "$FILES" \
+              --system macos --out "$RUNNER_TEMP/assets" 2>&1 | tee "$out/verify.txt"
+            echo "NOT CHECKED: the PGP signature of SHA256SUMS, which is made after this test" | tee -a "$out/verify.txt"
+            echo "::notice::Before signing: this run tests build $BUILD. The PGP signature of SHA256SUMS does not exist yet and was not checked"
+            cp "$RUNNER_TEMP/assets/BUILD-FILES" "$out/"
+            echo "ASSET=$(ls "$RUNNER_TEMP"/assets/*-macos-universal.dmg)" >> "$GITHUB_ENV"
+            exit 0
+          fi
           gh release view "$TAG" -R "$REPO" --json isPrerelease,publishedAt,url | tee "$out/release.json"
           cd "$RUNNER_TEMP/assets"
           gh release download "$TAG" -R "$REPO" -p '*-macos-universal.dmg' -p SHA256SUMS
@@ -149,22 +186,36 @@ jobs:
         run: |
           sudo pmset -a displaysleep 0 sleep 0 || true
           (caffeinate -dimsu -t 7200 &) || true
+      - name: The signed files of the newer version, as Latest on this machine's github.com
+        if: ${{ inputs.manifest }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/release/signed-files.sh --tag "v$UPDATE_TO" --repo "$REPO" ${SIGNING:+--signing "$SIGNING"} \
+            --manifest "$MANIFEST" --system macos --out "$RUNNER_TEMP/signed" 2>&1 | tee "$OUT/signed.txt"
+          ci/update-test/start.sh "$REPO" "$RUNNER_TEMP/signed" "v$UPDATE_TO" "$OUT/served.log"
       - name: Testnet flow on the installed app (Accessibility API)
         timeout-minutes: 100
         env:
           DW_QA_THEME: ${{ inputs.theme }}
-          DW_QA_ONLY: ${{ inputs.only }}
+          DW_QA_ONLY: ${{ inputs.only || inputs.manifest && 'welcome|create-wallet|created-home|updates|update-install' || '' }}
           DW_QA_UPDATE_TO: ${{ inputs.update_to }}
           DW_QA_UPDATE_INSTALL: ${{ inputs.update_to != '' && '1' || '' }}
         run: ci/macos-qa/flow.sh "$APP" "$OUT/flow"
+      - name: The app took the update from the stand-in
+        if: ${{ inputs.manifest }}
+        run: ci/update-test/fetched.sh "$OUT/served.log" "$REPO" "v$UPDATE_TO" "dashpay-desktop-$UPDATE_TO-macos-universal.app.tar.gz"
+      - name: This machine's github.com is GitHub's again
+        if: ${{ always() && inputs.manifest }}
+        run: ci/update-test/stop.sh
       - name: Summary
         if: always()
         run: |
-          { echo "## macOS: $TAG (installed release asset)"; echo; echo '```'; cat "$OUT/macos.txt" "$OUT/verify.txt" "$OUT/install.txt" 2>/dev/null || true; echo '```'; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## macOS: $TAG (installed, $KIND files)"; echo; echo '```'; cat "$OUT/macos.txt" "$OUT/verify.txt" "$OUT/install.txt" 2>/dev/null || true; echo '```'; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
           rm -rf "$OUT"/flow/.receive-address "$OUT"/flow/.n "$OUT"/flow/.result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: macos-qa-${{ inputs.tag }}-${{ inputs.theme }}${{ inputs.update_to != '' && '-update' || '' }}
+          name: macos-qa-${{ inputs.tag }}-${{ inputs.theme }}${{ inputs.update_to != '' && '-update' || '' }}${{ inputs.build && '-build' || '' }}
           path: ${{ runner.temp }}/macos-qa/
           if-no-files-found: warn

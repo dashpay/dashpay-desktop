@@ -37,6 +37,10 @@
    unless it is one that must: while it waits for a hosted runner, the run that replaced it cannot start.
    A reusable workflow is a local one, so that its runners are checked too, and only a release workflow hands one a
    release write permission.
+7. The three workflows that run the released app (macos-qa.yml, linux-smoke.yml, rc-smoke.yml) run a downloaded program, partly
+   before anybody approved it. They name no secret and no environment, call no reusable workflow, and state permissions that are
+   all read-only. The stand-in for github.com (ci/update-test/) puts a certificate it made itself on the runner, so no other
+   workflow or action may name it.
 
 The files are parsed as YAML (PyYAML, part of the hosted Ubuntu runner's Python), so flow style, quoting
 and anchors read as GitHub reads them. Exits 1 and prints every break.
@@ -95,6 +99,10 @@ BUILD_RUNNER_OUTPUT = (
 # The output checks a pull request's origin; of the other events, these run only the repository's own code.
 BUILD_RUNNER_EVENTS = {"push", "pull_request", "schedule", "workflow_dispatch"}
 RUNS_WHEN_CANCELLED = re.compile(r"\balways\s*\(|(?<!!)\bcancelled\s*\(|!\s*(?:success|failure)\s*\(", re.I)
+APP_TEST_WORKFLOWS = ("macos-qa.yml", "linux-smoke.yml", "rc-smoke.yml")
+# `secrets` in any expression, also toJSON(secrets) and secrets[...].
+ANY_SECRET = re.compile(r"\$\{\{(?:(?!\}\}).)*\bsecrets\b", re.I | re.S)
+STAND_IN = re.compile(r"\bupdate-test/")
 SIGNING_WORKFLOWS = ("release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml")
 BREW_PACKAGE_INSTALL = re.compile(
     r"(?:^|[;&|])[ \t]*(?:[A-Za-z_]\w*=[^\s;&|]*[ \t]+)*"
@@ -467,6 +475,44 @@ def nightly_release_check_breaks(root: pathlib.Path, rel: pathlib.PurePath, doc)
     return errors
 
 
+def strings(node):
+    """Every key and value of a parsed file, as text."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            yield from strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v)
+    elif node is not None:
+        yield str(node)
+
+
+def app_test_breaks(rel: pathlib.PurePath, doc) -> list[str]:
+    """Rule 7: what a workflow that runs the released app may reach, and who may use the stand-in for github.com."""
+    if not (rel.parent.name == "workflows" and rel.name in APP_TEST_WORKFLOWS):
+        if any(STAND_IN.search(s) for s in strings(doc)):
+            return [f"{rel}: only the app tests ({', '.join(APP_TEST_WORKFLOWS)}) may use ci/update-test/"]
+        return []
+    if not isinstance(doc, dict):
+        return [f"{rel}: not a workflow"]
+    errors = []
+    if any(ANY_SECRET.search(s) for s in strings(doc)):
+        errors.append(f"{rel}: this workflow runs a downloaded app and may name no secret")
+    jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+    for where, holder in [("the workflow", doc)] + [(f"jobs.{n}", j) for n, j in jobs.items() if isinstance(j, dict)]:
+        if where != "the workflow" and "permissions" not in holder:
+            continue
+        granted = holder.get("permissions")
+        if not isinstance(granted, dict) or any(v not in ("read", "none") for v in granted.values()):
+            errors.append(f"{rel}: {where}: permissions: name each one, with nothing but `read` or `none`: a downloaded app runs here")
+    for name, job in jobs.items():
+        for key in ("environment", "secrets", "uses"):
+            if isinstance(job, dict) and key in job:
+                errors.append(f"{rel}: jobs.{name}.{key}: not in a workflow that runs a downloaded app")
+    return errors
+
+
 def lint(root: pathlib.Path) -> list[str]:
     errors = []
     github = root / ".github"
@@ -490,6 +536,9 @@ def lint(root: pathlib.Path) -> list[str]:
                     errors.append(f"{rel}: {where}: {ref}: pin the image by @sha256 digest")
             elif not PINNED.match(ref):
                 errors.append(f"{rel}: {where}: {ref}: pin the action to a full commit SHA")
+
+    for path, doc in docs.items():
+        errors += app_test_breaks(path.relative_to(root), doc)
 
     # The release workflows and every local action or workflow they reach.
     todo = [github / "workflows" / name for name in RELEASE_WORKFLOWS if (github / "workflows" / name).is_file()]
@@ -535,7 +584,7 @@ def main() -> int:
         print(f"::error::workflow-lint: {e}", file=sys.stderr)
     if errors:
         return 1
-    print("workflow-lint: action pins, signing tools, release cache, key-job and runner rules passed")
+    print("workflow-lint: action pins, signing tools, release cache, key-job, runner and app-test rules passed")
     return 0
 
 

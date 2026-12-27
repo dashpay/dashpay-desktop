@@ -58,9 +58,11 @@ only when all of these hold, and otherwise rejects the run and says why:
      `--route prerelease --sha <that commit>`.
    - The title names the build and says either `Azure Artifact Signing` or the YubiKey signature's commit. The job checks
      the build's attestations and the selected signature against the pinned publisher.
-   - Nobody has tested the app from these files yet, and this is the last decision of the second account. After it, the
-     gate for Latest decides by the app tests, and by the test plan if a stored format changed. So if something about the
-     version should wait, reject the run or open a `release-hold` now.
+   - The app tests of the build the title names are green on macOS, Windows and Linux: `ship.sh` asks for the signature only
+     then, and their titles name the build. They ran on its files, unsigned on Windows. Nobody has started the signed Windows
+     installer yet, nor updated to this version. This is the last decision of the second account. After it, the gate for
+     Latest decides by those tests, by the ones of the signed files, and by the test plan if a stored format changed. So if
+     something about the version should wait, reject the run or open a `release-hold` now.
 4. The tag is annotated and signed by a known key: `git fetch --force origin tag vX.Y.Z`, then `git verify-tag vX.Y.Z`.
    On a machine that does not know the key, GitHub's answer counts if the tag's page also shows our account as the
    tagger: "Verified" there, or `gh api repos/dashpay/dashpay-desktop/git/tags/$(git rev-parse vX.Y.Z) --jq
@@ -74,8 +76,9 @@ only when all of these hold, and otherwise rejects the run and says why:
 
 ## Ship a version: a pre-release, its tests, then Latest
 
-A version is built once. It is published as a pre-release, those exact files are tested, and then the same release becomes
-Latest. It needs no candidate: cut one (`vX.Y.Z-rc.N`) for a bigger change that testers should try first.
+A version is built once. The files of that build are tested while CI, Nightly, the Windows signature and the approval are
+still pending. Then they are signed and published as a pre-release, the gate checks that the published files are the
+tested ones, and the same release becomes Latest. It needs no candidate: cut one (`vX.Y.Z-rc.N`) for a bigger change that testers should try first.
 
 **One command does it**, from an up-to-date checkout of `main`:
 
@@ -88,7 +91,8 @@ its own, so it can be stopped at any time and continued from another machine. `-
 is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the second account. Before enrollment, it stops
 for the Windows signature and prints the YubiKey command. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
 cancelled, is for a person to look at. `--again <step>` then starts the signing, the publication, an app test or the
-update test anew; the build, CI and Nightly are re-run on GitHub. After the promotion it has the version before update
+update tests anew; the build, CI and Nightly are re-run on GitHub. A failed app test stops the version before it is signed.
+After the promotion it has the version before update
 to the new one on macOS and Linux. If that fails, it prints the command that takes the version back, and does not run
 it.
 
@@ -97,18 +101,29 @@ What it does, step by step, for when one has to be done by hand:
 1. **Choose a commit** of `main` with final notes (`docs/release/X.Y.Z-notes.md`), and **tag** it `vX.Y.Z` with a signed,
    annotated tag. `release.yml` builds. Meanwhile run what the commit still lacks:
    `gh workflow run ci.yml --ref vX.Y.Z`, and the same for `nightly.yml`.
-2. **Sign Windows**. Before Azure enrollment, the existing `windows_leaf_sha256` pin remains active. Use
+2. **Test the build's files**, as soon as the tag's `release.yml` run is green. `ci/release/build-files.sh` downloads them,
+   checks them as the signing run does and prints the checksum over them that the runs name in their title:
+
+   ```sh
+   FILES=$(ci/release/build-files.sh --tag "$TAG" --sha "$SHA" --run-id "$RUN" --repo "$R" --out <new directory>)
+   for w in macos-qa.yml rc-smoke.yml linux-smoke.yml; do
+     gh workflow run $w -R "$R" --ref main -f tag="$TAG" -f sha="$SHA" -f build="$RUN" -f files="$FILES"
+   done
+   ```
+
+   If a stored format changed, the test plan can start now too ([`CHECKLIST.md`](CHECKLIST.md) section 7).
+3. **Sign Windows**. Before Azure enrollment, the existing `windows_leaf_sha256` pin remains active. Use
    `ci/release/windows-signature.sh "$TAG" --run-id "$RUN" --repo "$R"` on the machine with the YubiKey and pass its
    detached-sigs commit. After the Azure signer pin is on `main`, leave `windows_sig_ref` empty. If Azure is unavailable,
    a reviewed pull request must change the pin back to `windows_leaf_sha256`, and that change must land in a new version's
    tag before using the YubiKey fallback.
-3. **Sign the release.** The approver's list is above.
+4. **Sign the release.** The approver's list is above.
 
    ```sh
    gh workflow run release-sign-stable.yml -R "$R" --ref main -f tag="$TAG" -f release_run_id="$RUN" -f route=prerelease -f tag_sha="$SHA"
    ```
 
-4. **Publish the pre-release** with that run's ID. There is no rehearsal: every check that can refuse runs before
+5. **Publish the pre-release** with that run's ID. There is no rehearsal: every check that can refuse runs before
    anything is attested or written. If the run stops half way, dispatch it again and it continues.
 
    ```sh
@@ -117,22 +132,42 @@ What it does, step by step, for when one has to be done by hand:
 
    The page then says at the top that the version is under test. Installed copies read only the Latest release, so they
    are not offered it.
-5. **Test those files.** `ci/release/promotion-gate.sh --tag "$TAG" --repo "$R"` says what is missing and prints the
-   command for each installed-app run (macOS, Windows, Linux). A run counts only for the checksum of `SHA256SUMS` in its
-   title. Anybody can run the gate: it only reads. While there is no stable update to find (nothing is Latest, or its
+6. **Test what only the signed files can show.** Windows accepts the signed installer, installs it, and the app starts. And
+   the version before is offered this one, installs it and restarts, on macOS and Linux: on the runner, a stand-in for
+   github.com serves the signed files as Latest (`ci/update-test/`). `ship.sh` starts these with the signing run's files
+   while step 5 still runs. `ci/release/promotion-gate.sh --tag "$TAG" --repo "$R"` says what is missing and prints the
+   command for each run, on the published files. Anybody can run the gate: it only reads. While there is no stable update to find (nothing is Latest, or its
    update manifest is missing or expired; `ci/github/stable-feed.sh` says so), the app tests accept that the app finds
    nothing published. They then cannot tell a build with a wrong update address from a right one, so check by hand
    that the next version after that one is offered.
-6. **Promote it**, from an up-to-date checkout of `main`: `ci/release/promote.sh "$TAG" --repo "$R"`. It refuses unless
+7. **Promote it**, from an up-to-date checkout of `main`: `ci/release/promote.sh "$TAG" --repo "$R"`. It refuses unless
    the gate passes, and says so when it needs `--plan-result URL`. Then one call makes the release Latest and replaces the notice on its page by the gate's record: the
    checksum and every run the decision rests on.
-7. **Test the update** from the version before: `macos-qa.yml` and `linux-smoke.yml` with that version as `tag` and the new
-   one as `update_to`. Before the promotion no installed copy can be offered the new version, so the app tests cannot
-   cover this. On Windows it is still done by hand, with the rest of [`CHECKLIST.md`](CHECKLIST.md) section 7.
+8. **Test the update with the real feed** from the version before: `macos-qa.yml` and `linux-smoke.yml` with that version as
+   `tag` and the new one as `update_to`. Before the promotion GitHub offers no installed copy the new version, so step 6
+   can only stand in for it. On Windows it is still done by hand, with the rest of [`CHECKLIST.md`](CHECKLIST.md) section 7.
 
 **Never by hand on GitHub:** do not publish, finish or edit the draft or the pre-release, and do not press "Set as the
-latest release". A draft continues by dispatching step 4 again. A version that somebody made Latest by hand never passed
+latest release". A draft continues by dispatching step 5 again. A version that somebody made Latest by hand never passed
 its gate; `promote.sh` says so, and the way out is to take it back.
+
+**How a test from before the signing counts for the published files.** The gate trusts no claim about it. An app test names
+one checksum in its title, which GitHub writes from the run's inputs, and fails when the files it tests have another.
+The gate works that checksum out again from the published files:
+
+| Files | What the signing changes | How the gate compares them |
+|---|---|---|
+| Linux, SBOMs | nothing | the same SHA-256 |
+| macOS | nothing: the build signs, notarizes and staples the app and the disk image already | the same SHA-256 |
+| Windows installer | an Authenticode signature is added | the signature is taken off again (`ci/release/pe-signature.py`), and the rest has the same SHA-256. A file whose layout leaves room for anything else is refused |
+
+The checksum in the title is the SHA-256 of the published `SHA256SUMS`, sorted by name, with the unsigned installer's
+checksum in place of the signed one's. So one different byte in any file makes the run count for nothing. Then the start test of the
+signed installer is needed too. An app test of the published files still counts, by the SHA-256 of `SHA256SUMS` in its title,
+and needs no start test. The newest run of either kind decides, so a failed one is not hidden by an older green one. The update
+tests before the release name the SHA-256 of `stable-update.json`, which lists the checksum of each file an app can
+update to. The workflows that run a downloaded app hold no secret, no environment and no write permission
+(`ci/github/workflow-lint.py`, rule 7).
 
 **No waiting time: a test plan.** A version stays a pre-release only until its tests have passed. Before you promote it,
 go through "Before a stable release becomes Latest" in [`CHECKLIST.md`](CHECKLIST.md) section 7. If a stored format
@@ -146,8 +181,8 @@ inside a listed one, is missing from the list. It does not see a type that is st
 encoding whose version nobody raised, nor changes to `shielded.sqlite`, whose tables the pinned library changes without
 a version.
 
-**A version that fails its tests** is never promoted, and its number is used up: ship the fix as the next one. Say so on
-its page with the command below.
+**A version that fails its tests** is never promoted, and its number is used up: ship the fix as the next one. If it was
+published already, say so on its page with the command below.
 
 **Taking a version back**, before or after it became Latest:
 
