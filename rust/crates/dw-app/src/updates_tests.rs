@@ -1813,14 +1813,22 @@ fn code_of(r: Result<Option<Offer>, AppError>) -> &'static str {
 
 #[test]
 fn the_stable_check_offers_what_the_owner_signed() {
-    let offer = signed("good", "good.json.asc").unwrap().expect("1.0.1");
-    assert_eq!(*offer.version(), Version::new(1, 0, 1));
-    assert_eq!(offer.platform(), "linux-x86_64-appimage");
-    assert!(
-        offer
-            .url()
-            .ends_with("/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage")
-    );
+    for running in ["1.0.0", "1.0.1-rc.3"] {
+        let offer = stable_check_of(
+            Some(fixture("good.json")),
+            Some(fixture("good.json.asc")),
+            running,
+        )
+        .unwrap()
+        .expect("1.0.1");
+        assert_eq!(*offer.version(), Version::new(1, 0, 1));
+        assert_eq!(offer.platform(), "linux-x86_64-appimage");
+        assert!(
+            offer
+                .url()
+                .ends_with("/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage")
+        );
+    }
     for running in ["1.0.1", "1.2.0"] {
         let r = stable_check_of(
             Some(fixture("good.json")),
