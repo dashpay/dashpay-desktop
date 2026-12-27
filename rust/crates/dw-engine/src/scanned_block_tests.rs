@@ -1434,8 +1434,8 @@ fn looking_through_a_wallet_again_changes_nothing() {
     }
 }
 
-/// The way back can't be stored, and the session goes on and stores a scanned
-/// block: the next start still has the wallet scanned again.
+/// The way back can't be stored, and the session goes on: it stores no scanned
+/// block, and the next start still has the wallet scanned again.
 #[test]
 fn a_way_back_that_is_not_stored_is_owed_to_the_next_start() {
     let (_dir, engine, session, id, at) = without_a_scanned_block();
@@ -1448,8 +1448,7 @@ fn a_way_back_that_is_not_stored_is_owed_to_the_next_start() {
     assert_eq!(reached(&engine, &session, id), None);
     header_chain(&session, &[(at, hash(SAVED))]);
     headers(&session, SyncState::Synced);
-    let stored = stored(&engine, &session, id);
-    assert_eq!(stored, only(block(at, SAVED)));
+    assert_eq!(stored(&engine, &session, id), None);
     let session = reopen(&engine, session);
     assert_eq!(reached(&engine, &session, id), Some(at - 100));
 }
@@ -2119,12 +2118,18 @@ fn follow_forks(engine: &Engine, session: &NetworkSession) {
 
 /// What is noted of replaced blocks can't be stored, or can again.
 fn refuse_notes(session: &NetworkSession, refused: bool) {
+    refuse_setting(session, crate::off_chain::KEY, refused);
+}
+
+fn refuse_setting(session: &NetworkSession, key: &str, refused: bool) {
     let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite")).unwrap();
-    db.execute_batch(if refused {
-        "CREATE TRIGGER refuse_notes BEFORE INSERT ON settings_kv \
-         WHEN NEW.key = 'off_chain' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    db.execute_batch(&if refused {
+        format!(
+            "CREATE TRIGGER refuse_{key} BEFORE INSERT ON settings_kv \
+             WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        )
     } else {
-        "DROP TRIGGER refuse_notes;"
+        format!("DROP TRIGGER refuse_{key};")
     })
     .unwrap();
 }
@@ -2238,5 +2243,554 @@ fn a_wallet_above_the_saved_headers_is_compared_once_they_are_synced() {
         let session = reopen(&engine, session);
         let from = reached(&engine, &session, id);
         assert_eq!(from.is_some_and(|from| from < TIP), replaced, "{from:?}");
+    }
+}
+
+fn is_closed(engine: &Engine, session: &NetworkSession, id: WalletId) -> bool {
+    engine.block_on(session.is_owed_a_look_back(id)).unwrap()
+}
+
+/// Closes a wallet, and nothing says so.
+fn closed_without_a_mark(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) {
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    assert!(is_closed(engine, session, id));
+    engine.block_on(session.unmark_closed(id, None)).unwrap();
+}
+
+fn listed(session: &NetworkSession) -> Option<std::collections::BTreeSet<WalletId>> {
+    let db = Arc::clone(&session.live().unwrap().appdb);
+    crate::multiwallet::read_startup_list(&db).unwrap()
+}
+
+/// `id` is scanned up to its height again, online: it has a stored block and is a
+/// wallet like any other, over two more starts too.
+fn is_ordinary_again(
+    engine: &Engine,
+    session: Arc<NetworkSession>,
+    id: WalletId,
+    at: u32,
+) -> Arc<NetworkSession> {
+    use super::own_spend_disk_tests::eventually;
+    for height in reached(engine, &session, id).unwrap_or(at) + 1..=at + 1 {
+        mined(engine, &session, id, height, vec![foreign()]);
+    }
+    eventually("the scan is back", || {
+        reached(engine, &session, id).is_none()
+    });
+    let tip = at + 2;
+    mined(engine, &session, id, tip, vec![foreign()]);
+    header_chain(&session, &[at, tip].map(|height| (height, hash(SAVED))));
+    headers_up_to(&session, SyncState::Synced, tip);
+    assert_eq!(stored(engine, &session, id), only(block_at(tip)));
+    let mut session = session;
+    for start in 0..2 {
+        session = reopen(engine, session);
+        assert!(!is_closed(engine, &session, id), "{start}");
+        assert_eq!(reached(engine, &session, id), None, "{start}");
+        let last = engine.block_on(session.scanned_block(id)).unwrap();
+        assert_eq!(last, only(block_at(tip)), "{start}");
+    }
+    session
+}
+
+/// A wallet is closed and opened by the next start: that looks through its last
+/// blocks once, whether it stayed on the list, or had no mark until it was put on it.
+/// One that stayed open is not.
+#[test]
+fn a_closed_wallet_a_start_opens_is_looked_through_once() {
+    for listed_later in [false, true] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        let open = super::own_spend_disk_tests::second_wallet(&engine, &session);
+        if listed_later {
+            engine
+                .block_on(session.set_load_on_startup(id, false))
+                .unwrap();
+            closed_without_a_mark(&engine, &session, id);
+            let session = &session;
+            engine
+                .block_on(session.set_load_on_startup(id, true))
+                .unwrap();
+        } else {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+        }
+        assert!(is_closed(&engine, &session, id), "{listed_later}");
+        let session = reopen(&engine, session);
+        assert_eq!(
+            reached(&engine, &session, id),
+            Some(at - 100),
+            "{listed_later}"
+        );
+        assert!(!is_closed(&engine, &session, id), "{listed_later}");
+        assert!(!is_closed(&engine, &session, open), "{listed_later}");
+        assert_eq!(reached(&engine, &session, open), None, "{listed_later}");
+        is_ordinary_again(&engine, session, id, at);
+    }
+}
+
+/// The app ends with its wallets open, however often: none counts as closed, and the
+/// app ends also when nothing can be noted.
+#[test]
+fn the_end_of_the_app_closes_no_wallet() {
+    for refused in [false, true] {
+        let (_dir, engine, session, id, _) = without_a_scanned_block();
+        let mut session = session;
+        if refused {
+            refuse_notes(&session, true);
+        }
+        for start in 0..3 {
+            session = reopen(&engine, session);
+            assert!(!is_closed(&engine, &session, id), "{refused}, {start}");
+            assert_eq!(reached(&engine, &session, id), None, "{refused}, {start}");
+        }
+    }
+}
+
+/// That a wallet was closed can't be stored: it stays open, an unlisted one stays
+/// off the list, and a closed one stays closed.
+#[test]
+fn without_its_mark_no_wallet_is_closed_listed_or_opened() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let other = super::own_spend_disk_tests::second_wallet(&engine, &session);
+    let live = session.live().unwrap();
+    let refused = |result: Result<(), crate::EngineError>| {
+        assert!(
+            matches!(result, Err(crate::EngineError::Storage(_))),
+            "{result:?}"
+        );
+    };
+    refuse_notes(&session, true);
+    refused(engine.block_on(session.unload_wallet(id)));
+    assert!(!live.store.is_unloaded(&id.0));
+    mined(&engine, &session, id, at + 1, vec![foreign()]);
+    refuse_notes(&session, false);
+
+    engine
+        .block_on(session.set_load_on_startup(id, false))
+        .unwrap();
+    closed_without_a_mark(&engine, &session, id);
+    refuse_notes(&session, true);
+    refused(engine.block_on(session.set_load_on_startup(id, true)));
+    assert_eq!(listed(&session), Some([other].into()));
+    refused(engine.block_on(session.load_wallet(id)));
+    assert!(live.store.is_unloaded(&id.0));
+    refuse_notes(&session, false);
+
+    engine
+        .block_on(session.set_load_on_startup(id, true))
+        .unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(reached(&engine, &session, id), Some(at + 1 - 100));
+    assert!(!is_closed(&engine, &session, id));
+}
+
+/// A start can't store the look back, neither that it begins nor what it changes.
+/// The session goes on without one and stores no scanned block, and the next start
+/// looks back.
+#[test]
+fn a_look_back_a_start_can_not_store_is_owed_to_the_next_one() {
+    for key in [crate::off_chain::KEY, "replay"] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        refuse_setting(&session, key, true);
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), None, "{key}");
+        assert!(is_closed(&engine, &session, id), "{key}");
+        header_chain(&session, &[(at, hash(SAVED))]);
+        headers_up_to(&session, SyncState::Synced, at);
+        assert_eq!(stored(&engine, &session, id), None, "{key}");
+        refuse_setting(&session, key, false);
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), Some(at - 100), "{key}");
+        is_ordinary_again(&engine, session, id, at);
+    }
+}
+
+/// The block a wallet was scanned to was replaced, and nothing is noted of it. A
+/// start puts a closed wallet right at once. It leaves an open one as it is, which
+/// goes on sending.
+#[test]
+fn a_start_compares_only_a_closed_wallet_with_the_saved_headers() {
+    use super::own_spend_disk_tests::{Accept, prepare};
+    for closed in [true, false] {
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let paid = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        wait_stored(&session, id, &[paid.txid()]);
+        header_chain(&session, &[(TIP, hash(1))]);
+        headers(&session, SyncState::Synced);
+        assert_eq!(stored(&engine, &session, id), only(block(TIP, 1)));
+        if closed {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+        }
+        crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+        assert_eq!(noted(&engine, &session, id), []);
+
+        let session = reopen(&engine, session);
+        let last = engine.block_on(session.scanned_block(id)).unwrap();
+        let now = balances(&session, id);
+        if closed {
+            assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1));
+            assert_eq!((now.confirmed, now.withheld), (0, COIN));
+            assert_eq!(last, None);
+            assert_eq!(noted(&engine, &session, id), []);
+        } else {
+            assert_eq!(reached(&engine, &session, id), None);
+            assert_eq!(now.confirmed, COIN);
+            assert_eq!(last, only(block(TIP, 1)));
+            let coin = dashcore::OutPoint::new(paid.txid(), 0);
+            let source = crate::send::CoinSource::Outpoints(vec![coin]);
+            let accept = Arc::new(Accept::default());
+            let sent = prepare(&engine, &session, id, source, COIN / 2, false, &accept).1;
+            drop(sent.unwrap());
+        }
+    }
+}
+
+/// Closed while its blocks are compared, a wallet counts as closed.
+#[test]
+fn a_comparison_keeps_that_a_wallet_was_closed_meanwhile() {
+    use super::own_spend_disk_tests::eventually;
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let paid = funding(7, std::slice::from_ref(&to), COIN);
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[paid.txid()]);
+    header_chain(&session, &[(FUNDED_AT, hash(SAVED))]);
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *session.hub.pause_comparison.lock().unwrap() = Some(Arc::clone(&pause));
+    let comparison = {
+        let s = Arc::clone(&session);
+        session
+            .rt
+            .spawn(async move { s.note_replaced_blocks().await })
+    };
+    eventually("the comparison's pause", || pause.reached.load(SeqCst));
+    assert_eq!(engine.block_on(session.mark_closed(id)).unwrap(), None);
+    pause.release.notify_one();
+    engine.block_on(comparison).unwrap();
+    assert_eq!(noted(&engine, &session, id).len(), 1);
+    assert!(is_closed(&engine, &session, id));
+}
+
+/// The closing of a wallet failed, and so did taking its mark back: one look back
+/// at the next start, and it is a wallet like any other.
+#[test]
+fn a_mark_left_on_an_open_wallet_ends_with_the_next_start() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    engine.block_on(session.mark_closed(id)).unwrap();
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 100));
+    is_ordinary_again(&engine, session, id, at);
+}
+
+/// Nothing to look back for: a closed wallet at its stored block, which is on the
+/// chain, is opened by a start without a scan.
+#[test]
+fn a_closed_wallet_at_its_stored_block_has_no_mark_after_a_start() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    header_chain(&session, &[(at, hash(SAVED))]);
+    headers_up_to(&session, SyncState::Synced, at);
+    assert_eq!(stored(&engine, &session, id), only(block_at(at)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), None);
+    assert!(!is_closed(&engine, &session, id));
+    is_ordinary_again(&engine, session, id, at);
+}
+
+/// The removal of the last listed wallet puts a closed one on the list, and the next
+/// start looks through that.
+#[test]
+fn a_closed_wallet_a_removal_lists_is_looked_through() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let listed_one = super::own_spend_disk_tests::second_wallet(&engine, &session);
+    engine
+        .block_on(session.set_load_on_startup(id, false))
+        .unwrap();
+    closed_without_a_mark(&engine, &session, id);
+    let grant = session.vault().authorize(
+        dw_vault::GrantPurpose::Wipe,
+        Some(&listed_one.0),
+        dw_vault::Credential::None,
+    );
+    engine
+        .block_on(session.remove_wallet(listed_one, grant.unwrap().id))
+        .unwrap();
+    assert_eq!(listed(&session), Some([id].into()));
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 100));
+}
+
+/// A start opens every wallet when none it knows is on the list. They were closed
+/// where the list names others that are gone, and not where it is empty, as the
+/// removal of an only wallet leaves it, or where there is none.
+#[test]
+fn a_start_that_opens_every_wallet_looks_through_those_that_were_closed() {
+    let gone = WalletId([7; 32]);
+    for (list, closed) in [
+        (Some(vec![gone]), true),
+        (Some(vec![]), false),
+        (None, false),
+    ] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        if let Some(list) = &list {
+            let db = Arc::clone(&session.live().unwrap().appdb);
+            let names = list.iter().copied().collect();
+            crate::multiwallet::write_startup_list(&db, &names).unwrap();
+        }
+        let session = reopen(&engine, session);
+        let from = closed.then_some(at - 100);
+        assert_eq!(reached(&engine, &session, id), from, "{list:?}");
+        assert!(!is_closed(&engine, &session, id), "{list:?}");
+    }
+}
+
+/// A note this build can't read stays as it is when the wallet is closed, and has the
+/// wallet looked through as before.
+#[test]
+fn closing_a_wallet_leaves_a_note_that_does_not_read() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let other = Some("[2,{\"of\":\"another version\"}]");
+    (appdb.set_setting(&scope, crate::off_chain::KEY, other)).unwrap();
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let kept = appdb.setting(&scope, crate::off_chain::KEY).unwrap();
+    assert_eq!(kept.as_deref(), other);
+    drop(appdb);
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 100));
+}
+
+/// Nothing was to look back for, and then the wallet does not open: it is closed as
+/// before, and a later start looks back over what is replaced from there on.
+#[test]
+fn a_wallet_that_does_not_open_stays_closed() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    header_chain(&session, &[(at, hash(SAVED))]);
+    headers_up_to(&session, SyncState::Synced, at);
+    assert_eq!(stored(&engine, &session, id), only(block_at(at)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let fault = (session.data_dir().to_path_buf(), id.0);
+    let faults = &crate::keys::FAIL_WIDE_SCAN_IO;
+    faults.lock().unwrap().push(fault.clone());
+    let failed = engine.block_on(session.load_wallet(id));
+    faults.lock().unwrap().retain(|known| *known != fault);
+    assert!(failed.is_err());
+    assert!(session.live().unwrap().store.is_unloaded(&id.0));
+    assert!(is_closed(&engine, &session, id));
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert!(!is_closed(&engine, &session, id));
+}
+
+/// The look back a closed wallet is owed could not be stored, and the wallet was
+/// scanned far on since: the next start looks back from where it was closed, also when
+/// it was closed again higher up.
+#[test]
+fn a_look_back_starts_from_where_the_wallet_was_closed() {
+    for again in [false, true] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        refuse_notes(&session, true);
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), None, "{again}");
+        refuse_notes(&session, false);
+        let far = at + 400;
+        mined(&engine, &session, id, far, vec![foreign()]);
+        let live = session.live().unwrap();
+        super::own_spend_disk_tests::eventually("it is stored", || {
+            live.replay.last_commit(id) == Some(far)
+        });
+        drop(live);
+        if again {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+        }
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), Some(at - 100), "{again}");
+        is_ordinary_again(&engine, session, id, far);
+    }
+}
+
+/// What was noted of a closed wallet names a header that is gone since: a start goes by
+/// the header that is there now, and puts the wallet right at once.
+#[test]
+fn a_start_compares_a_closed_wallet_with_the_header_that_is_there_now() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    header_chain(&session, &[(at, hash(1))]);
+    headers_up_to(&session, SyncState::Synced, at);
+    assert_eq!(stored(&engine, &session, id), only(block(at, 1)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    header_chain(&session, &[(at, hash(2))]);
+    engine.block_on(session.note_replaced_blocks());
+    let noted_before = noted(&engine, &session, id);
+    assert_eq!(noted_before.len(), 1);
+    assert_eq!(noted_before[0].chain, hash(2));
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 100));
+    assert_eq!(noted(&engine, &session, id), []);
+    is_ordinary_again(&engine, session, id, at);
+}
+
+/// A mark that can't be used blocks no wallet and spares it no look back: with a height
+/// above the chain, or one that is no height, the wallet is looked through over its
+/// last blocks, once.
+#[test]
+fn a_mark_with_an_impossible_height_costs_no_look_back() {
+    for height in [
+        "805",
+        "4294967295",
+        "4294967296",
+        "-1",
+        "1.5",
+        "true",
+        "\"x\"",
+    ] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let note = appdb.setting(&scope, crate::off_chain::KEY).unwrap();
+        let marked = format!("\"closed\":{at}");
+        let note = note
+            .unwrap()
+            .replace(&marked, &format!("\"closed\":{height}"));
+        assert!(note.contains(&format!("\"closed\":{height}")), "{note}");
+        (appdb.set_setting(&scope, crate::off_chain::KEY, Some(&note))).unwrap();
+        drop(appdb);
+
+        let session = reopen(&engine, session);
+        let from = reached(&engine, &session, id);
+        assert_eq!(from, Some(at - 100), "{height}");
+        assert!(!is_closed(&engine, &session, id), "{height}");
+        is_ordinary_again(&engine, session, id, at);
+    }
+}
+
+/// The saved headers are older than the block a closed wallet was scanned to, which is
+/// on the chain: a start looks back without need. Its payment and its sending wait
+/// until it was online once, and then nothing waits any more.
+#[test]
+fn a_needless_look_back_ends_once_the_wallet_was_online() {
+    use super::own_spend_disk_tests::{Accept, eventually, prepare};
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let paid = funding(7, std::slice::from_ref(&to), COIN);
+    let coin = dashcore::OutPoint::new(paid.txid(), 0);
+    let sends = |session: &Arc<NetworkSession>| {
+        let source = crate::send::CoinSource::Outpoints(vec![coin]);
+        let accept = Arc::new(Accept::default());
+        prepare(&engine, session, id, source, COIN / 2, false, &accept)
+            .1
+            .map(drop)
+    };
+    let paid_in = super::block_with(vec![paid.clone()]).block_hash();
+    let chain = [(FUNDED_AT, paid_in), (TIP, hash(1))];
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[paid.txid()]);
+    header_chain(&session, &chain);
+    headers(&session, SyncState::Synced);
+    assert_eq!(stored(&engine, &session, id), only(block(TIP, 1)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+
+    let mut session = session;
+    for start in 0..2 {
+        session = reopen(&engine, session);
+        let now = balances(&session, id);
+        assert_eq!((now.confirmed, now.withheld), (0, COIN), "{start}");
+        let refused = sends(&session);
+        assert!(refused.is_err(), "{start}");
+        assert!(reached(&engine, &session, id).is_some(), "{start}");
+    }
+
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    let mut height = FUNDED_AT;
+    eventually("the scan is back", || {
+        height += 1;
+        mined(&engine, &session, id, height, vec![foreign()]);
+        height > TIP && reached(&engine, &session, id).is_none()
+    });
+    header_chain(&session, &[chain[0], chain[1], (height, hash(1))]);
+    headers_up_to(&session, SyncState::Synced, height);
+    assert_eq!(stored(&engine, &session, id), only(block(height, 1)));
+    let is_right = |session: &Arc<NetworkSession>, when: &str| {
+        let now = balances(session, id);
+        assert_eq!((now.confirmed, now.withheld), (COIN, 0), "{when}");
+        sends(session).unwrap();
+        assert_eq!(noted(&engine, session, id), [], "{when}");
+    };
+    is_right(&session, "online");
+    let session = reopen(&engine, session);
+    is_right(&session, "without a network again");
+}
+
+/// A closed wallet is opened, by a start or in a running session, while there is no
+/// header at all. With its stored block at its own height nothing is compared and
+/// nothing waits, without one its last blocks are looked through. Either way its mark
+/// is gone, and once it was online the next start takes out a payment whose block was
+/// replaced.
+#[test]
+fn a_closed_wallet_opened_without_any_header_is_right_after_it_was_online() {
+    for (by_start, with_block) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("by a start {by_start}, with a stored block {with_block}");
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let paid = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        wait_stored(&session, id, &[paid.txid()]);
+        if with_block {
+            header_chain(&session, &[(TIP, hash(1))]);
+            headers(&session, SyncState::Synced);
+            let last = stored(&engine, &session, id);
+            assert_eq!(last, only(block(TIP, 1)), "{case}");
+        }
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        assert!(is_closed(&engine, &session, id), "{case}");
+        let session = if by_start {
+            reopen(&engine, session)
+        } else {
+            header_chain(&session, &[]);
+            headers(&session, SyncState::Syncing);
+            engine.block_on(session.load_wallet(id)).unwrap();
+            session
+        };
+        let none = std::collections::BTreeSet::from([FUNDED_AT, TIP]);
+        let saved = crate::chain_gaps::saved_headers(session.data_dir(), &none);
+        assert_eq!(saved.unwrap().last, None, "{case}");
+        assert!(!is_closed(&engine, &session, id), "{case}");
+        assert_eq!(noted(&engine, &session, id), [], "{case}");
+        let from = (!with_block).then_some(BIRTH - 1);
+        assert_eq!(reached(&engine, &session, id), from, "{case}");
+        assert_eq!(balances(&session, id).confirmed, COIN, "{case}");
+
+        for height in from.unwrap_or(TIP) + 1..=TIP + 1 {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        super::own_spend_disk_tests::eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        let chain = [FUNDED_AT, TIP, TIP + 1].map(|height| (height, hash(SAVED)));
+        header_chain(&session, &chain);
+        headers_up_to(&session, SyncState::Synced, TIP + 1);
+        engine.block_on(session.note_replaced_blocks());
+        let heights: std::collections::BTreeSet<u32> = (noted(&engine, &session, id).iter())
+            .map(|e| e.height)
+            .collect();
+        let expected = [FUNDED_AT].into_iter().chain(with_block.then_some(TIP));
+        assert_eq!(heights, expected.collect(), "{case}");
+        let last = stored(&engine, &session, id);
+        assert_eq!(last, only(block_at(TIP + 1)), "{case}");
+
+        crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+        let session = reopen(&engine, session);
+        let now = balances(&session, id);
+        assert_eq!((now.confirmed, now.withheld), (0, COIN), "{case}");
+        assert_eq!(noted(&engine, &session, id), [], "{case}");
+        assert!(!is_closed(&engine, &session, id), "{case}");
     }
 }

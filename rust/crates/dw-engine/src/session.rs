@@ -969,7 +969,14 @@ impl NetworkSession {
                         let every: std::collections::BTreeSet<WalletId> =
                             registered.iter().copied().map(WalletId).collect();
                         let (appdb, stored) = (Arc::clone(&appdb), every.clone());
+                        // An empty list names no wallet that was closed: the removal
+                        // of the only one leaves it.
+                        let closed = !list.is_empty();
+                        let wallet_db = data_dir.join(WALLET_DB_FILE);
                         if let Err(e) = tokio::task::spawn_blocking(move || {
+                            for wallet in stored.iter().filter(|_| closed) {
+                                crate::off_chain::mark_closed(&appdb, &wallet_db, *wallet)?;
+                            }
                             crate::multiwallet::write_startup_list(&appdb, &stored)
                         })
                         .await?
@@ -1119,7 +1126,7 @@ impl NetworkSession {
         for id in registered {
             let wallet = WalletId(id);
             if !store.is_unloaded(&id) {
-                closed.take_back_or_log(wallet, false).await;
+                closed.take_back_or_log(wallet).await;
             }
         }
         let loaded = manager

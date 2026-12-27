@@ -43,6 +43,10 @@ pub(crate) struct Note {
     /// A load began to take the wallet back, and may have deleted what it knew of
     /// the blocks: it is scanned again from here, whatever is left of them.
     pub started: Option<u32>,
+    /// The height the wallet stood at when somebody closed it: what the network
+    /// replaced since then is unknown, so its next load looks back from there
+    /// ([`way_back`]), and it gets no scanned block before.
+    pub closed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +124,44 @@ impl Note {
     fn write(&self, db: &AppDb, wallet: WalletId) -> Result<(), dw_appdb::AppDbError> {
         let scope = local_scope(&wallet.to_string());
         db.set_setting_durable(&scope, KEY, self.encode().as_deref())
+    }
+
+    /// Once a load has stored all it owes the wallet, or owes it nothing.
+    fn loaded(self) -> Self {
+        Self {
+            started: None,
+            closed: None,
+            ..self
+        }
+    }
+
+    /// The wallet is closed at `height`, or was at a lower one and is still owed the
+    /// look back from there.
+    fn closed_at(self, height: u32) -> Self {
+        Self {
+            closed: Some(self.closed.map_or(height, |before| before.min(height))),
+            ..self
+        }
+    }
+}
+
+/// The height `wallet` is stored at; without one nothing is known to be lower than
+/// where its load finds it.
+fn stored_height(wallet_db: &Path, wallet: WalletId) -> u32 {
+    let heights = crate::store::stored_heights(wallet_db, &wallet.0);
+    heights.ok().and_then(|h| h.0).unwrap_or(u32::MAX)
+}
+
+/// Stores that `wallet` was closed until now ([`Note::closed`]), before a session
+/// runs.
+pub(crate) fn mark_closed(
+    db: &AppDb,
+    wallet_db: &Path,
+    wallet: WalletId,
+) -> Result<(), dw_appdb::AppDbError> {
+    match Note::read(db, wallet)? {
+        Some(note) => (note.closed_at(stored_height(wallet_db, wallet))).write(db, wallet),
+        None => Ok(()),
     }
 }
 
@@ -360,10 +402,17 @@ fn renewed(old: Vec<Entry>, headers: &BTreeMap<u32, BlockHash>, found: Vec<Entry
             ..e
         })
         .collect();
+    add(&mut entries, found);
+    entries
+}
+
+/// Adds what was `found`. One noted already can name a header that is gone by now.
+fn add(entries: &mut Vec<Entry>, found: Vec<Entry>) {
     for entry in found {
         let kind = |e: &Entry| (e.block(), std::mem::discriminant(&e.thing));
         match entries.iter_mut().find(|e| kind(e) == kind(&entry)) {
             Some(known) => {
+                known.chain = entry.chain;
                 known.followed &= entry.followed;
                 if entry.from() < known.from() {
                     known.thing = entry.thing;
@@ -372,7 +421,6 @@ fn renewed(old: Vec<Entry>, headers: &BTreeMap<u32, BlockHash>, found: Vec<Entry
             None => entries.push(entry),
         }
     }
-    entries
 }
 
 /// What a wallet is loaded from, while it is not loaded.
@@ -400,10 +448,12 @@ struct Known {
 }
 
 /// Where a wallet is scanned from again, and the entries that hold: `None` when
-/// its store fits the headers saved on the device. `later`: it was closed until
-/// now.
-fn way_back(known: &Known, later: bool) -> Option<(u32, Vec<Entry>)> {
-    let recent = |height: u32| height.max(known.stored.saturating_sub(REPLACED_AT_MOST));
+/// its store fits the headers saved on the device.
+fn way_back(known: &Known) -> Option<(u32, Vec<Entry>)> {
+    let closed_at = known.note.as_ref().and_then(|note| note.closed);
+    let closed = closed_at.is_some();
+    let lowest = closed_at.map_or(known.stored, |at| at.min(known.stored));
+    let recent = |height: u32| height.max(lowest.saturating_sub(REPLACED_AT_MOST));
     let holds: Vec<Entry> = (known.note.iter().flat_map(|n| &n.replaced))
         .filter(|e| e.stands(known.headers.hashes.get(&e.height).copied()))
         .cloned()
@@ -414,7 +464,7 @@ fn way_back(known: &Known, later: bool) -> Option<(u32, Vec<Entry>)> {
         from.push(recent(0));
     }
     // Until it has one: a scan under way says nothing of the blocks it has read.
-    if later && known.scanned_block.is_none() {
+    if closed && known.scanned_block.is_none() {
         from.push(recent(0));
     }
     let scanned = known.scanned_block.map(|s| s.block);
@@ -428,7 +478,7 @@ fn way_back(known: &Known, later: bool) -> Option<(u32, Vec<Entry>)> {
     );
     let noted = |b: &Block| (known.note.iter().flat_map(|n| &n.replaced)).any(|e| e.block() == *b);
     from.extend(
-        (scanned.filter(|b| later && b.height < known.stored && !noted(b)))
+        (scanned.filter(|b| closed && b.height < known.stored && !noted(b)))
             .map(|b| recent(b.height)),
     );
     let from = (from.into_iter().min()?).max(known.birth.saturating_sub(1));
@@ -439,8 +489,8 @@ fn way_back(known: &Known, later: bool) -> Option<(u32, Vec<Entry>)> {
 impl Closed<'_> {
     /// [`Self::take_back`]; a wallet that can't be is loaded as it is: the note
     /// stays for the next load, and a coin whose spend went keeps its spent mark.
-    pub(crate) async fn take_back_or_log(&self, wallet: WalletId, later: bool) {
-        if let Err(error) = self.take_back(wallet, later).await {
+    pub(crate) async fn take_back_or_log(&self, wallet: WalletId) {
+        if let Err(error) = self.take_back(wallet).await {
             tracing::error!(%wallet, %error, "blocks the network replaced could not be taken out of the wallet: the next load tries again");
         }
     }
@@ -449,14 +499,18 @@ impl Closed<'_> {
     /// replaced blocks its store knows, and takes its records out of them, as a
     /// fork and a restart leave a wallet. Cut short, it is done again at the next
     /// load.
-    async fn take_back(&self, wallet: WalletId, later: bool) -> Result<(), EngineError> {
+    async fn take_back(&self, wallet: WalletId) -> Result<(), EngineError> {
         let settings = move |db: &AppDb| {
             let scope = local_scope(&wallet.to_string());
             let scanned = db.setting(&scope, crate::scanned_block::KEY)?;
             let marks = crate::fork_marks::load(db, wallet)?;
-            Ok::<_, dw_appdb::AppDbError>((Note::read(db, wallet)?, scanned, marks))
+            let abandoned = crate::tx_actions::abandoned_txids(db, wallet)?;
+            let note = Note::read(db, wallet)?;
+            Ok::<_, dw_appdb::AppDbError>((note, scanned, marks, abandoned))
         };
-        let (mut note, scanned_block, marks) = appdb_job(Arc::clone(self.appdb), settings).await?;
+        let (mut note, scanned_block, marks, abandoned) =
+            appdb_job(Arc::clone(self.appdb), settings).await?;
+        let closed = note.as_ref().is_none_or(|note| note.closed.is_some());
         let record = self.replay.get(wallet).await?;
         let scanned_block = scanned_block.as_deref().and_then(ScannedBlock::decode);
         let heights: BTreeSet<u32> = (note.iter().flat_map(|n| &n.replaced))
@@ -477,6 +531,9 @@ impl Closed<'_> {
         let wallet_db = self.data_dir.join(crate::session::WALLET_DB_FILE);
         let (dir, path) = (self.data_dir.to_path_buf(), wallet_db.clone());
         let online = synced.is_some();
+        let marked: HashMap<Txid, BlockHash> = (marks.iter())
+            .filter_map(|(txid, mark)| Some((*txid, mark.block?)))
+            .collect();
         let known = tokio::task::spawn_blocking(move || {
             let (stored, birth) = crate::store::stored_heights(&path, &wallet.0)
                 .map_err(|e| EngineError::Storage(format!("the stored checkpoint: {e}")))?;
@@ -486,17 +543,45 @@ impl Closed<'_> {
                     .retain(|e| e.thing != Thing::Held || holds_any(&path, wallet, e.block()));
             }
             let birth = birth.unwrap_or(0);
-            let headers = synced.unwrap_or_else(|| {
-                crate::chain_gaps::saved_headers(&dir, &heights).unwrap_or_else(|error| {
+            let stored = stored.unwrap_or(birth.saturating_sub(1));
+            let saved = |heights: &BTreeSet<u32>| {
+                crate::chain_gaps::saved_headers(&dir, heights).unwrap_or_else(|error| {
                     tracing::warn!(%wallet, %error, "the saved headers do not read: nothing is known of its blocks");
                     SavedHeaders::default()
                 })
-            });
+            };
+            let mut headers = synced.unwrap_or_else(|| saved(&heights));
+            // Compared here, as a session does: none may have while it was closed.
+            if let Some(note) = note.as_mut().filter(|note| note.closed.is_some() && !online)
+                && let Some(last) = scanned_block
+                && let Some(&chain) = headers.hashes.get(&last.block.height)
+                && chain != last.block.hash
+            {
+                let from = back_to(&last, stored, false, birth);
+                let left_out = |txid: &Txid, block: &BlockHash| {
+                    abandoned.contains(txid) || marked.get(txid) == Some(block)
+                };
+                let mut named = named(&path, wallet, from, left_out)
+                    .map_err(|e| EngineError::Storage(format!("the blocks of its records: {e}")))?;
+                (named.blocks)
+                    .retain(|&(height, hash)| !note.done.contains(&Block { height, hash }));
+                let more = saved(&named.blocks.iter().map(|b| b.0).collect());
+                headers.hashes.extend(more.hashes);
+                let mut found = replaced(&named, &headers.hashes, |_| false);
+                found.push(Entry {
+                    thing: Thing::Scanned { from },
+                    height: last.block.height,
+                    stored: last.block.hash,
+                    chain,
+                    followed: false,
+                });
+                add(&mut note.replaced, found);
+            }
             Ok::<_, EngineError>(Known {
                 headers,
                 synced: online,
                 scanned_block,
-                stored: stored.unwrap_or(birth.saturating_sub(1)),
+                stored,
                 birth,
                 note,
             })
@@ -504,17 +589,14 @@ impl Closed<'_> {
         .await??;
         // Saved headers can be older than those of a session that runs.
         if let Some(last) = known.scanned_block.map(|last| last.block)
-            && !later
+            && !closed
             && known.headers.hashes.get(&last.height) == Some(&last.hash)
         {
             self.forks.followed.saw_on_chain(wallet, last);
         }
-        let Some((from, holds)) = way_back(&known, later) else {
+        let Some((from, holds)) = way_back(&known) else {
             // The wallet stands no higher than where that scan was to start.
-            let note = Note {
-                started: None,
-                ..known.note.clone().unwrap_or_default()
-            };
+            let note = known.note.clone().unwrap_or_default().loaded();
             if known.note.is_none() || before.as_ref() != Some(&note) {
                 appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
             }
@@ -526,11 +608,8 @@ impl Closed<'_> {
             && covered
             && holds.is_empty()
         {
-            if note.started.is_some() {
-                let note = Note {
-                    started: None,
-                    ..note.clone()
-                };
+            if note.started.is_some() || note.closed.is_some() {
+                let note = note.clone().loaded();
                 appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
             }
             return Ok(());
@@ -567,7 +646,7 @@ impl Closed<'_> {
         };
         // A lock an earlier session knew of stays known.
         locked.extend(marks.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
-        note.started = None;
+        let mut note = note.loaded();
         note.replaced.retain(|e| !holds.contains(e));
         let held = holds.iter().filter(|e| e.thing == Thing::Held);
         note.done.extend(held.map(Entry::block));
@@ -642,6 +721,53 @@ fn records_in(
 }
 
 impl NetworkSession {
+    /// Stores that `wallet` is closed, or about to be ([`Note::closed`]), and returns
+    /// what was stored of that before. A note that does not read has it looked
+    /// through as well.
+    pub(crate) async fn mark_closed(&self, wallet: WalletId) -> Result<Option<u32>, EngineError> {
+        let wallet_db = self.data_dir().join(crate::session::WALLET_DB_FILE);
+        let height = tokio::task::spawn_blocking(move || stored_height(&wallet_db, wallet)).await?;
+        (self.change_closed(wallet, move |note| note.closed_at(height))).await
+    }
+
+    /// Takes [`Self::mark_closed`] back: what was stored `before`.
+    pub(crate) async fn unmark_closed(
+        &self,
+        wallet: WalletId,
+        before: Option<u32>,
+    ) -> Result<(), EngineError> {
+        let change = move |note| Note {
+            closed: before,
+            ..note
+        };
+        self.change_closed(wallet, change).await.map(drop)
+    }
+
+    async fn change_closed(
+        &self,
+        wallet: WalletId,
+        change: impl FnOnce(Note) -> Note + Send + 'static,
+    ) -> Result<Option<u32>, EngineError> {
+        let live = self.live()?;
+        let store = Arc::clone(&live.store);
+        appdb_job(Arc::clone(&live.appdb), move |db| {
+            let mut before = None;
+            (store.forks.followed).update(db, wallet, None, |note| {
+                before = note.closed;
+                change(note)
+            })?;
+            Ok::<_, dw_appdb::AppDbError>(before)
+        })
+        .await
+    }
+
+    /// Whether the look back a closed `wallet` is owed is still to come.
+    pub(crate) async fn is_owed_a_look_back(&self, wallet: WalletId) -> Result<bool, EngineError> {
+        let appdb = Arc::clone(&self.live()?.appdb);
+        let note = appdb_job(appdb, move |db| Note::read(db, wallet)).await?;
+        Ok(note.is_some_and(|note| note.closed.is_some()))
+    }
+
     /// Compares what each wallet's store holds in blocks, and the block it was
     /// scanned to, with the headers, which must be synced, and notes for the
     /// wallet's next load what the network replaced. Nothing else reads the
@@ -791,7 +917,11 @@ impl NetworkSession {
         if note != old {
             let store = Arc::clone(&live.store);
             let write = move |db: &AppDb| {
-                (store.forks.followed).update(db, wallet, Some(settled), |_| note)
+                (store.forks.followed).update(db, wallet, Some(settled), |now| Note {
+                    // It can be closed meanwhile.
+                    closed: now.closed,
+                    ..note
+                })
             };
             if !appdb_job(Arc::clone(&live.appdb), write).await? {
                 return Ok(None);
@@ -810,13 +940,17 @@ impl NetworkSession {
         let out = (self.hub.history).read_wallet(&wallet, |h| {
             h.fork_replaced.keys().copied().collect::<BTreeSet<_>>()
         });
+        let record = live.replay.get(wallet).await?;
+        if out.is_empty() {
+            return Ok(out);
+        }
         // Scanned to the tip in this session, a record that is still there is for
         // the next start.
-        let over = match live.replay.get(wallet).await? {
+        let over = match record {
             Some(record) => record.cancelled || self.scanned_to_the_tip(wallet, record.target),
             None => self.scanned_to_the_tip(wallet, 0),
         };
-        if out.is_empty() || over {
+        if over {
             return Ok(BTreeSet::new());
         }
         let note = appdb_job(Arc::clone(&live.appdb), move |db| Note::read(db, wallet)).await?;
@@ -830,8 +964,8 @@ impl NetworkSession {
             let tracker = self.hub.tracker();
             (tracker.caught_up(), tracker.scanned_to().unwrap_or(0))
         };
-        let state = self.hub.wallet_state(&wallet);
-        caught_up && state.is_some_and(|s| !s.loading && s.synced_height >= target.max(to))
+        let state = self.hub.scan_state(&wallet);
+        caught_up && state.is_some_and(|(loading, at)| !loading && at >= target.max(to))
     }
 
     /// `wallet` is scanned to the tip: no payment of its waits for that any more.
@@ -898,6 +1032,7 @@ mod tests {
             compared: Some(block(9)),
             awaited: BTreeSet::from([Txid::from_byte_array([3; 32])]),
             started: Some(5),
+            closed: Some(6),
         };
         let value = note.encode().unwrap();
         assert_eq!(Note::decode(&value), Some(note));
@@ -907,6 +1042,23 @@ mod tests {
         for value in ["", "{}", "[1,{}]", &other] {
             assert_eq!(Note::decode(value), None, "{value}");
         }
+    }
+
+    /// As it was stored before the mark was there.
+    #[test]
+    fn a_note_without_the_mark_is_not_closed_and_keeps_the_rest() {
+        let note = Note {
+            replaced: things().map(entry).to_vec(),
+            done: BTreeSet::from([block(7)]),
+            compared: Some(block(9)),
+            awaited: BTreeSet::from([Txid::from_byte_array([3; 32])]),
+            started: Some(5),
+            closed: None,
+        };
+        let value = note.encode().unwrap();
+        let older = value.replacen(",\"closed\":null", "", 1);
+        assert_ne!(older, value);
+        assert_eq!(Note::decode(&older), Some(note));
     }
 
     #[test]
@@ -988,8 +1140,11 @@ mod tests {
         }
     }
 
-    fn scanned_from(known: &Known, later: bool) -> Option<u32> {
-        way_back(known, later).map(|(from, _)| from)
+    fn scanned_from(mut known: Known, closed: bool) -> Option<u32> {
+        if let Some(note) = &mut known.note {
+            note.closed = closed.then_some(u32::MAX);
+        }
+        way_back(&known).map(|(from, _)| from)
     }
 
     /// Without a saved header, after a reset or on a new device, nothing is
@@ -1003,7 +1158,7 @@ mod tests {
             (Some(295), Some(295)),
             (Some(120), Some(200)),
         ] {
-            assert_eq!(scanned_from(&known(last), false), from, "{last:?}");
+            assert_eq!(scanned_from(known(last), false), from, "{last:?}");
         }
     }
 
@@ -1027,7 +1182,7 @@ mod tests {
                 synced,
                 ..known(Some(295))
             };
-            assert_eq!(scanned_from(&above, false), from, "{height}, {synced}");
+            assert_eq!(scanned_from(above, false), from, "{height}, {synced}");
         }
     }
 
@@ -1038,7 +1193,7 @@ mod tests {
                 birth,
                 ..known(Some(295))
             };
-            assert_eq!(scanned_from(&young, false), from, "{birth}");
+            assert_eq!(scanned_from(young, false), from, "{birth}");
         }
     }
 
@@ -1054,28 +1209,50 @@ mod tests {
             }),
             ..known(Some(300))
         };
-        assert_eq!(scanned_from(&behind(290), true), Some(290));
-        assert_eq!(scanned_from(&behind(150), true), Some(200));
-        assert_eq!(scanned_from(&behind(300), true), None);
-        assert_eq!(scanned_from(&behind(310), true), None);
-        assert_eq!(scanned_from(&behind(290), false), None);
+        assert_eq!(scanned_from(behind(290), true), Some(290));
+        assert_eq!(scanned_from(behind(150), true), Some(200));
+        assert_eq!(scanned_from(behind(300), true), None);
+        assert_eq!(scanned_from(behind(310), true), None);
+        assert_eq!(scanned_from(behind(290), false), None);
     }
 
     #[test]
     fn only_a_wallet_closed_until_now_goes_back_without_a_scanned_block() {
-        for (last, birth, later, from) in [
+        for (last, birth, closed, from) in [
             (Some(300), 0, true, Some(200)),
             (Some(300), 251, true, Some(250)),
             (Some(300), 0, false, None),
             (None, 0, true, Some(200)),
         ] {
-            let closed = Known {
+            let until_now = Known {
                 birth,
                 ..known(last)
             };
-            let says = scanned_from(&closed, later);
-            assert_eq!(says, from, "{last:?}, {birth}, {later}");
+            let says = scanned_from(until_now, closed);
+            assert_eq!(says, from, "{last:?}, {birth}, {closed}");
         }
+    }
+
+    /// From where it was closed, however far it is now.
+    #[test]
+    fn a_wallet_that_was_closed_goes_back_from_the_height_it_was_closed_at() {
+        for (closed, birth, from) in [
+            (300, 0, 200),
+            (310, 0, 200),
+            (180, 0, 80),
+            (180, 151, 150),
+            (60, 0, 0),
+        ] {
+            let mut known = Known {
+                birth,
+                ..known(Some(300))
+            };
+            known.note = Some(Note::default().closed_at(closed));
+            assert_eq!(way_back(&known), Some((from, vec![])), "{closed}, {birth}");
+        }
+        let note = Note::default().closed_at(180);
+        assert_eq!(note.clone().closed_at(300), note, "the lower one stays");
+        assert_eq!(note.closed_at(170), Note::default().closed_at(170));
     }
 
     /// Whatever became of the blocks it had begun for.
@@ -1090,7 +1267,7 @@ mod tests {
                 }),
                 ..known(Some(300))
             };
-            assert_eq!(way_back(&begun, false), Some((220, vec![])));
+            assert_eq!(way_back(&begun), Some((220, vec![])));
         }
     }
 
@@ -1100,7 +1277,7 @@ mod tests {
             note: None,
             ..known(Some(300))
         };
-        assert_eq!(scanned_from(&unread, false), Some(200));
+        assert_eq!(scanned_from(unread, false), Some(200));
     }
 
     #[test]
@@ -1122,10 +1299,10 @@ mod tests {
             ..known(None)
         };
         // The saved headers end between them, or are older than the note.
-        let (from, holds) = way_back(&with(&[(250, hash(2))]), false).unwrap();
+        let (from, holds) = way_back(&with(&[(250, hash(2))])).unwrap();
         assert_eq!((from, holds), (150, vec![lower.clone()]));
-        assert!(way_back(&with(&[(250, hash(1)), (295, hash(1))]), false).is_none());
+        assert!(way_back(&with(&[(250, hash(1)), (295, hash(1))])).is_none());
         let both = with(&[(250, hash(2)), (295, hash(2))]);
-        assert_eq!(way_back(&both, false).unwrap().1.len(), 2);
+        assert_eq!(way_back(&both).unwrap().1.len(), 2);
     }
 }

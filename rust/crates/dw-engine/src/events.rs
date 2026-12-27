@@ -2314,6 +2314,14 @@ impl SessionHub {
             .map(|s| (s.scanned_to_tip().then(|| s.tip()), s.balance))
     }
 
+    /// Whether the wallet is still being loaded, and the height it is scanned to.
+    pub(crate) fn scan_state(&self, id: &WalletId) -> Option<(bool, u32)> {
+        (self.wallets.read())
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .map(|s| (s.loading, s.synced_height))
+    }
+
     pub(crate) fn wallet_state(&self, id: &WalletId) -> Option<WalletState> {
         self.wallets
             .read()

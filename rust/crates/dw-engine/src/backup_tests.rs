@@ -379,7 +379,7 @@ fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
         "replaced": [{
             "thing": "Held", "height": 5, "stored": block, "chain": other, "followed": false,
         }],
-        "done": [], "compared": null, "awaited": [],
+        "done": [], "compared": null, "awaited": [], "closed": 5,
     }]);
     let own = [format!("1:5:{block}"), note.to_string()];
     let appdb = Arc::clone(&session.live().unwrap().appdb);

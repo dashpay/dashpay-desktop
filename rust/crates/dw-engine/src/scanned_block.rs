@@ -172,7 +172,7 @@ impl NetworkSession {
     async fn write_scanned_block(&self, wallet: WalletId) -> Result<bool, EngineError> {
         let live = self.live()?;
         // Until its replay is resumed its height is the old one.
-        if (self.hub.wallet_state(&wallet)).is_some_and(|s| s.loading) {
+        if (self.hub.scan_state(&wallet)).is_some_and(|(loading, _)| loading) {
             return Ok(false);
         }
         {
@@ -206,6 +206,9 @@ impl NetworkSession {
         let block = Block { height, hash };
         if old.is_some_and(|old| old.block == block) {
             live.store.forks.followed.saw_on_chain(wallet, block);
+            return Ok(false);
+        }
+        if self.is_owed_a_look_back(wallet).await? {
             return Ok(false);
         }
         // Between the two reads of the new block, so both are of one chain.
