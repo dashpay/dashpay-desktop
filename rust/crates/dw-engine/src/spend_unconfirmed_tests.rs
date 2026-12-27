@@ -1280,6 +1280,48 @@ fn a_mined_payment_is_not_older_than_its_move_by_a_wrong_clock() {
     assert!(made.maybe_paid && !made.arriving, "after a restart");
 }
 
+/// A payment's move whose kept row names no address: by its link, its unmined
+/// payout is the wallet's own in the coin list and in history. With a second
+/// payout that fits too, which a peer may have forged, neither is until a block
+/// has one.
+#[test]
+fn a_damaged_rows_unmined_payout_is_the_wallets_own_by_its_link() {
+    let (_dir, engine, session, id, to) = wallet_with_a_payments_move();
+    let appdb = &session.live().unwrap().appdb;
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let (_, key, whole) = (appdb.local_settings_with_prefix("shielded.history_row."))
+        .unwrap()
+        .remove(0);
+    let row = |field: &str, value: serde_json::Value| {
+        let mut row: serde_json::Value = serde_json::from_str(&whole).unwrap();
+        row["counterparty"] = "6a".into();
+        row[field] = value;
+        (appdb.set_setting_durable(&scope, &key, Some(&row.to_string()))).unwrap();
+    };
+    let own = unlock(&to, UNLOCKED, 42);
+    mempool(&engine, &session, id, &own);
+    assert_eq!(max(&engine, &session, id), UNLOCKED, "a whole row");
+    row("status", 2.into());
+    assert_eq!(max(&engine, &session, id), 0, "a failed withdrawal");
+    row("status", 0.into());
+    assert_eq!(max(&engine, &session, id), 0, "a spend no journal has");
+    row("status", 1.into());
+    assert_eq!(max(&engine, &session, id), UNLOCKED);
+    let payouts = engine.block_on(crate::platform::shielded_kept::own_payouts(&session, id));
+    let shielded = crate::history::TxPurpose::FromShielded;
+    let [(awaited, purpose)] = &payouts[..] else {
+        panic!("one payout: {payouts:?}")
+    };
+    assert_eq!((awaited.at, purpose), (None, &shielded));
+    assert_eq!(awaited.script, to.script_pubkey());
+
+    let forged = unlock(&to, UNLOCKED, 43);
+    mempool(&engine, &session, id, &forged);
+    assert_eq!(max(&engine, &session, id), 0, "two payouts fit");
+    mined(&engine, &session, id, REQUESTED + 1, vec![own]);
+    assert_eq!(max(&engine, &session, id), UNLOCKED, "its block has one");
+}
+
 /// A payment's move recorded while this device's clock was a day ahead: with the
 /// clock put right since, its unmined payout is still the wallet's own, so the
 /// payment spends it before its block, and history calls it a move from
