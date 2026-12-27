@@ -439,7 +439,7 @@ downloads() {
   done
   f="if: \${{ inputs.check == 'start' || inputs.sums && !contains(inputs.tag, '-') }}"
   check "downloads: windows, the signature is checked in the start test and in the app test of a published stable version" \
-    'grep -A1 -F "name: Windows accepts the installer" "$WORKFLOWS/rc-smoke.yml" | grep -qF -- "$f"'
+    'grep -A1 -F "name: Windows accepts the installer" "$WORKFLOWS/rc-smoke.yml" | grep -F -- "$f" > /dev/null'
 }
 
 # --- the stand-in for github.com, on another port and without touching what this machine trusts
@@ -471,7 +471,8 @@ stand_in() {
   check "stand-in: refuses any machine but a runner" 'refused "only runs on a throwaway runner" && [[ ! -e "$work/update-test" ]]'
   # start.sh with every program that would change this machine replaced: the server never runs, and curl answers from $work/answer.
   mkdir "$work/tools" "$work/temp"
-  for path in install update-ca-certificates security dscacheutil killall tee nohup sleep; do printf '#!/bin/sh\nexit 0\n' > "$work/tools/$path"; done
+  for path in install update-ca-certificates security dscacheutil killall nohup sleep; do printf '#!/bin/sh\nexit 0\n' > "$work/tools/$path"; done
+  printf '#!/bin/sh\nexec cat > /dev/null\n' > "$work/tools/tee"
   printf '#!/bin/sh\nexec "$@"\n' > "$work/tools/sudo"
   printf '#!/bin/sh\n. "%s"\n' "$work/answer" > "$work/tools/curl"
   chmod +x "$work/tools"/*
