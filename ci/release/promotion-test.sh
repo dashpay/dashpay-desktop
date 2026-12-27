@@ -216,7 +216,7 @@ promotion_gate_rules() {
   gate v1.0.0
   check "gate: the Latest release itself is refused" 'refused "is the Latest release already"'
   good 1.1.0; gate v1.1.0
-  check "gate: a changed stored format asks for no waiting time, and the record names it" '[[ $rc -eq 0 ]] && grep -qF "Stored wallet formats changed | since v1.0.0: rust/crates/dw-vault/src/file.rs FORMAT (compared with v1.0.0)" "$work/record.md"'
+  check "gate: a changed stored format asks for no waiting time, and the record names it" '[[ $rc -eq 0 ]] && grep -qF "Stored wallet formats changed | since v1.0.0: rust/crates/dw-vault/src/file.rs FORMAT (compared with v1.0.0)" "$work/record.md" && grep -qF "Time as a pre-release | 0 h |" "$work/record.md"'
   good 1.0.1; gate v1.0.1
   check "gate: without one the record says so" '[[ $rc -eq 0 ]] && grep -qF "changed | no (compared with v1.0.0)" "$work/record.md"'
   # Copies of a version that was taken back stay installed.

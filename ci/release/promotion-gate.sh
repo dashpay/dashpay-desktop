@@ -107,6 +107,7 @@ for test in "${app_tests[@]}"; do
   app_test "$workflow" "$name" "gh workflow run $workflow --ref main"
 done
 
+age=$(jq '((now - (.published_at | fromdate)) / 3600) | floor' "$work/release.json")
 taken_back_since "$latest" "$tag"
 compared=
 formats=
@@ -118,7 +119,7 @@ for old in $latest $back; do
 done
 if [[ -z "$compared" ]]; then formats="nothing to compare with"; else formats="${formats:-no} (compared with $compared)"; fi
 
-echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, stored formats changed: $formats"
+echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, out for $age h, stored formats changed: $formats"
 if [[ -n "$record" ]]; then
   run_link() { echo "[$1](https://github.com/$repo/actions/runs/$1)"; }
   {
@@ -137,6 +138,7 @@ if [[ -n "$record" ]]; then
     for app in "${apps[@]}"; do echo "| ${app%%|*} | $(run_link "${app##*|}") |"; done
     echo "| Version before | ${latest:-none} |"
     echo "| Stored wallet formats changed | $formats |"
+    echo "| Time as a pre-release | $age h |"
     echo
     echo "</details>"
     echo "<!-- /promotion-record -->"

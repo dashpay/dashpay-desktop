@@ -293,18 +293,22 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
 The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
 wallet. Run it with the final files, on testnet, with wallets made by the Latest version. It ends when every step has
 passed, not after a set time, and it can start as soon as the tag's build is done: the Linux files don't change
-afterwards. Write down the build, the system, the date and the result of each step.
+afterwards. Write down the build, the system, the date and the result of each step, and which steps did not run on
+which system.
 
 - [ ] 1. In the Latest version, make a wallet with a payment received and one sent, a DashPay username and a Shielded
       balance, and a second wallet with a payment. Note the balances and the Activity rows, and make a backup.
 - [ ] 2. Open the same data with the new version. It unlocks with the same passphrase, says it is up to date, and shows
-      the same balances and Activity rows.
-- [ ] 3. Quit and start again while it syncs, right after it has caught up, and once more after ending it with
-      `kill -9` during the sync. Balances and Activity stay the same each time.
+      the same balances (Dash, Platform and Shielded) and Activity rows.
+- [ ] 3. Quit and start again during the first start after the update, while it syncs and right after it has caught up,
+      and once more after ending it with `kill -9` during the sync. Balances and Activity stay the same each time.
 - [ ] 4. Close the second wallet and open it again. Its balance and Activity stay the same.
 - [ ] 5. Send a payment and receive one. Both show in Activity and are confirmed.
-- [ ] 6. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
-- [ ] 7. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
+- [ ] 6. Send a payment in the Latest version, quit before it is in a block, and update. It shows once and is confirmed.
+- [ ] 7. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
+- [ ] 8. If a stored format changed: open data that the new version has used with the Latest version again, and write down
+      what happens. It doesn't have to work, but the notes say so if it doesn't.
+- [ ] 9. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
       show.
 
 A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
