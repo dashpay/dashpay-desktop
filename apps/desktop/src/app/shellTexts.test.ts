@@ -29,13 +29,13 @@ describe("a computer's menus and dialogs", () => {
   // Rust asks for a translation by its English: a literal the catalog lacks stays English.
   it("have in the catalog exactly the English Rust holds", () => {
     const rust = (file: string) => readFileSync(resolve(import.meta.dirname, "../../../../rust/crates/dw-app/src", file), "utf8").split("#[cfg(test)]\nmod tests")[0].replace(/\\\n\s*/g, "");
-    const said = (source: string, literal: RegExp) => [...source.matchAll(literal)].map((m) => JSON.parse(`"${m[1]}"`) as string);
+    const said = (source: string, literal: RegExp) => [...source.matchAll(literal)].map((m) => JSON.parse(`"${m[1] ?? m[2]}"`) as string);
     const menu = rust("shell/menu.rs");
     const held = [
       ...said(menu, /\bitem\(\s*"[\w.-]+",\s*"([^"]+)"/g),
       ...said(menu, /menus\.push\(\(\s*"([^"]+)"/g),
       ...said(menu, /Native::\w+ => "([^"]+)"/g),
-      ...said(rust("shell/files.rs"), /(?:open_title|save_title|filter): "([^"]+)"/g),
+      ...said(rust("shell/files.rs"), /(?:open_title|save_title|filter): "([^"]+)"|say\("([^"]+)"\)/g),
       ...["instance.rs", "shell/webview_health.rs"].flatMap((f) => said(rust(f), /(?:title|body|button): "((?:[^"\\]|\\.)+)"/g)),
     ];
     expect(held.length).toBeGreaterThan(80);

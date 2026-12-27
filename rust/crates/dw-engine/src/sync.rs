@@ -60,6 +60,11 @@ pub struct DataCheck {
 /// are over by then.
 pub(crate) const CHECK_QUIET: Duration = Duration::from_secs(2);
 
+/// A check of the stored data that has not come further for this long hangs:
+/// it does with every file. dash-spv, which then opens them, tells of none and
+/// has this long for all.
+pub const CHECK_STUCK: Duration = Duration::from_secs(300);
+
 /// Whole-network sync state. Raw values; damping is the host's job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncSnapshot {
@@ -82,7 +87,8 @@ pub struct SyncSnapshot {
     pub connected_peers: u32,
     /// dash-spv reached its steady state. See [`caught_up`].
     pub caught_up: bool,
-    /// Seconds since the last progress while running and not caught up.
+    /// Seconds since the last progress, of the sync while it is not caught up
+    /// or of `checking`; `None` while dash-spv rewrites the stored data.
     pub seconds_since_progress: Option<u64>,
 }
 
@@ -280,14 +286,50 @@ struct PeerEntry {
     connected_since: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Checking {
+    /// Which check it is ([`SyncTracker::check_number`]).
+    number: u64,
+    since: Instant,
+    /// Tests: on top of that, as the clock of a machine just started does not
+    /// reach that far back.
+    aged: Duration,
+    /// How old it was when it last came further.
+    moved: Duration,
+    check: DataCheck,
+    opening: Option<Opening>,
+}
+
+impl Checking {
+    fn age(&self) -> Duration {
+        self.since.elapsed() + self.aged
+    }
+
+    /// How long it has not come further.
+    fn still(&self) -> Duration {
+        self.age().saturating_sub(self.moved)
+    }
+}
+
+/// dash-spv opens the stored data, of which it reports no progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// It reads the files.
+    Read,
+    /// It writes them anew, or deletes them, and cut short it deletes all of
+    /// them: never said to hang.
+    Rewrite,
+}
+
 /// Sync state of one session.
 #[derive(Debug)]
 pub(crate) struct SyncTracker {
     running: bool,
     /// The run ended by itself, reported by dash-spv; its client stays.
     failed: bool,
-    /// Since when the stored data is checked, and how far that is.
-    checking: Option<(Instant, DataCheck)>,
+    /// The check of the stored data.
+    checking: Option<Checking>,
+    checks: u64,
     readings: Readings,
     tip_time: Option<u64>,
     /// Height `tip_time` belongs to.
@@ -318,6 +360,7 @@ impl Default for SyncTracker {
             running: false,
             failed: false,
             checking: None,
+            checks: 0,
             readings: Readings::default(),
             tip_time: None,
             tip_time_height: None,
@@ -344,11 +387,63 @@ fn unix_now() -> u64 {
 }
 
 impl SyncTracker {
-    /// The check of the stored data began, came as far as `check` says, or
-    /// ended.
-    pub(crate) fn set_checking(&mut self, check: Option<DataCheck>) {
-        let since = self.checking.map_or_else(Instant::now, |(since, _)| since);
-        self.checking = check.map(|check| (since, check));
+    /// A check of the stored data begins.
+    pub(crate) fn check_begins(&mut self) {
+        self.checks += 1;
+        self.checking = Some(Checking {
+            number: self.checks,
+            since: Instant::now(),
+            aged: Duration::ZERO,
+            moved: Duration::ZERO,
+            check: DataCheck { percent: None },
+            opening: None,
+        });
+    }
+
+    /// The check of the stored data ended.
+    pub(crate) fn check_ends(&mut self) {
+        self.checking = None;
+    }
+
+    /// The check that began last, for [`Self::check_moved`].
+    pub(crate) fn check_number(&self) -> u64 {
+        self.checks
+    }
+
+    /// The check's last part begins, dash-spv's own.
+    pub(crate) fn check_opens(&mut self, opening: Opening) {
+        if let Some(checking) = &mut self.checking {
+            checking.moved = checking.age();
+            checking.check = DataCheck { percent: None };
+            checking.opening = Some(opening);
+        }
+    }
+
+    /// Tests: the check began, and last moved, `ago`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn checking_since(&mut self, ago: Duration) {
+        if let Some(checking) = &mut self.checking {
+            (checking.aged, checking.moved) = (ago, Duration::ZERO);
+        }
+    }
+
+    /// dash-spv has read the stored data for [`CHECK_STUCK`]: nothing ends
+    /// that, and a close waits for it before all else.
+    pub(crate) fn opening_hangs(&self) -> bool {
+        (self.checking).is_some_and(|checking| {
+            checking.opening == Some(Opening::Read) && checking.still() >= CHECK_STUCK
+        })
+    }
+
+    /// The look of check `number` came as far as `check` says. One that was
+    /// given up may still say so once: during a later check, that is nothing.
+    pub(crate) fn check_moved(&mut self, number: u64, check: DataCheck) {
+        if let Some(checking) = &mut self.checking
+            && checking.number == number
+        {
+            checking.moved = checking.age();
+            checking.check = check;
+        }
     }
 
     /// SPV runs, as the session last said.
@@ -617,11 +712,13 @@ impl SyncTracker {
     }
 
     /// Forgets every reading (the chain data was deleted). Keeps the
-    /// running flag.
+    /// running flag, and the count of the checks: a number is given once.
     pub(crate) fn reset(&mut self) {
-        let running = self.running;
-        *self = Self::default();
-        self.running = running;
+        *self = Self {
+            running: self.running,
+            checks: self.checks,
+            ..Self::default()
+        };
     }
 
     /// The masternode-phase height a masternode count is due for: the
@@ -750,11 +847,11 @@ impl SyncTracker {
             })
             .map(|(phase, _)| phase)
         };
+        let checking =
+            (self.checking).filter(|checking| !self.running && checking.age() >= CHECK_QUIET);
         SyncSnapshot {
             running,
-            checking: (self.checking)
-                .filter(|(since, _)| !self.running && since.elapsed() >= CHECK_QUIET)
-                .map(|(_, check)| check),
+            checking: checking.map(|checking| checking.check),
             phases,
             scan,
             active_phase,
@@ -768,7 +865,11 @@ impl SyncTracker {
             },
             caught_up,
             seconds_since_progress: (running && !caught_up)
-                .then(|| self.last_progress.elapsed().as_secs()),
+                .then(|| self.last_progress.elapsed())
+                .or(checking
+                    .filter(|checking| checking.opening != Some(Opening::Rewrite))
+                    .map(|checking| checking.still()))
+                .map(|still| still.as_secs()),
         }
     }
 
@@ -799,6 +900,12 @@ impl crate::NetworkSession {
     pub fn sync_snapshot(&self) -> Result<SyncSnapshot, crate::EngineError> {
         let _op = self.try_enter()?;
         Ok(self.hub.tracker().snapshot())
+    }
+
+    /// SPV does not start, as dash-spv hangs in the stored data
+    /// (`SyncTracker::opening_hangs`). In-memory read.
+    pub fn start_hangs(&self) -> bool {
+        self.hub.tracker().opening_hangs()
     }
 
     /// Connected peers. In-memory read.
@@ -1294,24 +1401,50 @@ mod tests {
     /// longer once SPV runs or it ended, however it did.
     #[test]
     fn a_check_of_the_stored_data_is_seen_only_while_it_takes_long() {
-        let first = DataCheck { percent: Some(3) };
-        let check = Some(first);
+        let at = |percent| DataCheck { percent };
         let mut tracker = SyncTracker::default();
-        tracker.set_checking(check);
+        tracker.check_begins();
+        let first = tracker.check_number();
         assert_eq!(tracker.snapshot().checking, None, "a quick start");
-        let long_ago = Instant::now().checked_sub(CHECK_QUIET).unwrap();
-        tracker.checking = Some((long_ago, first));
-        assert_eq!(tracker.snapshot().checking, check);
-        let on = Some(DataCheck { percent: Some(4) });
-        tracker.set_checking(on);
-        assert_eq!(tracker.snapshot().checking, on, "still the same check");
+        tracker.checking_since(CHECK_QUIET);
+        assert_eq!(tracker.snapshot().checking, Some(at(None)));
+        let quiet = CHECK_QUIET.as_secs();
+        assert!(tracker.snapshot().seconds_since_progress.unwrap() >= quiet);
+        tracker.check_moved(first, at(Some(4)));
+        assert_eq!(
+            tracker.snapshot().checking,
+            Some(at(Some(4))),
+            "still the same check"
+        );
+        assert!(tracker.snapshot().seconds_since_progress.unwrap() < quiet);
         tracker.set_running(true);
         assert_eq!(tracker.snapshot().checking, None);
         tracker.set_running(false);
-        tracker.set_checking(None);
+        tracker.check_ends();
         assert_eq!(tracker.snapshot().checking, None);
-        tracker.set_checking(check);
+        assert_eq!(tracker.snapshot().seconds_since_progress, None);
+        tracker.check_moved(first, at(Some(5)));
+        assert!(tracker.checking.is_none(), "given up, it says nothing");
+
+        tracker.check_begins();
         assert_eq!(tracker.snapshot().checking, None, "the next start");
+        tracker.check_opens(Opening::Read);
+        tracker.checking_since(CHECK_STUCK);
+        tracker.check_moved(first, at(Some(6)));
+        assert!(tracker.opening_hangs(), "nor does it for a later check");
+        assert_eq!(tracker.snapshot().checking, Some(at(None)));
+        let second = tracker.check_number();
+        tracker.check_moved(second, at(None));
+        assert_eq!(
+            tracker.checking.map(|checking| checking.opening),
+            Some(Some(Opening::Read)),
+            "that it moved leaves what it does"
+        );
+
+        tracker.check_ends();
+        tracker.reset();
+        tracker.check_begins();
+        assert!(tracker.check_number() > second, "nor after a reset");
     }
 
     /// A run that failed shows as one that is off, until it is started again.
@@ -1327,6 +1460,29 @@ mod tests {
         t.set_running(false);
         assert!(t.set_running(true) && t.snapshot().running);
         assert!(!t.failed());
+    }
+
+    /// Only dash-spv's reading hangs a start: the engine's own look ends with
+    /// a stop, and cutting a rewrite short costs all of the chain data.
+    #[test]
+    fn a_start_hangs_only_while_dash_spv_reads_for_long() {
+        let hangs = |opening, moved: Duration| {
+            let mut tracker = SyncTracker::default();
+            tracker.check_begins();
+            if let Some(opening) = opening {
+                tracker.check_opens(opening);
+            }
+            tracker.checking_since(moved);
+            let quiet = tracker.snapshot().seconds_since_progress;
+            (tracker.opening_hangs(), quiet)
+        };
+        let long = Some(CHECK_STUCK.as_secs());
+        assert_eq!(hangs(Some(Opening::Read), CHECK_STUCK), (true, long));
+        assert_eq!(hangs(Some(Opening::Rewrite), CHECK_STUCK), (false, None));
+        assert_eq!(hangs(None, CHECK_STUCK), (false, long));
+        let less = CHECK_STUCK - Duration::from_secs(1);
+        assert!(!hangs(Some(Opening::Read), less).0);
+        assert!(!SyncTracker::default().opening_hangs());
     }
 
     #[test]

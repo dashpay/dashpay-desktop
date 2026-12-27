@@ -5582,6 +5582,59 @@ mod purchase_links {
         assert!(!links[0].1.contains("piggy"), "{}", links[0].1);
     }
 
+    /// A kept row that names no address is no row: the move is followed by its
+    /// link, and with that damaged too it stops its payment.
+    #[test]
+    fn a_damaged_row_gives_way_to_the_link() {
+        use platform_wallet::wallet::shielded::{
+            ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+        };
+        let h = Hooked::new();
+        assert_eq!(h.withdraw_for(1, Some(purchase("piggy", "7"))), Ok(()));
+        let row = |counterparty: Vec<u8>| {
+            let row = ShieldedActivityEntry {
+                id: [1; 32],
+                kind: ShieldedActivityKind::Withdrawal,
+                direction: ShieldedDirection::Out,
+                amount: NOTE,
+                fee: Some(1),
+                counterparty: Some(counterparty),
+                memo: None,
+                block_height: None,
+                status: ShieldedActivityStatus::Confirmed,
+                created_at_ms: crate::events::unix_now() * 1_000,
+                min_note_position: None,
+                note_cmxs: Vec::new(),
+                spent_nullifiers: vec![[1; 32]],
+            };
+            let (session, wallet) = (&h.f.session, h.f.wallet);
+            let appdb = &session.live().unwrap().appdb;
+            crate::platform::shielded_kept::write(appdb, session.vault(), wallet, &[row]).unwrap();
+        };
+        let dashpay = h.f.session.dashpay(h.f.wallet);
+        let read = || (h.f.engine).block_on(dashpay.purchase_moves("piggy".into(), "7".into()));
+        let address =
+            |read: Vec<PurchaseMove>| read.into_iter().map(|m| m.address).collect::<Vec<_>>();
+        let to = core_address(1);
+        row(to.script_pubkey().to_bytes());
+        assert_eq!(address(read().unwrap()), [to.to_string()]);
+        row(vec![0x6a]);
+        assert_eq!(address(read().unwrap()), [to.to_string()], "by its link");
+
+        let path = h.f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let script = hex::encode(to.script_pubkey().as_bytes());
+        let sql = format!(
+            "UPDATE settings_kv SET value = replace(value, '{script}', '6a') \
+             WHERE key LIKE 'shielded-purchase:%'"
+        );
+        assert_eq!(db.execute(&sql, []).unwrap(), 1);
+        let refused = read().unwrap_err();
+        assert!(refused.to_string().contains("unreadable"), "{refused}");
+        row(to.script_pubkey().to_bytes());
+        assert_eq!(address(read().unwrap()), [to.to_string()], "by its row");
+    }
+
     /// A link that does not read fails the read of its own order, unless its
     /// withdrawal never went, and of no other.
     #[test]

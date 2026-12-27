@@ -143,6 +143,10 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: the app's quit (`AppState::lock_for_quit`) and the engine's shutdown lock for the rest of the process",
     ),
     (
+        "NetworkSession::start_hangs",
+        "internal: what the app's quit does not wait for (`AppState::begin_quit`)",
+    ),
+    (
         "NetworkSession::lock_vault_unadmitted",
         "internal: the phone shell's fail-closed Auto-Lock (`shell::vault_lock`) when the engine's auto-lock fails or is held up",
     ),
@@ -225,6 +229,14 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
         "Vault::lock",
         "internal: `lock` goes through NetworkSession::lock_vault, which revokes the leases around the vault's own lock",
+    ),
+    (
+        "Vault::is_writing",
+        "internal: what the app's quit waits for (`AppState::begin_quit`)",
+    ),
+    (
+        "Vault::hold_writes_for_test",
+        "test-only (`fault-inject`): keeps a change of the vault file under way",
     ),
     (
         "Vault::end_unlocks",

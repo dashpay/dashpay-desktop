@@ -15,7 +15,7 @@ const PAGE_MAX: usize = 65_536;
 /// Largest key or value copied out of a file. Wallet records we keep are
 /// far smaller; this is the same cap as a Core serialized field.
 const MAX_RECORD: usize = 32 * 1024 * 1024;
-const MAX_RECORDS: usize = 500_000;
+const MAX_RECORDS: usize = 2_000_000;
 pub(crate) const MAX_FILE: usize = 256 * 1024 * 1024;
 const BTREE_MAGIC: u32 = 0x0005_3162;
 const BTREE_VERSION: u32 = 9;

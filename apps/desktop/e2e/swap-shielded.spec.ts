@@ -624,6 +624,7 @@ async function openRequest(page: Page) {
 }
 
 const COMING = "The Dash moved from your Shielded balance is on its way to your Dash wallet. Your next payment can use it.";
+const WAITS = "Waits for Dash still on its way";
 const ARRIVED = "The Dash moved from your Shielded balance is in your Dash wallet. Your next payment can use it.";
 const SENT = ["dex_sell_broadcast", "bip70_broadcast", "draft_broadcast"];
 
@@ -649,6 +650,8 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(await made(page, [...AUTH, "shielded_move", ...SENT])).toEqual([]);
 
     await toSwapReview(page, "0.5");
+    // Its Dash is in: nothing is waited for.
+    await expect(page.getByTestId("pay-confirm-using-waits")).toHaveCount(0);
     // The deposit's own fee, and no move's.
     await expect(page.getByTestId("pay-confirm-fee")).toContainText(/0\.002\s*DASH/);
     await confirm(page);
@@ -660,24 +663,34 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
-test("the app closed while a payment request's Dash moved: the request waits for that Dash and moves none", async ({ page }) => {
-  await page.goto(fixtureUrl("funded", "light"));
-  await page.getByTestId("hero").waitFor();
-  await dashWalletHolds(page, 0);
-  await openRequest(page);
-  await confirm(page);
-  await expect.poll(() => movesMade(page)).toBe(1);
-  await relaunch(page);
-  await openRequest(page);
-  await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
-  await confirm(page);
-  await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
-  expect(await made(page, ["bip70_broadcast"])).toEqual([]);
-  await reaches(page, 15_200_000);
-  await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: 15_000 });
-  expect(await movesMade(page)).toBe(1);
-  expect(await made(page, [...AUTH, "shielded_move", "bip70_broadcast"])).toEqual(["authorize", "bip70_broadcast"]);
-});
+for (const theme of ["light", "dark"] as const) {
+  test(`the app closed while a payment request's Dash moved: the request waits for that Dash and moves none (${theme})`, async ({ page }) => {
+    await page.goto(fixtureUrl("funded", theme));
+    await page.getByTestId("hero").waitFor();
+    await dashWalletHolds(page, 0);
+    await openRequest(page);
+    await confirm(page);
+    await expect.poll(() => movesMade(page)).toBe(1);
+    await relaunch(page);
+    await openRequest(page);
+    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
+    await expect(page.getByTestId("pay-confirm-using-waits")).toHaveText(WAITS);
+    // The review with the most rows: the passphrase has the focus, and the amount is still all in view.
+    await expect(page.getByTestId("pay-confirm-passphrase")).toBeFocused();
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId("pay-confirm-amount").locator(".confirm-amount")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("pay-confirm").locator(".sheet-body[data-above]")).toHaveCount(0);
+    await expectLanguagesFit(page);
+    await page.evaluate(() => window.__dwFixture!.setLanguage("en"));
+    await confirm(page);
+    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    expect(await made(page, ["bip70_broadcast"])).toEqual([]);
+    await reaches(page, 15_200_000);
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: 15_000 });
+    expect(await movesMade(page)).toBe(1);
+    expect(await made(page, [...AUTH, "shielded_move", "bip70_broadcast"])).toEqual(["authorize", "bip70_broadcast"]);
+  });
+}
 
 test("the app closed while the Dash of a swap both balances pay moved: the next one moves none", async ({ page }) => {
   await sell(page, "light", 100_000_000);
@@ -690,6 +703,7 @@ test("the app closed while the Dash of a swap both balances pay moved: the next 
   await expect(page.getByTestId("unsent-payment-text")).toHaveText(COMING);
   await toSwapReview(page, "1.5");
   await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
+  await expect(page.getByTestId("pay-confirm-using-waits")).toHaveText(WAITS);
   await confirm(page);
   await reaches(page, 50_200_000);
   await expect.poll(() => made(page, ["dex_sell_broadcast"]), { timeout: 15_000 }).toHaveLength(1);
@@ -901,11 +915,12 @@ test("an answer from before the wallet's Dash changed does not make Home say tha
   await page.waitForTimeout(500);
   await expect(notice).toHaveCount(0);
 
-  // Nothing changed behind it: it is there at once.
+  // Nothing changed behind it: it is there at once, with no new read.
   await maybePaid(page, false);
   await expect(notice).toHaveCount(1);
   await page.getByTestId("sidebar-swap").click();
   await expect(notice).toHaveCount(0);
+  await page.evaluate(() => void window.__dwFixture!.hold("purchase_moves"));
   await page.getByTestId("sidebar-home").click();
   await expect(notice).toHaveCount(1);
 });

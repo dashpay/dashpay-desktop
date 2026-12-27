@@ -1280,6 +1280,35 @@ fn a_mined_payment_is_not_older_than_its_move_by_a_wrong_clock() {
     assert!(made.maybe_paid && !made.arriving, "after a restart");
 }
 
+/// A payment's move recorded while this device's clock was a day ahead: with the
+/// clock put right since, its unmined payout is still the wallet's own, so the
+/// payment spends it before its block, and history calls it a move from
+/// Shielded.
+#[test]
+fn a_moves_unmined_payout_is_the_wallets_own_by_a_wrong_clock() {
+    let (_dir, engine, session, id, to) = wallet_with_a_payments_move();
+    let appdb = &session.live().unwrap().appdb;
+    let (_, key, row) = (appdb.local_settings_with_prefix("shielded.history_row."))
+        .unwrap()
+        .remove(0);
+    let ahead = (crate::events::unix_now() + 86_400) * 1_000;
+    let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+    row["created_at_ms"] = ahead.into();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    (appdb.set_setting_durable(&scope, &key, Some(&row.to_string()))).unwrap();
+
+    let paid = unlock(&to, UNLOCKED, 42);
+    mempool(&engine, &session, id, &paid);
+    assert_eq!(max(&engine, &session, id), UNLOCKED);
+    assert!(!payments_moves(&engine, &session, id)[0].arriving);
+    let payouts = engine.block_on(crate::platform::shielded_kept::own_payouts(&session, id));
+    let shielded = crate::history::TxPurpose::FromShielded;
+    let [(awaited, purpose)] = &payouts[..] else {
+        panic!("one payout: {payouts:?}")
+    };
+    assert_eq!((awaited.at, purpose), (None, &shielded));
+}
+
 /// A removed wallet's moves go with it, also when it is added again.
 #[test]
 fn a_removed_wallets_moves_are_forgotten() {

@@ -1369,6 +1369,8 @@ async fn a_wallet_awaits_a_self_spend_lock_until_its_snapshot_sees_it() {
     t.request_refresh(W);
     until(|| t.funding_status(W, TOPUP) == Some(NotSent)).await;
     assert!(!t.awaits_self_spend_lock(W));
+    // Told only after the table is let go of.
+    until(|| !rec.resolved().is_empty()).await;
     assert_eq!(
         rec.resolved(),
         vec![(TOPUP.to_owned(), DispatchResolution::NotSent)]

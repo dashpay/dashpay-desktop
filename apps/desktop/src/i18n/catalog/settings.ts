@@ -237,7 +237,6 @@ export const settings = {
     hdSeedHexField: "HD seed (128 hex digits)",
     keyKinds: {
       hdSeed: "HD seed (hex)",
-      xprv: "Extended private key",
       descriptors: "listdescriptors true",
     },
     checking: "Checking…",

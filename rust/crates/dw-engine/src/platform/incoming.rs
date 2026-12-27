@@ -263,12 +263,9 @@ pub(crate) struct PurchaseLink {
 impl PurchaseLink {
     /// `None` where its script is damaged: no address's.
     fn withdrawal(&self, id: [u8; 32]) -> Option<OwnWithdrawal> {
-        let script = ScriptBuf::from(hex::decode(&self.script).ok()?);
-        // Whether it is an address's is the same on every network.
-        dashcore::Address::from_script(&script, dashcore::Network::Mainnet).ok()?;
         Some(OwnWithdrawal {
             id,
-            script,
+            script: shielded_kept::address_script(&self.script)?,
             credits: self.credits,
             duffs: self.credits / CREDITS_PER_DUFF,
             at: self.at,
@@ -533,7 +530,7 @@ fn cache_caught_up(to: &str, cache: &Snapshot, baseline: Option<&Snapshot>) -> b
 /// payment (`linked`) pays an address issued for it alone, so its payout is
 /// known by that, whatever this device's clock said; of equal parts paying one
 /// address the oldest is paid first.
-fn oldest_first(
+pub(super) fn oldest_first(
     withdrawals: &[OwnWithdrawal],
     linked: impl Fn(&[u8; 32]) -> bool,
 ) -> (Vec<&OwnWithdrawal>, Vec<Awaited>) {
@@ -756,6 +753,17 @@ fn links_of(rows: Vec<(String, Option<String>)>, order: &str) -> (Links, Vec<Opt
         }
     }
     (links, damaged)
+}
+
+/// The withdrawals of `wallet` made for a payment.
+pub(super) async fn linked(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<[u8; 32]>, crate::EngineError> {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let rows = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)))
+        .await?;
+    Ok(links_of(rows, "").0.into_keys().collect())
 }
 
 /// The withdrawals of `order` whose damaged link is all there is to follow
@@ -1031,11 +1039,7 @@ pub(crate) async fn read(
     let withdrawals: Vec<OwnWithdrawal> = (withdrawals.into_iter())
         .filter(|w| owned.contains(&w.script))
         .collect();
-    let scope = dw_appdb::local_scope(&wallet_id.to_string());
-    let rows = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)))
-        .await
-        .map_err(PlatformError::from)?;
-    let linked: HashSet<[u8; 32]> = links_of(rows, "").0.into_keys().collect();
+    let linked = (linked(session, wallet_id).await).map_err(PlatformError::from)?;
     let cache = platform_moves::cached_balances(wallet, network).await;
     let done_shields: Vec<String> = (moves.iter())
         .filter(|m| m.kind == MoveKind::ToShielded && m.state == State::Done)

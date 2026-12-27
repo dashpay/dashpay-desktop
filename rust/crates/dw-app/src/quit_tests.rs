@@ -9,7 +9,7 @@ use tauri::Manager;
 
 use crate::ipc_tests::Demo;
 use crate::shell::quit::close_engine;
-use crate::state::{AppState, QUIT_LIMIT};
+use crate::state::{AppState, HUNG_QUIT_LIMIT, QUIT_LIMIT};
 
 const LIMIT: Duration = Duration::from_millis(400);
 /// A payment's wait for the network's echo (dash-spv's `BroadcastConfig` and its grace).
@@ -103,6 +103,23 @@ fn a_lock_held_up_by_a_vault_write_does_not_outlast_the_limit() {
     }
 }
 
+/// The short time is the close's alone: what the lock waits for is not cut by it.
+#[test]
+fn a_start_that_hangs_leaves_the_lock_its_time() {
+    let demo = Demo::new();
+    unlocked(&demo, HUNG);
+    let state = demo.handle().state::<AppState>();
+    dw_engine::test_support::hang_start(&state.session_for_lock().expect("a session"));
+    let whole = Duration::from_secs(60);
+    *state.quit_for_test.lock().unwrap() = Some((whole, HUNG));
+    let held = Duration::from_secs(3);
+    *state.quit_lock_waits.lock().unwrap() = held;
+    let took = shut_down(&demo);
+    *state.quit_lock_waits.lock().unwrap() = Duration::ZERO;
+    assert!(took >= held + HUNG_QUIT_LIMIT && took < whole, "{took:?}");
+    assert_eq!(vault_state(&demo), dw_vault::LockState::Locked);
+}
+
 /// A command that never lets go of the session does not hold up the lock.
 #[test]
 fn a_quit_locks_the_wallet_while_a_command_holds_the_session() {
@@ -134,6 +151,71 @@ fn a_quit_that_can_close_waits_for_it_and_not_for_its_limit() {
 fn the_limit_leaves_a_payment_going_out_its_time() {
     let drain = dw_engine::platform::lease::LeaseConfig::default().permit_ttl;
     assert!(QUIT_LIMIT > drain + ECHO_WAIT);
+}
+
+/// A quit is over before the next launch gives up on the data folder, but only while a start hangs and
+/// nothing is on its way.
+#[test]
+fn a_quit_gives_a_start_that_hangs_little_time_unless_something_is_on_its_way() {
+    use dw_engine::test_support::{
+        CloseFence, hang_start, hold_close_fence, set_lease_calls, set_mixing,
+    };
+    assert!(HUNG_QUIT_LIMIT < crate::instance::InstanceLock::LAUNCH_WAIT);
+    let demo = Demo::new();
+    unlocked(&demo, Duration::ZERO);
+    let state = demo.handle().state::<AppState>();
+    let session = state.session_for_lock().expect("a session");
+    let wallet = demo.ok("list_wallets", json!({}))[0]["walletId"].clone();
+    let id: dw_engine::WalletId = wallet.as_str().unwrap().parse().unwrap();
+    let grant = demo.ok(
+        "authorize",
+        json!({
+            "purpose": { "kind": "platformOp", "maxDuffs": 1000, "maxCredits": "1000" },
+            "walletId": wallet,
+            "credential": { "kind": "passphrase", "passphrase": "typed" },
+        }),
+    )["id"]
+        .clone();
+    demo.ok(
+        "begin_flow",
+        json!({ "walletId": wallet, "flow": "contactRequest", "grants": [grant] }),
+    );
+    hang_start(&session);
+    // The first quit ends the flow's lease, which it saw before.
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "a Platform flow");
+    assert_eq!(vault_state(&demo), dw_vault::LockState::Locked);
+    set_lease_calls(&session, 1);
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "its call still runs");
+    set_lease_calls(&session, 0);
+    assert_eq!(state.begin_quit(), HUNG_QUIT_LIMIT);
+
+    let payment = state.broadcasting();
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "a payment");
+    drop(payment);
+    let shielded = hold_close_fence(&session, CloseFence::ShieldedSpend, LIMIT);
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "a Shielded call");
+    drop(shielded);
+    let write = session.vault().hold_writes_for_test();
+    // The write, not the lock: that may wait for it.
+    assert_eq!(state.quit_lock().0, QUIT_LIMIT, "a new PIN");
+    drop(write);
+    let changes = tauri::async_runtime::block_on(state.device.changes());
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "a device slot");
+    drop(changes);
+    set_mixing(&session, id, true);
+    assert_eq!(state.begin_quit(), QUIT_LIMIT, "mixing");
+    set_mixing(&session, id, false);
+    assert_eq!(state.begin_quit(), HUNG_QUIT_LIMIT);
+}
+
+/// A start on its way up, however long the engine's own look takes, keeps a quit's full time.
+#[test]
+fn a_quit_that_no_start_holds_up_has_its_full_time() {
+    let demo = Demo::new();
+    assert_eq!(demo.handle().state::<AppState>().begin_quit(), QUIT_LIMIT);
+    let demo = Demo::new();
+    unlocked(&demo, Duration::ZERO);
+    assert_eq!(demo.handle().state::<AppState>().begin_quit(), QUIT_LIMIT);
 }
 
 fn network_dir(demo: &Demo) -> PathBuf {

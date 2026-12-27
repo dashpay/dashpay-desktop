@@ -1,6 +1,6 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
 import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
-import { CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
+import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
 import { HUDSON_MARKET_LOGO } from "./explore";
 import type { Ctx, Handlers } from "./handlers";
 import { isProviderRequest, openProviderRequest, paymentRequestHandlers, providerOrderOfDraft } from "./paymentRequests";
@@ -24,10 +24,18 @@ const CTX_MERCHANTS: CtxMerchant[] = [
   { id: "ctx-2", name: "Corner Roast Coffee", values: [1000, 2500, 5000], min: null, max: null, wholeDollarsOnly: false, discountBps: 650, hasLogo: true },
 ];
 const CARDSRELAY_MERCHANTS: CardsRelayMerchant[] = [
-  { id: "cr-groceries-range", name: "Fixture Groceries", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 400, savings: [{ min: 500, max: 9_999, discountBps: -150 }, { min: 10_000, max: 20_000, discountBps: 400 }], hasLogo: true, delayed: false, range: true, shielded: false, countries: ["US"], terms: "This card is redeemable in the U.S. only.\nIt cannot be exchanged for cash, except as required by law.\nLost or stolen cards are not replaced.", instructions: "1. Choose your groceries.\n2. Show the card\'s barcode at the till, or enter its number and PIN online.\n3. For help, visit www.fixture-groceries.example/help.", links: ["www.fixture-groceries.example/help"] },
-  { id: "cr-barcode-fixed", name: "Fixture Barcode", values: [1000, 2500], min: null, max: null, wholeDollarsOnly: false, discountBps: 70, savings: [], hasLogo: false, delayed: false, range: false, shielded: false, countries: ["GLOBAL"], terms: null, instructions: null, links: [] },
-  { id: "cr-premium-fixed", name: "Fixture Premium", values: [1000, 2500], min: null, max: null, wholeDollarsOnly: false, discountBps: -150, savings: [], hasLogo: false, delayed: true, range: false, shielded: false, countries: ["US"], terms: "https://www.fixture-premium.example/terms", instructions: null, links: ["https://www.fixture-premium.example/terms"] },
+  { id: "cr-groceries-range", name: "Fixture Groceries", currency: "USD", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 400, savings: [{ min: 500, max: 9_999, discountBps: -150 }, { min: 10_000, max: 20_000, discountBps: 400 }], hasLogo: true, delayed: false, range: true, shielded: false, countries: ["US"], terms: "This card is redeemable in the U.S. only.\nIt cannot be exchanged for cash, except as required by law.\nLost or stolen cards are not replaced.", instructions: "1. Choose your groceries.\n2. Show the card\'s barcode at the till, or enter its number and PIN online.\n3. For help, visit www.fixture-groceries.example/help.", links: ["www.fixture-groceries.example/help"] },
+  { id: "cr-barcode-fixed", name: "Fixture Barcode", currency: "USD", values: [1000, 2500], min: null, max: null, wholeDollarsOnly: false, discountBps: 70, savings: [], hasLogo: false, delayed: false, range: false, shielded: false, countries: ["GLOBAL"], terms: null, instructions: null, links: [] },
+  { id: "cr-premium-fixed", name: "Fixture Premium", currency: "USD", values: [1000, 2500], min: null, max: null, wholeDollarsOnly: false, discountBps: -150, savings: [], hasLogo: false, delayed: true, range: false, shielded: false, countries: ["US"], terms: "https://www.fixture-premium.example/terms", instructions: null, links: ["https://www.fixture-premium.example/terms"] },
+  { id: "cr-uk-fixed", name: "Fixture Bookshop", currency: "GBP", values: [1000, 5000], min: null, max: null, wholeDollarsOnly: false, discountBps: 500, savings: [], hasLogo: false, delayed: false, range: false, shielded: false, countries: ["GB"], terms: null, instructions: null, links: [] },
+  { id: "cr-uk-range", name: "Fixture Barcode", currency: "GBP", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 300, savings: [], hasLogo: false, delayed: false, range: true, shielded: false, countries: ["GLOBAL"], terms: null, instructions: null, links: [] },
+  { id: "cr-italy-fixed", name: "Fixture Trattoria", currency: "EUR", values: [1000, 5000], min: null, max: null, wholeDollarsOnly: false, discountBps: 400, savings: [], hasLogo: false, delayed: false, range: false, shielded: false, countries: ["IT"], terms: null, instructions: null, links: [] },
 ];
+/** The cards CardsRelay lists for `country`: the UK's and Italy's lists hold theirs, any other is the US one. */
+const cardsrelayList = (country: string) => {
+  const [currency, where] = country === "GB" ? ["GBP", "GB"] : country === "IT" ? ["EUR", "IT"] : ["USD", "US"];
+  return CARDSRELAY_MERCHANTS.filter((m) => m.countries.includes(where) || (m.countries.includes("GLOBAL") && ["USD", currency].includes(m.currency)));
+};
 const BITREFILL_CATALOG: Record<string, BitrefillMerchant[]> = {
   US: [
     { id: "fixture-groceries-usa", name: "Hudson Market USA", country: "US", currency: "USD", inStock: true },
@@ -623,9 +631,9 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       s.account = { kind: "signedOut" };
       return s.account;
     },
-    cardsrelay_gift_card_merchants: (_args, { world }) => {
+    cardsrelay_gift_card_merchants: ({ country }, { world }) => {
       cardsrelayState(world);
-      return CARDSRELAY_MERCHANTS.map((m) => ({ ...m, shielded: takesShielded(world), values: [], min: null, max: null, savings: [], terms: null, instructions: null, links: [] }));
+      return cardsrelayList(country).map((m) => ({ ...m, shielded: takesShielded(world), values: [], min: null, max: null, savings: [], terms: null, instructions: null, links: [] }));
     },
     cardsrelay_gift_card_logo: ({ merchantId }, { world }) => {
       cardsrelayState(world);
@@ -645,12 +653,13 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       world.giftClaimOpened = host;
       return null;
     },
-    cardsrelay_gift_card_purchase: ({ walletId, merchantId, merchantName, cents, discountBps: shown, network: asked }, { world }) => {
+    cardsrelay_gift_card_purchase: ({ walletId, merchantId, merchantName, cents, currency, discountBps: shown, network: asked }, { world }) => {
       const s = cardsrelaySignedIn(world);
       const m = CARDSRELAY_MERCHANTS.find((m) => m.id === merchantId);
       if (!m || !(m.values.includes(cents) || (m.min !== null && m.max !== null && cents >= m.min && cents <= m.max))) {
         throw fail("This merchant doesn't sell that amount. Choose another amount.");
       }
+      if (currency !== m.currency) throw fail(CARDSRELAY_CURRENCY_CHANGED);
       const createdAt = Math.floor(Date.now() / 1000);
       const mainnet = world.launch.network.kind === "mainnet";
       const network = takesShielded(world) ? asked : "core";
@@ -661,7 +670,8 @@ export function giftCardsHandlers(send: Handlers): Handlers {
         merchantId,
         merchantName,
         cents,
-        paymentCents: Math.round((cents * (10_000 - discountBps)) / 10_000),
+        currency,
+        paymentCents: Math.ceil((cents * (10_000 - discountBps)) / 10_000),
         discountBps,
         status: "unpaid",
         reason: null,
@@ -699,7 +709,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
         Object.assign(order, { status: "rejected", reason: "refunded", invoice: null, expiresAt: 0 });
       }
       return {
-        order: { ...order },
+        order: { ...order, ...(world.cardsrelayListingGone && { merchantId: "cr-gone" }) },
         invoiceVerifiable: order.status === "unpaid" && order.invoice !== null && !world.giftCardQuoteUnconfirmed && !world.cardsrelayPriceChanged,
         priceChanged: order.status === "unpaid" && !order.txid && world.cardsrelayPriceChanged === true,
         finished: order.status === "fulfilled" || order.reason === "refunded",

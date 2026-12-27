@@ -257,7 +257,10 @@ fn test_qt_106_import_wallet_dat() {
         opts(),
     ));
     assert!(
-        matches!(&xprv_only, Err(EngineError::NotImplemented(c)) if c.starts_with("import_wallet_dat.xprv")),
+        matches!(
+            &xprv_only,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{xprv_only:?}"
     );
 
@@ -1090,7 +1093,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&short, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.seed_length")),
+        matches!(
+            &short,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{short:?}"
     );
     let tiny = e.block_on(s.import_key_material(
@@ -1111,7 +1117,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&x, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.xprv")),
+        matches!(
+            &x,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{x:?}"
     );
     let mainnet = e.block_on(s.import_key_material(
@@ -1169,14 +1178,20 @@ fn test_qt_109_a_wallet_without_a_phrase_comes_back_from_its_dumpwallet_export_o
     let s2 = open(&e2, None);
     let refused = e2.block_on(s2.import_wallet_dat(dat, None, ImportOptions::default()));
     assert!(
-        matches!(&refused, Err(EngineError::NotImplemented(c)) if c == "import_wallet_dat.xprv"),
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{refused:?}"
     );
     let json = Zeroizing::new(std::fs::read(json).unwrap());
     let refused = e2
         .block_on(s2.import_key_material(KeyMaterial::Descriptors(json), ImportOptions::default()));
     assert!(
-        matches!(&refused, Err(EngineError::NotImplemented(c)) if c == "import_key_material.xprv"),
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{refused:?}"
     );
     let back = e2

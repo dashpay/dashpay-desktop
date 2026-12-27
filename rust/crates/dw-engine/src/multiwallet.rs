@@ -564,6 +564,8 @@ impl NetworkSession {
             this.hub.note_opened(id);
             // The drops that waited for this open go now (#818, S1).
             this.drain_deferred_drops(&live.manager).await;
+            // As at a start, for the wallets open then.
+            this.follow_forks(&live.manager).await;
             this.refresh_wallet_state(&live.manager, id).await;
             this.load_identity_choices(id).await;
             this.load_payment_locks(id).await;

@@ -7,7 +7,7 @@ import { fixtureUrl } from "./helpers";
 const TEXT = "Checking stored blocks…";
 
 /** The engine's next reading: `over` in place of the scenario's, or an event. */
-const reading = (page: Page, over: { running?: boolean; checking?: { percent: number | null } | null }) =>
+const reading = (page: Page, over: { running?: boolean; checking?: { percent: number | null } | null; secondsSinceProgress?: number }) =>
   page.evaluate((over) => {
     const fx = window.__dwFixture!;
     Object.assign(fx.world.sync, over);
@@ -29,6 +29,28 @@ test("says how far the check is, and nothing of a percentage without one", async
   await reading(page, { checking: { percent: null } });
   await expect(page.getByTestId("sync-sheet-state")).toHaveText(TEXT);
   await expect(bar).not.toContainText("%");
+});
+
+test("a check that hangs says what to do, once: its later readings change nothing on the page", async ({ page }) => {
+  const stuck = page.getByTestId("sync-sheet-check-stuck");
+  await page.getByTestId("status-sync-trigger").click();
+  await reading(page, { secondsSinceProgress: 200 });
+  await expect(page.getByTestId("sync-sheet-state")).toHaveText(`${TEXT} 43%`);
+  await expect(stuck).toHaveCount(0);
+  await reading(page, { secondsSinceProgress: 300 });
+  await expect(stuck).toHaveText("The check of the stored blocks has stopped moving. Close the app and open it again. If that doesn't help, restart this device.");
+  // A screen reader speaks what changes: the engine's report of each minute changes nothing.
+  await page.evaluate(() => {
+    const w = window as unknown as { __changes: string[] };
+    w.__changes = [];
+    new MutationObserver((all) => w.__changes.push(...all.map((m) => m.target.textContent ?? ""))).observe(document.querySelector('[data-testid="sync-sheet"]')!, { childList: true, characterData: true, subtree: true });
+  });
+  for (const secondsSinceProgress of [360, 420, 3_600]) await reading(page, { secondsSinceProgress });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect(await page.evaluate(() => (window as unknown as { __changes: string[] }).__changes)).toEqual([]);
+  await expect(stuck).toBeVisible();
+  await reading(page, { checking: { percent: 44 }, secondsSinceProgress: 0 });
+  await expect(stuck).toHaveCount(0);
 });
 
 test("is gone once the sync runs", async ({ page }) => {

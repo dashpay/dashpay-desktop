@@ -632,6 +632,17 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// SPV was started and not stopped since (`spv_watch`).
+    pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
+    /// Test seam: the sync loop counts as ended.
+    #[cfg(test)]
+    pub(crate) spv_ended: std::sync::atomic::AtomicBool,
+    /// Tests: how often SPV was started again by itself.
+    #[cfg(test)]
+    pub(crate) spv_revived: AtomicU64,
+    /// Tests: the watch waits here before it starts SPV again.
+    #[cfg(test)]
+    pub(crate) pause_revive: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// The replacement client's run that needs pending-send replay, or zero.
     pub(crate) rebroadcast_replay: AtomicU64,
     pub(crate) rebroadcast_replay_gate: tokio::sync::Mutex<()>,
@@ -1263,6 +1274,13 @@ impl NetworkSession {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            spv_wanted: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            spv_ended: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            spv_revived: AtomicU64::new(0),
+            #[cfg(test)]
+            pause_revive: Mutex::default(),
             rebroadcast_replay: AtomicU64::new(0),
             rebroadcast_replay_gate: tokio::sync::Mutex::new(()),
             coinjoin: crate::coinjoin::CoinJoinRuntime::new(coinjoin_settings),
@@ -1330,6 +1348,7 @@ impl NetworkSession {
         session.attach_dead_claims();
         session.attach_sweep_resend();
         session.attach_rebroadcast_rebuild(rebuild_requests);
+        session.attach_spv_watch();
         session.attach_balance_reread();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
@@ -1822,16 +1841,40 @@ impl NetworkSession {
         Ok(())
     }
 
+    /// Each open wallet follows the chain from its scan's place, or from where
+    /// a replay stands, also when recent blocks are replaced. The hub reads it
+    /// at that height under the same lock, which is how it finds a fork
+    /// ([`SessionHub::detect_truncation`]).
+    pub(crate) async fn follow_forks(&self, manager: &Manager) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let behind: Vec<_> = (wm.get_all_wallet_infos().iter())
+            .map(|(id, info)| (*id, &info.core_wallet))
+            .filter(|(_, core)| core.last_processed_height() < core.synced_height())
+            .map(|(id, core)| (id, core.synced_height()))
+            .collect();
+        for (id, scanned) in behind {
+            wm.update_wallet_last_processed_height(&id, scanned);
+            if let Some(info) = wm.get_wallet_info(&id) {
+                self.hub.apply_balance_read(WalletId(id), &info.core_wallet);
+            }
+        }
+    }
+
     /// Starts dash-spv on chain data just checked ([`Self::check_chain_data`]).
     async fn open_spv(&self, manager: &Manager) -> Result<(), EngineError> {
         let config = self.spv_config()?;
         let dir = self.data_dir.clone();
-        blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
-            create_owned_dir(&dir, Path::new(SPV_DIR))
+        let opening = blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
+            create_owned_dir(&dir, Path::new(SPV_DIR))?;
+            std::io::Result::Ok(crate::chain_files::opening(&dir))
         })
         .await??;
         let spv = manager.spv_arc();
         self.live()?.replay.scan_starts(manager).await;
+        self.follow_forks(manager).await;
+        self.hub.tracker().check_opens(opening);
         if let Some(checkpoint) = CheckpointManager::for_network(config.network)
             .checkpoints()
             .last()
@@ -2004,6 +2047,9 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // Nothing starts SPV again by itself while the rest is waited for.
+        self.spv_wanted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // A running bring-up ends first (DASHPAY §3.2). It holds no
         // operation guard, so it is cancelled before waiting for the guards,
         // and again after, for a start admitted meanwhile; then its blocking

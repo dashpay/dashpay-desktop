@@ -97,7 +97,7 @@ pub(crate) struct GiftCards {
     pub(super) cardsrelay_logos: logo::Logos,
     /// The web addresses in the sellers' texts, which the page may open.
     links: links::SellerLinks,
-    /// What a network's last CardsRelay catalogue says of each listing; its
+    /// What a network's CardsRelay catalogues say of each listing; its
     /// details don't repeat it.
     cardsrelay_notes: Mutex<HashMap<DashNetwork, HashMap<String, cardsrelay_commands::CatalogNotes>>>,
     pub(super) cardsrelay_serial: tokio::sync::Mutex<()>,
@@ -1125,7 +1125,7 @@ pub enum CardsRelayAccount {
 }
 
 /// What a CardsRelay listing saves on the amounts from `min` to `max`, both
-/// included, in US cents; negative above face value.
+/// included, in hundredths of the card's currency; negative above face value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CardsRelaySaving {
@@ -1142,6 +1142,9 @@ pub struct CardsRelaySaving {
 pub struct CardsRelayMerchant {
     pub id: String,
     pub name: String,
+    /// The currency of its amounts; empty in a merchant's details when the
+    /// catalogue wasn't read.
+    pub currency: String,
     pub values: Vec<u32>,
     pub min: Option<u32>,
     pub max: Option<u32>,
@@ -1215,15 +1218,21 @@ impl CardsRelayNetwork {
     }
 }
 
+fn usd() -> String {
+    cardsrelay::USD.to_owned()
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CardsRelayOrder {
     pub(crate) id: String,
     pub(crate) merchant_id: String,
     pub(crate) merchant_name: String,
-    /// The card's face value.
+    /// The card's face value, in hundredths of `currency`.
     pub(crate) cents: u32,
-    /// What CardsRelay charges for it, in US cents.
+    #[serde(default = "usd")]
+    pub(crate) currency: String,
+    /// What CardsRelay charges for it, in the card's currency.
     pub(crate) payment_cents: Option<u32>,
     pub(crate) discount_bps: Option<i32>,
     pub(crate) status: CardsRelayOrderStatus,
@@ -2385,10 +2394,10 @@ commands! {
         cardsrelay_commands::cardsrelay_sign_out(&state, &wallet_id).await
     }
 
-    /// CardsRelay's orderable merchants (no sign-in needed).
+    /// CardsRelay's orderable merchants in `country`, a two-letter code (no sign-in needed).
     #[facade("NetworkSession::vault", "Vault::status")]
-    fn cardsrelay_gift_card_merchants(state) -> Vec<CardsRelayMerchant> {
-        cardsrelay_commands::cardsrelay_merchants(&state).await
+    fn cardsrelay_gift_card_merchants(state, country: String) -> Vec<CardsRelayMerchant> {
+        cardsrelay_commands::cardsrelay_merchants(&state, &country).await
     }
 
     /// A CardsRelay merchant's logo as a PNG `data:` URL, cached locally on disk.
@@ -2403,11 +2412,12 @@ commands! {
         cardsrelay_commands::cardsrelay_merchant(&state, merchant_id, name).await
     }
 
-    /// Orders one CardsRelay gift card, refunds to this wallet. `network`:
+    /// Orders one CardsRelay gift card of `cents` hundredths of `currency`, the
+    /// one the user was shown, refunds to this wallet. `network`:
     /// how it will be paid; the order says which one CardsRelay took.
     #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::current_receive_address", "NetworkSession::next_receive_address", "NetworkSession::addresses", "Engine::rates", "Rates::currencies")]
-    fn cardsrelay_gift_card_purchase(state, wallet_id: String, merchant_id: String, merchant_name: String, cents: u32, discount_bps: i32, network: CardsRelayNetwork) -> CardsRelayOrder {
-        cardsrelay_commands::cardsrelay_purchase(&state, &wallet_id, merchant_id, merchant_name, cents, discount_bps, network).await
+    fn cardsrelay_gift_card_purchase(state, wallet_id: String, merchant_id: String, merchant_name: String, cents: u32, currency: String, discount_bps: i32, network: CardsRelayNetwork) -> CardsRelayOrder {
+        cardsrelay_commands::cardsrelay_purchase(&state, &wallet_id, merchant_id, merchant_name, cardsrelay::Face { cents, currency: &currency }, discount_bps, network).await
     }
 
     /// The wallet's CardsRelay orders, newest first.

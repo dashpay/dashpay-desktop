@@ -1104,6 +1104,11 @@ impl DeviceUnlock {
         self.changes.lock().await
     }
 
+    /// One of [`Self::changes`] is under way.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.changes.try_lock().is_err()
+    }
+
     /// While held, [`Self::bound`] is true: the index names the new PIN's
     /// slot before it has a seal, and the lost one no more.
     pub(crate) fn replacing_pin(&self) -> Arc<()> {

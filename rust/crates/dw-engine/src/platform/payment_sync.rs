@@ -337,7 +337,7 @@ impl NetworkSession {
         self.platform.sync_on_hold.store(on, Ordering::SeqCst);
     }
 
-    fn sync_on_hold(&self) -> bool {
+    pub(crate) fn sync_on_hold(&self) -> bool {
         self.platform.sync_on_hold.load(Ordering::SeqCst)
     }
 

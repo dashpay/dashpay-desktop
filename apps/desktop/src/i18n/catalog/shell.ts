@@ -70,7 +70,7 @@ export const shell = {
         contact: "Send us a report with app details",
         issues: "Public: never share your recovery phrase",
         /** Words search finds Import keys by. */
-        importKeys: "Private key, extended private key, seed",
+        importKeys: "Private key, HD seed",
         xpub: "xpub",
       },
     },
@@ -192,6 +192,8 @@ export const shell = {
     latestBlockValue: "{height} · {time}",
     chainlock: "Latest ChainLocked block",
     peers: "Connected peers",
+    /** The check of the stored blocks (`status.checkingData`) hangs, before the sync begins. */
+    checkStuck: "The check of the stored blocks has stopped moving. Close the app and open it again. If that doesn't help, restart this device.",
     stalled: { one: "No progress for {count} minute. Check your internet connection.", other: "No progress for {count} minutes. Check your internet connection." },
   },
 } as const satisfies Tree;

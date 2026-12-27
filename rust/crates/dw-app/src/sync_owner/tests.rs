@@ -345,6 +345,29 @@ async fn payments_begin_again_once_the_sync_no_longer_waits() {
     assert!(!chain.held.load(SeqCst), "the user's own stop is no wait");
 }
 
+/// The engine tries a start that failed again until it is told to stop, though
+/// the sync reads as off.
+#[tokio::test(start_paused = true)]
+async fn a_stop_after_a_failed_start_reaches_the_engine_once() {
+    let rig = Rig::phone();
+    let chain = fake(NET, &["a"]);
+    chain.refused.store(1, SeqCst);
+    rig.open(&chain);
+    rig.owner.ask(NET);
+    rig.rest().await;
+    assert_eq!(chain.calls(), ["start"]);
+    assert!(!chain.on());
+    let number = rig.owner.stop();
+    rig.owner.settled(number).await.unwrap();
+    assert_eq!(chain.calls(), ["stop"]);
+    rig.owner.wake();
+    tokio::time::sleep(RETRY_MOST).await;
+    assert!(chain.calls().is_empty(), "told once");
+    rig.owner.ask(NET);
+    rig.rest().await;
+    assert_eq!(chain.calls(), ["start"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_reset_during_a_wait_leaves_it_waiting() {
     let (rig, chain) = syncing(false).await;

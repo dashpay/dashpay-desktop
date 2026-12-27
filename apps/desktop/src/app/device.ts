@@ -191,10 +191,13 @@ export function webDeviceInfo(agent: string, search: string, nav?: Partial<Pick<
   const notifications = mobile && ["1", "granted", "refuse"].includes(params.get("notifications") ?? "");
   // The fixture build can set the OS text size (`?textScale=1.3`).
   const textScale = Number(params.get("textScale"));
+  // The fixture build can set the system's region (`&region=DE`); its first currency stays fixed.
+  const region = params.get("region");
   return {
     os,
     mobile,
     ...(mobile && textScale > 0 ? { textScale } : {}),
+    ...(region ? { region } : {}),
     ...(biometrics ? { biometricKind: os === "ios" ? ("face" as const) : ("fingerprint" as const) } : {}),
     capabilities: {
       haptics: mobile && typeof nav?.vibrate === "function",

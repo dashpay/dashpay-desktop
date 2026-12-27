@@ -1595,6 +1595,21 @@ impl Vault {
         self.inner().ended = true;
     }
 
+    /// A change of the vault file, a new PIN or passphrase among them, or a
+    /// check of the passphrase is under way. [`Self::lock`] waits for some
+    /// of them only.
+    pub fn is_writing(&self) -> bool {
+        let writer = self.shared.writer.try_lock();
+        matches!(writer, Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    /// Tests: a change of the vault file stays under way until the guard
+    /// drops.
+    #[cfg(any(test, feature = "fault-inject"))]
+    pub fn hold_writes_for_test(&self) -> impl Drop + '_ {
+        self.writer()
+    }
+
     /// Auto-lock while CoinJoin mixes (dash-qt's mixing-only unlock): locks
     /// as [`Self::lock`] does for every caller but the mixing signers. The
     /// state reads `Locked`, every grant, grant token and signer issued

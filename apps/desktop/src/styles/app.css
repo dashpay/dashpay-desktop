@@ -5459,6 +5459,11 @@ select.verbatim,
   line-height: var(--dw-type-subhead-line);
 }
 
+/* Its Using row says one line more: the rows stand closer, so the amount doesn't scroll away. */
+.confirm-facts-close > .detail-row {
+  padding: var(--dw-space-s) 0;
+}
+
 .confirm-label {
   display: block;
   font-weight: var(--dw-type-subhead-medium-weight);

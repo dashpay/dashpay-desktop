@@ -176,7 +176,7 @@ describe("gift card provider offers", () => {
 
   it("draws a price above face value as a cost, and names none that depends on the amount before one is chosen", () => {
     const relay = (id: string, discountBps: number, value: number) => ({
-      id, name: "Fixture Groceries", values: [value], min: null, max: null, wholeDollarsOnly: false, discountBps, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms: null, instructions: null, links: [],
+      id, name: "Fixture Groceries", currency: "USD", values: [value], min: null, max: null, wholeDollarsOnly: false, discountBps, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms: null, instructions: null, links: [],
     });
     const picker = (cents: number | null, relayed: ReturnType<typeof relay>[]) => {
       const offers = cents === null ? [] : pickOffersForAmount(cents, CTX, null, null, SIGNED_IN, null, relayed);
@@ -235,15 +235,16 @@ describe("gift card provider offers", () => {
 
   it("orders a CardsRelay card at the rate the quote showed for its amount", async () => {
     const backend = { cardsrelayGiftCardPurchase: vi.fn().mockResolvedValue({ id: "cr-order" }) };
-    const listing = { id: "cr-1", name: "Fixture Groceries", values: [], wholeDollarsOnly: false, savings: [], hasLogo: false, delayed: false, range: true, shielded: true, countries: ["US"], terms: null, instructions: null, links: [] };
+    const listing = { id: "cr-1", name: "Fixture Groceries", currency: "GBP", values: [], wholeDollarsOnly: false, savings: [], hasLogo: false, delayed: false, range: true, shielded: true, countries: ["US"], terms: null, instructions: null, links: [] };
     const parts = [{ ...listing, min: 500, max: 9_999, discountBps: -150 }, { ...listing, min: 10_000, max: 20_000, discountBps: 400 }];
     const [chosen] = pickOffersForAmount(15_000, null, null, null, SIGNED_IN, null, parts);
-    await placeGiftOrder(backend as unknown as Backend, "w1", chosen, 15_000, "Fixture Groceries", "");
-    expect(backend.cardsrelayGiftCardPurchase).toHaveBeenCalledExactlyOnceWith("w1", "cr-1", "Fixture Groceries", 15_000, 400, "core");
+    const placed = await placeGiftOrder(backend as unknown as Backend, "w1", chosen, 15_000, "Fixture Groceries", "");
+    expect(placed.preview.currency).toBe("GBP");
+    expect(backend.cardsrelayGiftCardPurchase).toHaveBeenCalledExactlyOnceWith("w1", "cr-1", "Fixture Groceries", 15_000, "GBP", 400, "core");
   });
 
   it("asks for a Shielded order only where the listing takes one", () => {
-    const listing = { id: "cr-1", name: "Fixture Groceries", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: true, countries: ["US"], terms: null, instructions: null, links: [] };
+    const listing = { id: "cr-1", name: "Fixture Groceries", currency: "GBP", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: true, countries: ["US"], terms: null, instructions: null, links: [] };
     for (const shielded of [true, false]) expect(pickOffersForAmount(1_000, null, null, null, SIGNED_IN, null, [{ ...listing, shielded }])).toMatchObject([{ provider: "cardsrelay", shielded }]);
   });
 
@@ -287,7 +288,7 @@ describe("gift card provider offers", () => {
 
 it("shows CardsRelay's texts before an amount only when every listing it could be says the same", () => {
   const listing = (id: string, terms: string | null, values = [1000]) => ({
-    id, name: "X", values, min: null, max: null, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms, instructions: null, links: [],
+    id, name: "X", currency: "USD", values, min: null, max: null, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms, instructions: null, links: [],
   });
   const two = [listing("a", "One"), listing("b", "Two")];
   expect(cardsrelayTexts(two, null)).toBeNull();

@@ -651,15 +651,15 @@ pub(crate) async fn own_payouts(
         }
     }
     match own_withdrawals(session, wallet).await {
-        Ok(rows) => out.extend(rows.into_iter().map(|w| {
-            let awaited = Awaited {
-                script: w.script,
-                duffs: w.duffs,
-                withdrawn: true,
-                at: Some(w.at),
-            };
-            (awaited, TxPurpose::FromShielded)
-        })),
+        Ok(rows) => {
+            let linked = super::incoming::linked(session, wallet).await;
+            let linked = linked.unwrap_or_else(|e| {
+                tracing::warn!(wallet_id = %wallet, error = %e, "the payments of the Shielded withdrawals could not be read");
+                HashSet::new()
+            });
+            let (_, awaited) = super::incoming::oldest_first(&rows, |id| linked.contains(id));
+            out.extend(awaited.into_iter().map(|a| (a, TxPurpose::FromShielded)));
+        }
         Err(e) => {
             tracing::warn!(wallet_id = %wallet, error = %e, "the Shielded withdrawals could not be read");
         }
@@ -694,6 +694,13 @@ pub(crate) struct KeptRow {
     at: u64,
 }
 
+/// The script stored as `hex`; `None` where it is damaged: no address's.
+pub(super) fn address_script(hex: &str) -> Option<ScriptBuf> {
+    let script = ScriptBuf::from(hex::decode(hex).ok()?);
+    dashcore::address::Payload::from_script(&script).ok()?;
+    Some(script)
+}
+
 /// Every wallet's kept withdrawal rows that did not fail. A row that cannot
 /// be read is skipped.
 pub(crate) fn kept_withdrawal_rows(
@@ -709,7 +716,7 @@ pub(crate) fn kept_withdrawal_rows(
                 owner,
                 id: hex32(key.strip_prefix(PREFIX)?)?,
                 confirmed: r.status == CONFIRMED,
-                script: ScriptBuf::from(hex::decode(r.counterparty?).ok()?),
+                script: address_script(&r.counterparty?)?,
                 duffs: r.amount / CREDITS_PER_DUFF,
                 credits: r.amount,
                 at: r.created_at_ms / 1_000,

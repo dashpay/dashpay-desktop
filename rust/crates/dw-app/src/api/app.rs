@@ -2,7 +2,7 @@
 //! the renderer's display settings (U-04 D2) and the refusal probe. The
 //! self-test's commands are in `selftest`.
 
-use crate::bridge::RecentNotice;
+use crate::bridge::{HeldTransaction, RecentNotice};
 use crate::dto::LaunchInfo;
 use crate::error::{AppCode, AppError, ErrorData};
 use crate::ipc::commands;
@@ -12,8 +12,7 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
 
 /// The repository's GitHub releases page, built in Rust so the renderer has
 /// no opener or shell grant (`open_releases_page`).
-pub(crate) const RELEASES_URL: &str =
-    "https://github.com/dashpay/dashpay-desktop/releases";
+pub(crate) const RELEASES_URL: &str = "https://github.com/dashpay/dashpay-desktop/releases";
 
 /// The project pages Settings ▸ About links to, and the Play Store page the
 /// Android System WebView update screen opens (apps/desktop/public/webview-floor.js).
@@ -94,6 +93,17 @@ commands! {
         let mut notices = state.memory.recent_notices();
         notices.retain(|n| n.network.as_deref().is_none_or(|network| network == window));
         Ok(notices)
+    }
+
+    /// Payments the native bridge withheld during lock, oldest first. Each
+    /// read drains the active network's pending list after unlock.
+    #[facade()]
+    fn take_held_transactions(state, network: String) -> Vec<HeldTransaction> {
+        let session = state.session().await?;
+        if session.network().dir_name() != network {
+            return Ok(Vec::new());
+        }
+        crate::locked::take_held_transactions(&state, &session)
     }
 
     /// A start-up milestone of the renderer (`shell`: the window's first

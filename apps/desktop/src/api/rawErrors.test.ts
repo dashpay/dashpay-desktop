@@ -16,7 +16,7 @@ const READS: Record<string, [number, string]> = {
   "masternodes/registration.ts": [1, "whose collateral it is"],
   "onboarding/model.ts": [1, "a close while a wallet opens"],
   "platform/move.ts": [1, "looks the detail up (detailText)"],
-  "screens/giftCards/PurchasePane.tsx": [2, "whether an account was signed out, or a price changed"],
+  "screens/giftCards/PurchasePane.tsx": [3, "whether an account was signed out, or a price changed"],
   "screens/pay/model.ts": [1, "an internal error's detail, under a payment's Details"],
   "screens/pay/scan.ts": [1, "TooLarge is the app's own (Said)"],
 };

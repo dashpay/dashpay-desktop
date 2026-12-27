@@ -75,6 +75,8 @@ export interface Left {
   duffs: number[];
   /** What of it is still on its way, in duffs. */
   coming: number;
+  /** Those of `duffs` a payment may spend now: in, and final where the wallet spends nothing before. */
+  ready: number[];
   /** The payment it was moved for may have been sent. */
   maybePaid: boolean;
 }
@@ -101,11 +103,13 @@ async function readLeft(api: LeftApi, walletId: string, of: Parameters<typeof mo
     const left = [...new Set(moves.map((m) => m.address))].map((address) => {
       const parts = moves.filter((m) => m.address === address);
       const there = brought(coins, address);
-      const waits = there.filter((c) => !anyOwn && !isFinal(c)).map((c) => c.amount);
+      const usable = (c: Utxo) => anyOwn || isFinal(c);
+      const waits = there.filter((c) => !usable(c)).map((c) => c.amount);
       const coming = yetToCome(arriving(parts), waits);
       // A coin there and not usable is a payment's already, being signed or sent.
       const duffs = [...there.filter((c) => c.spendable).map((c) => c.amount), ...coming].filter(bringsMore);
-      return { address, duffs, coming: total(coming), maybePaid: parts.some((m) => m.maybePaid) };
+      const ready = there.filter((c) => c.spendable && usable(c)).map((c) => c.amount).filter(bringsMore);
+      return { address, duffs, coming: total(coming), ready, maybePaid: parts.some((m) => m.maybePaid) };
     });
     return { left, moves };
   }
@@ -114,15 +118,19 @@ async function readLeft(api: LeftApi, walletId: string, of: Parameters<typeof mo
 /** What is left of the moves made for the payments of `of`. */
 export const leftOf = (api: LeftApi, walletId: string, of: Parameters<typeof movesOf>[2] = ALONE): Promise<Left[]> => readLeft(api, walletId, of).then(({ left }) => left);
 
+/** What a swap's memo (80 bytes at most) costs, in outputs. `takes` isn't told of one, and counts it for `waits`. */
+const MEMO_OUTPUTS = 3;
+
 /** What a payment of `amount` to `outputs` recipients takes of `left`, none of it another payment's: one move's Dash
- * where that pays it, one that is all in first, else all there is, whether or not (`pays`) that is enough. */
-function takes(walletId: string, left: readonly Left[], amount: number, outputs: number): { addresses: string[]; duffs: number[]; pays: boolean } {
+ * where that pays it, one that is all in first, else all there is, whether or not (`pays`) that is enough. `waits`: what can be spent of it now is not, and more comes. */
+function takes(walletId: string, left: readonly Left[], amount: number, outputs: number): { addresses: string[]; duffs: number[]; pays: boolean; waits: boolean } {
   const free = left.filter((l) => l.duffs.length > 0 && !isHeld(walletId, l.address));
   const enough = free.filter((l) => coinsPay(l.duffs, amount, outputs));
   const one = enough.find((l) => l.coming === 0) ?? enough[0];
   const taken = one ? [one] : free;
   const duffs = taken.flatMap((l) => l.duffs);
-  return { addresses: taken.map((l) => l.address), duffs, pays: coinsPay(duffs, amount, outputs) };
+  const ready = taken.flatMap((l) => l.ready);
+  return { addresses: taken.map((l) => l.address), duffs, pays: coinsPay(duffs, amount, outputs), waits: ready.length < duffs.length && !coinsPay(ready, amount, outputs + MEMO_OUTPUTS) };
 }
 
 /** Whether Dash earlier moves left (`left`) pays `duffs`, with what a move from Shielded can add (`more`) or without. */
@@ -147,11 +155,11 @@ async function leftFor(api: LeftApi, walletId: string, amount: number, spec: Dra
 export async function estimateAlone(api: AloneApi, walletId: string, spec: DraftSpec): Promise<FundedEstimate | null> {
   const amount = fundableAmount(spec);
   if (amount === null) return null;
-  const { duffs, pays } = await leftFor(api, walletId, amount, spec);
+  const { duffs, pays, waits } = await leftFor(api, walletId, amount, spec);
   const own = total(duffs);
   /** The payment as it spends what earlier moves left and `landing` coins more. */
   const short = (landing: number) => ({ needed: BigInt(amount + feeBeyondRoom(duffs.length + landing, 1 + spec.more.length)), available: 0n, quoted: true });
-  const alone = (e: FundedEstimate): FundedEstimate => ({ ...e, fundedBy: { ...e.fundedBy!, alone: true, ...(!pays && own > 0 && { left: own }) } });
+  const alone = (e: FundedEstimate): FundedEstimate => ({ ...e, fundedBy: { ...e.fundedBy!, alone: true, ...(!pays && own > 0 && { left: own }), ...(waits && { waits }) } });
   if (pays) return alone(fundedEstimate(amount, short(0), null, false, own));
   if (!spendsFrom(await api.shieldedStatus(walletId).catch(() => null))) return null;
   const move = await sizeLanding(api, walletId, (landing) => short(landing).needed + BigInt(FEE_ROOM - own));

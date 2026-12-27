@@ -26,6 +26,7 @@ import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProvider
 import {
   amountProblem,
   cardCountry,
+  CARDSRELAY_CURRENCY_CHANGED,
   CARDSRELAY_PRICE_CHANGED,
   cardsrelayBySaving,
   cardsrelayTexts,
@@ -83,8 +84,8 @@ export async function placeGiftOrder(
     return { provider: "ctx", id: order.id, preview: { merchantName, cents, currency: "USD" }, initialCtxOrder: order };
   }
   if (chosen.provider === "cardsrelay") {
-    const order = await b.cardsrelayGiftCardPurchase(walletId, chosen.merchantId, merchantName, cents, chosen.discountBps, network);
-    return { provider: "cardsrelay", id: order.id, preview: { merchantName, cents, currency: "USD" }, initialCardsRelayOrder: order };
+    const order = await b.cardsrelayGiftCardPurchase(walletId, chosen.merchantId, merchantName, cents, chosen.currency, chosen.discountBps, network);
+    return { provider: "cardsrelay", id: order.id, preview: { merchantName, cents, currency: chosen.currency }, initialCardsRelayOrder: order };
   }
   if (chosen.provider === "bitrefill") {
     const isGuest = !chosen.accountSignedIn;
@@ -198,7 +199,7 @@ export function PurchasePane({
 
   const cardsrelayDetailQueries = useQueries({
     queries: merchant.cardsrelayOffers.map((listing) => ({
-      queryKey: ["cardsrelayGiftCards", networkDir, "merchant", listing.id] as const,
+      queryKey: ["cardsrelayGiftCards", networkDir, "merchant", listing.id, listing.currency] as const,
       queryFn: () => b.cardsrelayGiftCardMerchant(listing.id, listing.name),
       staleTime: 60_000,
       retry: false,
@@ -243,7 +244,7 @@ export function PurchasePane({
       merchant.cardsrelayOffers.flatMap((listing, idx) => {
         const q = cardsrelayDetailQueries[idx];
         if (q?.isError) return [];
-        return q?.data ? cardsrelayBySaving({ ...q.data, hasLogo: listing.hasLogo, delayed: listing.delayed, countries: listing.countries }) : [listing];
+        return q?.data ? cardsrelayBySaving({ ...q.data, currency: listing.currency, hasLogo: listing.hasLogo, delayed: listing.delayed, countries: listing.countries }) : [listing];
       }),
     [merchant.cardsrelayOffers, cardsrelayDetailQueries],
   );
@@ -419,7 +420,7 @@ export function PurchasePane({
   const dashShort =
     chosen && !wallet.watchOnly
       ? shortfall(
-          estimateDuffs(chosen.paymentCents, chosen.provider === "bitrefill" ? chosen.currency : "USD", rates, Date.now()),
+          estimateDuffs(chosen.paymentCents, chosen.provider === "bitrefill" || chosen.provider === "cardsrelay" ? chosen.currency : "USD", rates, Date.now()),
           spendable.data,
           false,
         )
@@ -456,6 +457,7 @@ export function PurchasePane({
     } catch (err) {
       if (chosen.provider !== "bitrefill") refreshAccountOnRefusal(chosen.provider, err);
       if (chosen.provider === "cardsrelay" && isAppError(err) && err.message === CARDSRELAY_PRICE_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchant", chosen.merchantId] });
+      if (isAppError(err) && err.message === CARDSRELAY_CURRENCY_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchants"] });
       const lacking = quotedShortfall(err);
       if (lacking) {
         setQuotedShort(lacking);

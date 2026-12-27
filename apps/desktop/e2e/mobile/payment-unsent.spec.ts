@@ -80,6 +80,14 @@ for (const textScale of [1, 1.3])
     await expect(sheet).toHaveCount(0);
     await page.getByTestId("unsent-payment-dismiss").tap();
     await expect(row).toHaveCount(0);
+    // The next payment takes that Dash, and its review says that it waits for it.
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "openUri" }));
+    await page.getByTestId("open-uri-input").fill("dash:?r=https://shop.example/pr/1042");
+    await page.getByTestId("open-uri-open").tap();
+    await page.getByTestId("pay-request-review").tap();
+    await expect(page.getByTestId("pay-confirm-waits-moved")).toHaveText("Waits for Dash on its way from your Shielded balance.");
+    await expectLanguagesFit(page);
+    await page.evaluate(() => window.__dwFixture!.setLanguage("en"));
     expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => /broadcast|shielded_move$|^authorize/.test(c)))).toEqual([]);
   });
 

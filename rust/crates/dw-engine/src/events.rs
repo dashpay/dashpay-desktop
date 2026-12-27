@@ -1066,7 +1066,7 @@ pub(crate) struct CheckingData {
 impl Drop for CheckingData {
     fn drop(&mut self) {
         self.shown.abort();
-        self.hub.tracker().set_checking(None);
+        self.hub.tracker().check_ends();
         self.hub.pump.mark_sync();
     }
 }
@@ -2598,12 +2598,17 @@ impl SessionHub {
     /// The stored chain data is checked until the value drops: hosts hear of
     /// it once that takes [`CHECK_QUIET`].
     pub(crate) fn checking_data(self: &Arc<Self>, rt: &tokio::runtime::Handle) -> CheckingData {
-        self.tracker()
-            .set_checking(Some(DataCheck { percent: None }));
+        self.tracker().check_begins();
         let hub = Arc::clone(self);
         let shown = rt.spawn(async move {
             tokio::time::sleep(CHECK_QUIET).await;
             hub.pump.mark_sync();
+            // One that no longer moves says nothing by itself: the host hears
+            // for how long.
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                hub.pump.mark_sync();
+            }
         });
         CheckingData {
             hub: Arc::clone(self),
@@ -2611,12 +2616,12 @@ impl SessionHub {
         }
     }
 
-    /// `done` of the `size` bytes of the stored chain data are looked
-    /// through.
-    pub(crate) fn data_checked(&self, done: u64, size: u64) {
+    /// Check `number` has looked through `done` of the `size` bytes of the
+    /// stored chain data.
+    pub(crate) fn data_checked(&self, number: u64, done: u64, size: u64) {
         let percent = (done.min(size) * 100).checked_div(size).unwrap_or(100);
         let percent = u8::try_from(percent).ok().filter(|p| *p < 100);
-        self.tracker().set_checking(Some(DataCheck { percent }));
+        self.tracker().check_moved(number, DataCheck { percent });
         self.pump.mark_sync();
     }
 

@@ -2232,5 +2232,190 @@ fn a_bring_up_asks_again_about_an_index_a_wider_search_left_open() {
     engine.block_on(answer_identity_indexes(&mut sdk, 17..18));
     assert!(!bring_up(), "asked again and answered");
     assert!(open().is_empty());
+}
+
+fn offline_testnet(engine: &Engine) -> Arc<NetworkSession> {
+    let options = SessionOptions {
+        dapi_addresses: vec!["https://127.0.0.1:1".into()],
+        quorum_url: Some("https://127.0.0.1:1".into()),
+        spv_peers: vec!["127.0.0.1:1".into()],
+        no_platform: true,
+        ..Default::default()
+    };
+    engine
+        .block_on(engine.open_network(DashNetwork::Testnet, options))
+        .unwrap()
+}
+
+/// A start that failed is tried again by itself, and no more once SPV was
+/// stopped.
+#[test]
+fn a_failed_spv_start_is_tried_again_until_spv_is_stopped() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    // A file where its folder goes: SPV cannot start, and the call says so.
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!running());
+    // A run that failed as it began stays unjoined: no start is taken until a stop.
+    let manager = session.manager().unwrap();
+    engine.block_on({
+        let spv = manager.spv_arc();
+        async move { spv.spawn_run_loop() }
+    });
+    std::fs::remove_file(&spv).unwrap();
+    wait_until("SPV started again", Duration::from_secs(20), running);
+
+    engine.block_on(session.stop_spv()).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(session.spv_state().unwrap(), SpvState::Stopped);
+    drop(manager);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A close ends the wish before it waits for anything: a start that failed is
+/// not tried again meanwhile.
+#[test]
+fn a_failed_spv_start_is_not_tried_again_while_the_session_closes() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    assert!(session.spv_is_wanted());
+    let op = engine.block_on(session.enter()).unwrap();
+    let close = session.rt.spawn({
+        let session = Arc::clone(&session);
+        async move { session.close().await }
+    });
+    wait_until("the wish to end", Duration::from_secs(20), || {
+        !session.spv_is_wanted()
+    });
+    assert!(!close.is_finished(), "it waits for an operation");
+    drop(op);
+    engine.block_on(close).unwrap();
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A close that begins just as the watch is about to start SPV again lets go of
+/// the wallet store at once: the network opens again right after it.
+#[test]
+fn a_close_lets_go_of_the_store_while_spv_is_about_to_start_again() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    let pause = Arc::<crate::coins::TestPause>::default();
+    *guard(&session.pause_revive) = Some(Arc::clone(&pause));
+    wait_until("the watch", Duration::from_secs(20), || {
+        pause.reached.load(Ordering::SeqCst)
+    });
+    let store = Arc::downgrade(&session.live().unwrap().persister);
+    let closed = engine.block_on(engine.close_network(DashNetwork::Testnet));
+    assert!(closed.unwrap());
+    assert_eq!(store.strong_count(), 0);
+    drop(offline_testnet(&engine));
+    pause.release.notify_one();
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A sync that is off for Wi-Fi stays off: what starts a failed one again must
+/// not use mobile data. Let go, it is started again by who held it, and kept
+/// going as before.
+#[test]
+fn a_sync_on_hold_is_not_started_again() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), running);
+    assert!(!engine.block_on(session.hold_sync(|| true)).unwrap());
+    assert!(running(), "something was on its way");
+    assert!(engine.block_on(session.hold_sync(|| false)).unwrap());
+    // Longer than its first pauses, with a client left or without one.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(session.spv_state().unwrap(), SpvState::Stopped);
+
+    session.set_sync_on_hold(false);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), running);
+    let manager = session.manager().unwrap();
+    let run = manager.spv().run_session();
+    session.spv_ended.store(true, Ordering::SeqCst);
+    wait_until("another run", Duration::from_secs(20), || {
+        manager.spv().run_session() > run
+    });
+    session.spv_ended.store(false, Ordering::SeqCst);
+    drop(manager);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A start that failed is off already when its host begins to wait for Wi-Fi,
+/// so nothing is stopped then. It is not tried again before the host lets go,
+/// but for a payment between its two steps.
+#[test]
+fn a_failed_start_is_not_tried_again_while_the_sync_is_on_hold() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    session.set_sync_on_hold(true);
+    std::fs::remove_file(&spv).unwrap();
+    // One that began before the hold may still end.
+    std::thread::sleep(Duration::from_millis(100));
+    let tried = session.spv_revived.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(session.spv_revived.load(Ordering::SeqCst), tried);
+    assert!(!running(), "no mobile data");
+
+    let sending = session.payment_broadcasts();
+    wait_until("SPV for a payment", Duration::from_secs(20), running);
+    drop(sending);
+    assert!(engine.block_on(session.hold_sync(|| false)).unwrap());
+    assert!(!running());
+    session.set_sync_on_hold(false);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV after the hold", Duration::from_secs(20), running);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A sync loop that ended by itself leaves its client behind: SPV is
+/// restarted, though it reads as started.
+#[test]
+fn an_ended_sync_loop_is_restarted() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), || {
+        session.spv_state().unwrap() == SpvState::Running
+    });
+    let manager = session.manager().unwrap();
+    let run = manager.spv().run_session();
+    // As dash-spv reports it: nothing syncs, though the client is there.
+    session.hub.tracker().set_failed();
+    session.spv_ended.store(true, Ordering::SeqCst);
+    assert!(!session.sync_snapshot().unwrap().running);
+    assert_eq!(session.spv_state().unwrap(), SpvState::Running);
+    wait_until("another run", Duration::from_secs(20), || {
+        manager.spv().run_session() > run
+    });
+    session.spv_ended.store(false, Ordering::SeqCst);
+    wait_until("SPV running", Duration::from_secs(10), || {
+        manager.spv().is_running() && session.spv_state().unwrap() == SpvState::Running
+    });
+    assert!(session.sync_snapshot().unwrap().running, "it syncs again");
+    drop(manager);
     engine.block_on(engine.shutdown()).unwrap();
 }

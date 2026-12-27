@@ -132,6 +132,7 @@ import type {
   GrantPurposeSpec,
   GrantRequest,
   HapticKind,
+  HeldTransaction,
   HistoryFilterRequest,
   HistoryRequest,
   HistoryRows,
@@ -393,6 +394,9 @@ export const MAX_TXIDS = 256;
 /** Seconds without progress before the engine reports a sync stall. */
 export const ENGINE_STALL_SECS = 45;
 
+/** Seconds without progress before the check of the stored blocks counts as hanging. */
+export const CHECK_STUCK_SECS = 300;
+
 /**
  * How the app was launched: the self-test, the forced theme, and the
  * network `openNetwork` opens by default: the window's, which
@@ -410,6 +414,14 @@ export function launchInfo(): Promise<LaunchInfo> {
  */
 export function recentNotices(): Promise<Array<RecentNotice>> {
   return invoke<Array<RecentNotice>>("recent_notices");
+}
+
+/**
+ * Payments the native bridge withheld during lock, oldest first. Each
+ * read drains the active network's pending list after unlock.
+ */
+export function takeHeldTransactions(network: string): Promise<Array<HeldTransaction>> {
+  return invoke<Array<HeldTransaction>>("take_held_transactions", { network });
 }
 
 /**
@@ -5255,10 +5267,10 @@ export function cardsrelayGiftCardSignOut(walletId: string): Promise<CardsRelayA
 }
 
 /**
- * CardsRelay's orderable merchants (no sign-in needed).
+ * CardsRelay's orderable merchants in `country`, a two-letter code (no sign-in needed).
  */
-export function cardsrelayGiftCardMerchants(): Promise<Array<CardsRelayMerchant>> {
-  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants");
+export function cardsrelayGiftCardMerchants(country: string): Promise<Array<CardsRelayMerchant>> {
+  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants", { country });
 }
 
 /**
@@ -5276,11 +5288,12 @@ export function cardsrelayGiftCardMerchant(merchantId: string, name: string): Pr
 }
 
 /**
- * Orders one CardsRelay gift card, refunds to this wallet. `network`:
+ * Orders one CardsRelay gift card of `cents` hundredths of `currency`, the
+ * one the user was shown, refunds to this wallet. `network`:
  * how it will be paid; the order says which one CardsRelay took.
  */
-export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder> {
-  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents, discountBps, network });
+export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, currency: string, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder> {
+  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents, currency, discountBps, network });
 }
 
 /**
@@ -5837,6 +5850,7 @@ export function historyPageTimed(walletId: string, request: HistoryRequest): Pro
 export type CommandArgs = {
   launch_info: {  };
   recent_notices: {  };
+  take_held_transactions: { network: string };
   startup_mark: { mark: string };
   ui_settings: {  };
   set_ui_settings: { settings: UiSettings };
@@ -6417,10 +6431,10 @@ export type CommandArgs = {
   cardsrelay_gift_card_account: { walletId: string };
   cardsrelay_gift_card_sign_in: { walletId: string };
   cardsrelay_gift_card_sign_out: { walletId: string };
-  cardsrelay_gift_card_merchants: {  };
+  cardsrelay_gift_card_merchants: { country: string };
   cardsrelay_gift_card_logo: { merchantId: string };
   cardsrelay_gift_card_merchant: { merchantId: string; name: string };
-  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number; discountBps: number; network: CardsRelayNetwork };
+  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number; currency: string; discountBps: number; network: CardsRelayNetwork };
   cardsrelay_gift_card_orders: { walletId: string };
   cardsrelay_gift_card_details: { walletId: string; orderId: string };
   cardsrelay_gift_card_open_claim: { walletId: string; orderId: string; card: number; host: string };
@@ -6493,6 +6507,7 @@ export type CommandArgs = {
 export type CommandResults = {
   launch_info: LaunchInfo;
   recent_notices: Array<RecentNotice>;
+  take_held_transactions: Array<HeldTransaction>;
   startup_mark: number;
   ui_settings: UiSettings;
   set_ui_settings: UiSettings;
@@ -7151,6 +7166,7 @@ export type CommandName = keyof CommandResults;
 export const COMMANDS: Record<CommandName, string> = {
   launch_info: "app",
   recent_notices: "app",
+  take_held_transactions: "app",
   startup_mark: "app",
   ui_settings: "app",
   set_ui_settings: "app",
@@ -7980,6 +7996,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "compat.passphrase_required",
   "compat.wrong_passphrase",
   "compat.no_hd_chain",
+  "compat.no_private_keys",
+  "compat.unsupported_hd_material",
   "compat.network_mismatch",
   "compat.invalid_key_material",
   "compat.watch_only",

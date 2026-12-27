@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { device } from "../app/device";
 import { useScreenAwake } from "../app/screenAwake";
 import { useCompact } from "../app/layout";
-import { ENGINE_STALL_SECS } from "../api/generated/commands";
+import { CHECK_STUCK_SECS, ENGINE_STALL_SECS } from "../api/generated/commands";
 import type { ScanStatus, SyncPhaseStatus, SyncStatus } from "../api/generated/types";
 import { useBackend, useSyncStatus } from "../api/queries";
 import { useSyncItems } from "../api/syncItems";
@@ -54,6 +54,12 @@ export function stalledMinutes(s: SyncStatus, sinceReading = 0): number | null {
   return secs < STALL_SECS ? null : Math.floor(secs / 60);
 }
 
+/** The check of the stored blocks before a sync comes further with every file, and has not for long: it hangs.
+ * `sinceReading` as in `stalledMinutes`. */
+export function checkStuck(s: SyncStatus, sinceReading = 0): boolean {
+  return !s.running && !!s.checking && s.secondsSinceProgress !== null && s.secondsSinceProgress + sinceReading >= CHECK_STUCK_SECS;
+}
+
 /** The status bar holds a synced wallet at "Up to date" while a new block is processed, but the
  * phase rows are the engine's own: say why one is still short of done. */
 export function processingBlock(s: SyncStatus): boolean {
@@ -89,6 +95,7 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
   const n = new Intl.NumberFormat(locale);
   const since = useSecondsSince(sync);
   const stalled = sync ? stalledMinutes(sync, since) : null;
+  const stuck = !!sync && checkStuck(sync, since);
   const notes = sync ? scanNotes(sync, since) : null;
   const compact = useCompact();
   // A phone (not a narrow window): Tools ▸ Information there carries the phases.
@@ -142,6 +149,11 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
       {stalled !== null && (
         <p className="sheet-warning" role="note" data-testid="sync-sheet-stalled">
           {t("shell.sync.stalled", { count: stalled })}
+        </p>
+      )}
+      {stuck && (
+        <p className="sheet-warning" role="note" data-testid="sync-sheet-check-stuck">
+          {t("shell.sync.checkStuck")}
         </p>
       )}
       {sync && phone && sync.tipHeight !== null && (

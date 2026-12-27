@@ -91,6 +91,9 @@ struct Wanted {
     number: u64,
     network: Option<String>,
     asked: Option<bool>,
+    /// The engine was not told of the stop yet. It starts a sync that failed
+    /// again until then, though that is off already.
+    stop_owed: bool,
     answer: Option<Answer>,
     /// The change that brought `answer`; 0: an earlier run of the app.
     answered: u64,
@@ -365,6 +368,7 @@ impl SyncOwner {
             }
             w.network = Some(network.to_owned());
             w.asked = Some(true);
+            w.stop_owed = false;
             w.asked_at = w.number + 1;
             w.tried = None;
         });
@@ -374,7 +378,10 @@ impl SyncOwner {
 
     /// The user stops the sync, until it is asked for again.
     pub(crate) fn stop(&self) -> u64 {
-        self.change(|w| w.asked = Some(false))
+        self.change(|w| {
+            w.asked = Some(false);
+            w.stop_owed = true;
+        })
     }
 
     /// Stores the answer to "Wait for Wi-Fi?" before anything follows it;
@@ -612,6 +619,12 @@ impl SyncOwner {
         }
     }
 
+    /// The engine was told of the stop that change `number` found asked for.
+    fn stopped(&self, number: u64) {
+        let mut w = lock(&self.wanted);
+        w.stop_owed &= w.number != number;
+    }
+
     /// The first result of a change is the one its caller hears.
     fn finish(&self, number: u64, failed: Option<AppError>) {
         self.done.send_if_modified(|done| {
@@ -662,7 +675,12 @@ impl SyncOwner {
                     chain.held(false);
                     started
                 }
-                Next::Stop => chain.stop().await,
+                Next::Stop => {
+                    let stopped = chain.stop().await;
+                    // Told, also where something else did not end in time.
+                    self.stopped(number);
+                    stopped
+                }
                 Next::Hold { expected } => match chain.hold().await {
                     Ok(stopped) if stopped != expected => {
                         // It began since the look: say so.
@@ -692,7 +710,8 @@ impl SyncOwner {
         }
         let facts = seen.and_then(|s| w.facts(s, self.phone));
         w.empty = facts.is_none_or(|f| !f.has_wallet);
-        let act = facts.and_then(|f| f.act());
+        let owed = facts.filter(|_| w.stop_owed).map(|_| Act::Stop);
+        let act = facts.and_then(|f| f.act()).or(owed);
         // "Wait" is followed once the sync is off; one that runs on may do so on
         // a look at the connection from before the answer ([`Self::looked`]).
         let followed = |f: Facts| act.is_none() && f.on == (f.answer == Some(Choice::Now));

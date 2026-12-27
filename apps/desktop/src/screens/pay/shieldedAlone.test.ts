@@ -144,6 +144,43 @@ it("a removed wallet's payment holds nothing of one added again", async () => {
   expect(isHeld(WALLET_A, OWN)).toBe(false);
 });
 
+it("the review says that a payment waits only where the Dash it takes is still on its way", async () => {
+  const waits = async (lands: Utxo[][] = []) => (await estimateAlone(world(lands).api, WALLET_A, spec))!.fundedBy!.waits;
+  expect(await waits(), "its own move, made when it is sent").toBeUndefined();
+  kept.push(aMove(OWN, AMOUNT + FEE_ROOM));
+  expect(await waits()).toBe(true);
+  expect(await waits([[coin(0, AMOUNT + FEE_ROOM)]]), "it is in").toBeUndefined();
+  // In, but not to be spent before its block: it is waited for too.
+  const final = { spendUnconfirmedChange: vi.fn(async () => false) };
+  const in1 = async (over: Partial<Utxo>) => (await estimateAlone(world([[coin(0, AMOUNT + FEE_ROOM, over)]], final).api, WALLET_A, spec))!.fundedBy!;
+  expect((await in1({})).waits).toBe(true);
+  expect((await in1({ confirmations: 1 })).waits).toBeUndefined();
+  // One part is in and pays, another is on its way: nothing is waited for.
+  kept.push({ ...aMove(OWN, 40_000_000), id: "second" });
+  landed.clear();
+  const parts = world([[coin(0, AMOUNT + FEE_ROOM)]], { purchaseMoves: vi.fn(async () => [{ ...kept[0], arriving: false }, kept[1]]) });
+  expect((await estimateAlone(parts.api, WALLET_A, spec))!.fundedBy).toMatchObject({ credits: null });
+  expect((await estimateAlone(parts.api, WALLET_A, spec))!.fundedBy!.waits).toBeUndefined();
+  // It is said where what is in would not pay a swap's memo too, which costs less than three outputs.
+  const FEE = 14_800 + 4 * 3_400 + 1_000;
+  for (const [brings, said] of [[AMOUNT + FEE, undefined], [AMOUNT + FEE - 1, true]] as const) {
+    landed.clear();
+    const memo = world([[coin(0, brings)]], { purchaseMoves: vi.fn(async () => [{ ...kept[0], brings, arriving: false }, kept[1]]) });
+    expect((await estimateAlone(memo.api, WALLET_A, spec))!.fundedBy).toMatchObject({ credits: null });
+    expect((await estimateAlone(memo.api, WALLET_A, spec))!.fundedBy!.waits).toBe(said);
+  }
+  // Half of it in, and the payment moves the rest: its own move is no Dash already on its way.
+  kept = [aMove(OWN, AMOUNT / 2)];
+  const rest = (await estimateAlone(world([[coin(0, AMOUNT / 2)]]).api, WALLET_A, spec))!.fundedBy!;
+  expect(rest.credits).not.toBeNull();
+  expect(rest.waits).toBeUndefined();
+  // Half of it on its way, and the payment moves the rest.
+  landed.clear();
+  kept = [aMove(OWN, AMOUNT / 2)];
+  const half = (await estimateAlone(world().api, WALLET_A, spec))!.fundedBy!;
+  expect(half).toMatchObject({ waits: true, credits: expect.any(String) });
+});
+
 describe("paying from Shielded alone", () => {
   it("stops waiting once the sync is off, and says a move whose outcome is not known apart", async () => {
     const known = "Nothing was paid. The Dash for this payment is in your Dash wallet or on its way there. It shows once the sync runs. Then pay again from your Dash wallet. To start the sync again, restart the app.";

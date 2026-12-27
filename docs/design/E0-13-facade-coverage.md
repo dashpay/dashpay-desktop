@@ -448,6 +448,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::spend_unconfirmed_change` | dw-engine/src/coins.rs | `spend_unconfirmed_change` |
 | `NetworkSession::spv_running` | dw-engine/src/platform/runtime.rs | `spv_running` |
 | `NetworkSession::spv_state` | dw-engine/src/platform/runtime.rs | `spv_state` |
+| `NetworkSession::start_hangs` | dw-engine/src/sync.rs | excluded (vault): internal: what the app's quit does not wait for (`AppState::begin_quit`) |
 | `NetworkSession::start_mixing` | dw-engine/src/coinjoin.rs | `start_mixing` |
 | `NetworkSession::start_over` | dw-engine/src/keys.rs | `start_over_with_pin` |
 | `NetworkSession::start_spv` | dw-engine/src/platform/bringup.rs | `start_spv` |
@@ -553,7 +554,9 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::has_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `WalletSummary.watchOnly` and `LockStatus.walletsWithSecrets` report it |
 | `Vault::hold_key` | dw-vault/src/vault.rs | excluded (vault): internal: key holds back the lease table's grants |
 | `Vault::hold_stashed_link` | dw-vault/src/vault/links.rs | excluded (vault): internal: the engine holds an open claim's link against the stash's expiry and eviction (DP5-03 D12); never a host's |
+| `Vault::hold_writes_for_test` | dw-vault/src/vault.rs | excluded (vault): test-only (`fault-inject`): keeps a change of the vault file under way |
 | `Vault::holds_nothing` | dw-vault/src/vault.rs | excluded (vault): internal: whether an open vault whose key the phone lost takes a new PIN; `device_unlock_status` reports that as `newPinDue` |
+| `Vault::is_writing` | dw-vault/src/vault.rs | excluded (vault): internal: what the app's quit waits for (`AppState::begin_quit`) |
 | `Vault::keep_signing_window_until_locked` | dw-vault/src/vault.rs | excluded (vault): internal: a phone's app keeps the window until the lock for every vault it opens (shell::vault_lock::window_lasts) |
 | `Vault::lock` | dw-vault/src/vault.rs | excluded (vault): internal: `lock` goes through NetworkSession::lock_vault, which revokes the leases around the vault's own lock |
 | `Vault::lock_for_mixing` | dw-vault/src/vault.rs | excluded (vault): internal: `autoLock` goes through NetworkSession::auto_lock_vault, which revokes the leases around it |

@@ -89,6 +89,20 @@ const SHEETS: Case[] = [
   changeUnclear("encrypt-unclear", "", "settings-encrypt", "settings-encrypt", "unencrypted"),
   { name: "swap-form", extra: "&network=mainnet", open: async (p) => void (await navigate(p, "swap"), await p.getByTestId("dex-start-buy").tap(), await p.getByText("Enter an amount to get a quote.").first().waitFor()) },
   { name: "sync", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
+  {
+    name: "sync-check-stuck",
+    scenario: "sync-checking-blocks",
+    open: async (p) => {
+      await p.evaluate(() => {
+        const fx = window.__dwFixture!;
+        fx.world.sync.secondsSinceProgress = 300;
+        fx.emit({ kind: "sync", network: fx.world.launch.network.dirName, status: { ...fx.world.sync } });
+      });
+      await p.getByTestId("tab-more").tap();
+      await p.getByTestId("more-sync").tap();
+      await p.getByTestId("sync-sheet-check-stuck").waitFor();
+    },
+  },
   { name: "sync-not-synced", scenario: "shielded-pass-failed", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
   { name: "sync-next-start", scenario: "dashpay-seed-unverified", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
   { name: "sync-waits-for-network", scenario: "platform-waits-for-network", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },

@@ -111,6 +111,7 @@ export class IpcBackend implements Backend {
   walletNames = () => cmd.walletNames();
   lockStatus = () => cmd.lockStatus();
   recentNotices = () => cmd.recentNotices();
+  takeHeldTransactions = (network: string) => cmd.takeHeldTransactions(network);
   // The device marker (app/deviceUnlock.ts) becomes the device commands: the engine shows the
   // system prompt. It is never sent as a passphrase.
   unlock = (passphrase: string) =>

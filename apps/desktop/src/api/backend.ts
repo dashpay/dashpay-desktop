@@ -12,7 +12,7 @@ import type { SyncWait, WifiAnswer } from "./generated/types";
 import type { SharedBackup } from "./generated/types";
 import type { ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "./generated/types";
 import type { KeyImportLine, MnWithdrawal, MnWithdrawalMark, MnWithdrawalQuote, MnWithdrawalRequest, MnWithdrawalReview } from "./generated/types";
-import type { MovePurposeName, PaymentSyncName } from "./generated/types";
+import type { HeldTransaction, MovePurposeName, PaymentSyncName } from "./generated/types";
 
 export interface Backend {
   readonly kind: "tauri" | "fixture";
@@ -26,6 +26,7 @@ export interface Backend {
   lockStatus(): Promise<LockStatus>;
   /** The engine's latest notices, oldest first: those sent before the renderer listened too. */
   recentNotices(): Promise<RecentNotice[]>;
+  takeHeldTransactions(network: string): Promise<HeldTransaction[]>;
   unlock(passphrase: string): Promise<LockStatus>;
   /** dash-qt "Unlock for mixing only" (QT-112). */
   unlockMixingOnly(passphrase: string): Promise<LockStatus>;
@@ -322,10 +323,10 @@ export interface Backend {
   cardsrelayGiftCardAccount(walletId: string): Promise<CardsRelayAccount>;
   cardsrelayGiftCardSignIn(walletId: string): Promise<CardsRelayAccount>;
   cardsrelayGiftCardSignOut(walletId: string): Promise<CardsRelayAccount>;
-  cardsrelayGiftCardMerchants(): Promise<CardsRelayMerchant[]>;
+  cardsrelayGiftCardMerchants(country: string): Promise<CardsRelayMerchant[]>;
   cardsrelayGiftCardLogo(merchantId: string): Promise<string | null>;
   cardsrelayGiftCardMerchant(merchantId: string, name: string): Promise<CardsRelayMerchant>;
-  cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder>;
+  cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, currency: string, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder>;
   cardsrelayGiftCardOrders(walletId: string): Promise<CardsRelayOrder[]>;
   cardsrelayGiftCardDetails(walletId: string, orderId: string): Promise<CardsRelayOrderDetails>;
   cardsrelayGiftCardOpenClaim(walletId: string, orderId: string, card: number, host: string): Promise<null>;

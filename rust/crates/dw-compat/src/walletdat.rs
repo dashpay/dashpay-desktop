@@ -82,6 +82,8 @@ pub enum WalletDatError {
     WrongPassphrase,
     /// Legacy wallet with no HD chain to restore from.
     NoHdChain,
+    /// A descriptor wallet has no private key to import.
+    NoPrivateKeys,
     /// A file has more standalone plaintext keys than the importer can check.
     TooManyPlainKeys,
     /// Legacy HD seed whose length the importer cannot store.
@@ -103,6 +105,7 @@ impl std::fmt::Display for WalletDatError {
             Self::PassphraseRequired => f.write_str("passphrase required"),
             Self::WrongPassphrase => f.write_str("wrong passphrase"),
             Self::NoHdChain => f.write_str("no HD chain"),
+            Self::NoPrivateKeys => f.write_str("no private keys"),
             Self::TooManyPlainKeys => write!(
                 f,
                 "more than {MAX_PLAIN_KEYS} standalone keys cannot be checked"
@@ -456,18 +459,25 @@ impl SqliteWallet {
         if !self.is_descriptor_wallet() {
             return self.legacy_hd_root(passphrase);
         }
-        let record = self
-            .external_descriptor()
-            .ok_or_else(|| corrupt("no active receive descriptor"))?;
+        let Some(record) = self.external_descriptor() else {
+            return Err(if self.keys.is_empty() {
+                WalletDatError::NoPrivateKeys
+            } else {
+                WalletDatError::NoHdChain
+            });
+        };
         let external = PkhDescriptor::parse(&record.descriptor)
             .map_err(|e| WalletDatError::Unsupported(e.to_string()))?;
+        let missing_key = if self.keys.is_empty() {
+            WalletDatError::NoPrivateKeys
+        } else {
+            WalletDatError::NoHdChain
+        };
         let key = self
             .keys
             .iter()
             .find(|k| k.descriptor_id == record.id)
-            .ok_or_else(|| {
-                WalletDatError::Unsupported("watch-only descriptor wallet (no private key)".into())
-            })?;
+            .ok_or(missing_key)?;
         let master = if key.encrypted {
             let pw = passphrase.ok_or(WalletDatError::PassphraseRequired)?;
             Some(self.master_key(pw, key)?)
@@ -1987,6 +1997,67 @@ mod tests {
         assert!(root.mnemonic.is_none());
     }
 
+    #[test]
+    fn blank_and_watch_only_descriptor_wallets_have_no_private_keys() {
+        let blank = SqliteWallet::from_records([Ok((
+            db_key("flags"),
+            Zeroizing::new(FLAG_DESCRIPTORS.to_le_bytes().to_vec()),
+        ))])
+        .unwrap();
+        assert_eq!(
+            blank.hd_root(None).unwrap_err(),
+            WalletDatError::NoPrivateKeys
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch-only.dat");
+        std::fs::copy(vector("desc_plain.dat"), &path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "DELETE FROM main WHERE hex(key) LIKE ?1",
+            rusqlite::params![format!(
+                "{}%",
+                db_key("walletdescriptorkey")
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+            )],
+        )
+        .unwrap();
+        let wallet = read_sqlite(&path).unwrap();
+        assert_eq!(
+            wallet.hd_root(None).unwrap_err(),
+            WalletDatError::NoPrivateKeys
+        );
+
+        let imported_path = dir.path().join("imported-key.dat");
+        std::fs::copy(vector("desc_plain.dat"), &imported_path).unwrap();
+        let conn = rusqlite::Connection::open(&imported_path).unwrap();
+        let external: Vec<u8> = conn
+            .query_row(
+                "SELECT value FROM main WHERE key = ?1",
+                rusqlite::params![db_key("activeexternalspk")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut prefix = db_key("walletdescriptorkey");
+        prefix.extend_from_slice(&external);
+        let prefix = prefix
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>();
+        conn.execute(
+            "DELETE FROM main WHERE hex(key) LIKE ?1",
+            rusqlite::params![format!("{prefix}%")],
+        )
+        .unwrap();
+        let imported = read_sqlite(&imported_path).unwrap();
+        assert_eq!(
+            imported.hd_root(None).unwrap_err(),
+            WalletDatError::NoHdChain
+        );
+    }
+
     /// Records are parsed as SQLite yields them, so a malformed record is
     /// reported before an unreadable row after it.
     #[test]
@@ -2394,6 +2465,71 @@ mod tests {
             tree.hd_root(None).unwrap().master_pubkey,
             flat.hd_root(None).unwrap().master_pubkey
         );
+    }
+
+    #[test]
+    fn a_wallet_with_more_than_half_a_million_records_opens() {
+        let (base, _, _) = plain_hd_records();
+        let total = 500_001usize;
+        let leaf_capacity = 250usize;
+        let leaf_count = total.div_ceil(leaf_capacity);
+        let mut leaves = Vec::with_capacity(leaf_count);
+        let mut next_record = 0usize;
+        for leaf_index in 0..leaf_count {
+            let count = (total - next_record).min(leaf_capacity);
+            let mut items = Vec::with_capacity(count * 2);
+            for _ in 0..count {
+                if let Some((key, value)) = base.get(next_record) {
+                    items.push(build::data_item(key, false, false));
+                    items.push(build::data_item(value, false, false));
+                } else {
+                    items.push(build::data_item(b"x", false, false));
+                    items.push(build::data_item(b"", false, false));
+                }
+                next_record += 1;
+            }
+            leaves.push(build::pack(
+                4 + leaf_index as u32,
+                &items,
+                TYPE_LEAF,
+                1,
+                0,
+                false,
+            ));
+        }
+
+        let internal_count = leaf_count.div_ceil(leaf_capacity);
+        let first_internal = 4 + leaf_count as u32;
+        let mut internals = Vec::with_capacity(internal_count);
+        for internal_index in 0..internal_count {
+            let start = internal_index * leaf_capacity;
+            let end = (start + leaf_capacity).min(leaf_count);
+            let children: Vec<_> = (start..end)
+                .map(|leaf| build::child_item(4 + leaf as u32, false))
+                .collect();
+            internals.push(build::pack(
+                first_internal + internal_index as u32,
+                &children,
+                TYPE_INTERNAL,
+                2,
+                0,
+                false,
+            ));
+        }
+
+        let root_children: Vec<_> = (0..internal_count)
+            .map(|internal| build::child_item(first_internal + internal as u32, false))
+            .collect();
+        let root = build::pack(3, &root_children, TYPE_INTERNAL, 3, 0, false);
+        let mut rest = Vec::with_capacity(1 + leaves.len() + internals.len());
+        rest.push(root);
+        rest.extend(leaves);
+        rest.extend(internals);
+        let bytes = build::assemble_bounds(&rest, (2 + rest.len()) as u32, false);
+
+        assert_eq!(crate::bdb::read_pairs(&bytes).unwrap().len(), total);
+        let wallet = read_bdb_bytes(&bytes).unwrap();
+        assert_eq!(wallet.hd_accounts(), [(0, 2, 1)]);
     }
 
     fn plain_hd_records() -> (Records, Vec<u8>, String) {

@@ -157,19 +157,24 @@ test.describe("incoming payment", () => {
     await expect(page.getByTestId("tx-detail")).toBeVisible();
   });
 
-  test("no toast over the lock screen; the bell has the payment after unlocking", async ({ page }) => {
-    await open(page, "funded");
-    await page.getByTestId("hero").waitFor();
-    await page.getByTestId("toolbar-lock").click();
-    await expect(page.getByTestId("lock-screen")).toBeVisible();
-    await pay(page, 150_000_000);
-    await page.waitForTimeout(500);
-    await expect(page.locator(".toast")).toHaveCount(0);
-    await page.getByTestId("lock-field").fill("demo");
-    await page.keyboard.press("Enter");
-    await page.getByTestId("hero").waitFor();
-    await expect(page.getByTestId("toolbar-bell-badge")).toHaveText("1");
-  });
+  for (const theme of THEMES) {
+    test(`no toast over the lock screen; the bell has the payment after unlocking (${theme})`, async ({ page }) => {
+      await open(page, "funded", theme);
+      await page.getByTestId("hero").waitFor();
+      await page.getByTestId("toolbar-lock").click();
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await pay(page, 150_000_000);
+      await expect(page.locator(".toast")).toHaveCount(0);
+      await page.getByTestId("lock-field").fill("demo");
+      await page.keyboard.press("Enter");
+      await page.getByTestId("hero").waitFor();
+      await expect(page.getByTestId("toolbar-bell-badge")).toHaveText("1");
+      await page.getByTestId("toolbar-bell").click();
+      await expect(page.getByTestId("bell-payment")).toContainText("1.50");
+      await expect(page.locator(".toast")).toHaveCount(0);
+      await shot(page, `${theme}-locked-payment-bell`);
+    });
+  }
 
   test("a payment to a New address says so, then moves on to the engine's address", async ({ page }) => {
     await open(page, "funded");

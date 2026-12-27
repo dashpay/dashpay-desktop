@@ -86,6 +86,10 @@ fn mock(responses: Vec<(u16, String)>) -> (Url, thread::JoinHandle<Vec<Seen>>) {
     (url, server)
 }
 
+fn usd(cents: u32) -> Face<'static> {
+    Face { cents, currency: "USD" }
+}
+
 /// The listing a purchase reads first, with `saving` basis points off $25.
 fn listing(saving: i64) -> (u16, String) {
     ok(json!({
@@ -145,6 +149,7 @@ fn stored_order(created_at: u64) -> StoredOrder {
             merchant_id: MERCHANT.into(),
             merchant_name: "Mock Number".into(),
             cents: 2500,
+            currency: "USD".into(),
             payment_cents: Some(2375),
             discount_bps: Some(500),
             status: CardsRelayOrderStatus::Unpaid,
@@ -235,7 +240,7 @@ fn a_purchase_names_the_refund_address_and_keeps_the_order() {
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
     let receive = receive_address(&demo, wallet);
-    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock Number".into(), 2500, 500, CardsRelayNetwork::Core))
+    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock Number".into(), usd(2500), 500, CardsRelayNetwork::Core))
         .unwrap();
     assert_eq!(order.id, ORDER_ID);
     assert_eq!(order.payment_cents, Some(2375));
@@ -269,7 +274,7 @@ fn a_purchase_retries_a_lost_answer_with_the_same_key() {
     ]);
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
-    block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 1000, 500, CardsRelayNetwork::Core)).unwrap();
+    block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(1000), 500, CardsRelayNetwork::Core)).unwrap();
     let seen = server.join().unwrap();
     let keys: Vec<_> = seen[1..].iter().map(|s| s.header("idempotency-key").unwrap().to_owned()).collect();
     assert_eq!(keys.len(), 3);
@@ -287,7 +292,7 @@ fn a_purchase_refuses_an_order_that_is_not_what_was_asked() {
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
     for case in ["another refund address", "no refund address"] {
-        let err = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 1000, 500, CardsRelayNetwork::Core))
+        let err = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(1000), 500, CardsRelayNetwork::Core))
             .err()
             .unwrap();
         assert!(err.message.contains("differs"), "{case}: {}", err.message);
@@ -702,7 +707,7 @@ fn an_unreadable_catalogue_entry_is_skipped() {
     ]);
     let (base, server) = mock(vec![ok(catalog.to_string())]);
     let (demo, _wallet, _) = wallet(base, false);
-    let merchants = block(cardsrelay_merchants(&demo.state())).unwrap();
+    let merchants = block(cardsrelay_merchants(&demo.state(), "US")).unwrap();
     assert_eq!(merchants.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["a-fixed"]);
     server.join().unwrap();
 }
@@ -726,14 +731,14 @@ fn a_listing_says_where_it_works_and_its_order_keeps_it() {
     ]);
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
-    let merchants = block(cardsrelay_merchants(&state)).unwrap();
+    let merchants = block(cardsrelay_merchants(&state, "US")).unwrap();
     let countries: Vec<Vec<String>> = merchants.into_iter().map(|m| m.countries).collect();
     assert_eq!(countries, vec![vec!["GLOBAL"], vec!["US"], vec!["ES", "PT"], vec![], vec![]]);
     let here = block(state.session_and_epoch()).unwrap().0.network().clone();
     assert_eq!(country_of(&state, &here, "us-fixed").as_deref(), Some("US"));
     assert_eq!(country_of(&state, &here, "two-fixed"), None, "no single country to name");
     assert_eq!(country_of(&state, &DashNetwork::Mainnet, "us-fixed"), None, "another network's catalogue says nothing here");
-    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 1000, 500, CardsRelayNetwork::Core)).unwrap();
+    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(1000), 500, CardsRelayNetwork::Core)).unwrap();
     assert_eq!(order.country.as_deref(), Some("GLOBAL"));
     server.join().unwrap();
 }
@@ -750,7 +755,7 @@ fn a_merchants_details_carry_the_catalogues_terms_and_instructions() {
     let read = || block(cardsrelay_merchant(&state, MERCHANT.into(), "Mock".into())).unwrap();
     let before = read();
     assert_eq!((before.terms, before.instructions), (None, None), "no catalogue read yet");
-    block(cardsrelay_merchants(&state)).unwrap();
+    block(cardsrelay_merchants(&state, "US")).unwrap();
     let after = read();
     assert_eq!(after.values, vec![1000, 2500]);
     assert_eq!(after.countries, vec!["US"]);
@@ -766,7 +771,7 @@ fn a_purchase_needs_cardsrelay_to_say_usd() {
     let (base, _server) = mock(vec![listing(500), (200, format!("{ECHO}{}", json!({ "paymentFiatCurrency": null, "paymentFiatAmount": "9.50" })))]);
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
-    let err = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 1000, 500, CardsRelayNetwork::Core))
+    let err = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(1000), 500, CardsRelayNetwork::Core))
         .err()
         .unwrap();
     assert!(err.message.contains("differs"), "{}", err.message);
@@ -779,7 +784,7 @@ fn a_quote_already_at_its_margin_is_not_payable() {
     let (base, _server) = mock(vec![listing(500), (200, format!("{ECHO}{}", json!({ "expiresAt": at, "paymentFiatAmount": "9.50" })))]);
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
-    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 1000, 500, CardsRelayNetwork::Core)).unwrap();
+    let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(1000), 500, CardsRelayNetwork::Core)).unwrap();
     assert_eq!(order.expires_at, order.created_at, "no time left after the margin");
     let err = block(cardsrelay_draft(&state, &wallet.to_string(), order.id.clone())).err().unwrap();
     assert!(err.message.contains("expired"), "{}", err.message);
@@ -900,6 +905,9 @@ fn a_purchase_dearer_than_the_price_shown_is_refused_and_not_kept() {
         (500, "25.00", false),
         (500, "250.00", false),
         (500, "1,250.00", false),
+        (500, "-1", false),
+        (500, "-inf", false),
+        (500, "NaN", false),
         (500, "", true),
         (-150, "25.38", true),
         (-150, "25.39", false),
@@ -907,7 +915,7 @@ fn a_purchase_dearer_than_the_price_shown_is_refused_and_not_kept() {
         let (base, server) = mock(vec![listing(saving), (200, format!("{ECHO}{}", json!({ "paymentFiatAmount": price })))]);
         let (demo, wallet, _) = wallet(base, false);
         let state = demo.state();
-        let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 2500, saving as i32, CardsRelayNetwork::Core));
+        let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(2500), saving as i32, CardsRelayNetwork::Core));
         match bought {
             Ok(order) => assert!(kept && order.invoice.is_some(), "{saving} {price}"),
             Err(e) => assert!(!kept && e.message == CARD_PRICE_CHANGED, "{saving} {price}: {}", e.message),
@@ -930,7 +938,7 @@ fn an_order_without_a_price_is_kept_only_with_the_saving_shown() {
         let (base, server) = mock(vec![listing(500), (200, format!("{ECHO}{order}"))]);
         let (demo, wallet, _) = wallet(base, false);
         let state = demo.state();
-        let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 2500, 500, CardsRelayNetwork::Core));
+        let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(2500), 500, CardsRelayNetwork::Core));
         assert_eq!(bought.err().map(|e| e.message), (!kept).then(|| CARD_PRICE_CHANGED.to_owned()), "{order}");
         assert_eq!(block(cardsrelay_orders(&state, &wallet.to_string())).unwrap().len(), usize::from(kept), "{order}");
         server.join().unwrap();
@@ -944,7 +952,7 @@ fn an_amount_no_longer_sold_is_not_called_a_new_price() {
     let (base, server) = mock(vec![listing(500)]);
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
-    let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), 3000, 600, CardsRelayNetwork::Core));
+    let bought = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(3000), 600, CardsRelayNetwork::Core));
     assert_eq!(bought.err().unwrap().message, NOT_OFFERED);
     assert_eq!(server.join().unwrap().len(), 1);
 }
@@ -963,7 +971,7 @@ fn a_purchase_is_held_to_the_rate_of_its_own_amount() {
     let buy = |answer: (u16, String), price: &str, shown: i32| {
         let (base, _server) = mock(vec![answer, (200, format!("{ECHO}{}", json!({ "paymentFiatAmount": price })))]);
         let (demo, wallet, _) = wallet(base, false);
-        block(cardsrelay_purchase(&demo.state(), &wallet.to_string(), MERCHANT.into(), "Mock".into(), 2500, shown, CardsRelayNetwork::Core))
+        block(cardsrelay_purchase(&demo.state(), &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(2500), shown, CardsRelayNetwork::Core))
     };
     assert!(buy(mixed(-150, 160), "24.60", 160).is_ok());
     assert!(buy(mixed(-150, 160), "25.01", 160).is_err(), "the other amount's premium allows nothing here");
@@ -1043,7 +1051,7 @@ fn a_cardsrelay_order_worth_far_more_than_the_card_is_refused() {
     let state = demo.state();
     let id = wallet.to_string();
     state.gift_cards.price_dash("USD", 500.0);
-    let bought = block(cardsrelay_purchase(&state, &id, MERCHANT.into(), "Mock".into(), 2500, 500, CardsRelayNetwork::Core));
+    let bought = block(cardsrelay_purchase(&state, &id, MERCHANT.into(), "Mock".into(), usd(2500), 500, CardsRelayNetwork::Core));
     assert_eq!(bought.err().unwrap().message, "CardsRelay returned an order that differs from the one asked for.");
     let prepare = || {
         let draft = block(cardsrelay_draft(&state, &id, ORDER_ID.into())).unwrap();
@@ -1082,7 +1090,7 @@ fn shielded_fields() -> serde_json::Value {
 }
 
 fn buy(demo: &Demo, wallet: WalletId, network: CardsRelayNetwork) -> Result<CardsRelayOrder, AppError> {
-    block(cardsrelay_purchase(&demo.state(), &wallet.to_string(), MERCHANT.into(), "Mock".into(), 2500, 500, network))
+    block(cardsrelay_purchase(&demo.state(), &wallet.to_string(), MERCHANT.into(), "Mock".into(), usd(2500), 500, network))
 }
 
 /// Makes the wallet's stored order a shielded one.
@@ -1401,4 +1409,207 @@ fn an_order_stored_before_shielded_payments_reads_as_a_core_order() {
     assert!(stored["view"].as_object_mut().unwrap().remove("network").is_some());
     let read: StoredOrder = serde_json::from_value(stored).unwrap();
     assert_eq!(read.view.network, CardsRelayNetwork::Core);
+}
+
+const POUNDS: Face<'static> = Face { cents: 5000, currency: "GBP" };
+
+/// The listing of a card of 10 or 50 that saves 5%, in whichever currency.
+fn fifty() -> (u16, String) {
+    ok(json!({
+        "id": MERCHANT, "enabled": true, "denominationsType": "fixed", "denominations": ["10", "50"],
+        "savingsByDenomination": { "10": 500, "50": 500 }, "stock": { "10": 3, "50": 3 },
+    })
+    .to_string())
+}
+
+/// What a GBP 50.00 card saving 5% costs, with `over` changed.
+fn pounds(over: serde_json::Value) -> serde_json::Value {
+    let mut price = json!({ "paymentFiatAmount": "60.33", "paymentLocalAmount": "47.50", "paymentLocalCurrency": "GBP" });
+    price.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+    price
+}
+
+fn buy_card(demo: &Demo, wallet: WalletId, face: Face<'_>) -> Result<CardsRelayOrder, AppError> {
+    block(cardsrelay_purchase(&demo.state(), &wallet.to_string(), MERCHANT.into(), "Mock".into(), face, 500, CardsRelayNetwork::Core))
+}
+
+#[test]
+fn only_the_uk_and_italy_have_a_list_of_their_own() {
+    let countries = ["GB", "IT", "US", "DE", "", "GB&x=1"];
+    let (base, server) = mock(countries.iter().map(|_| ok("[]".into())).collect());
+    let (demo, _wallet, _) = wallet(base, false);
+    for country in countries {
+        block(cardsrelay_merchants(&demo.state(), country)).unwrap();
+    }
+    let asked: Vec<String> = server.join().unwrap().into_iter().map(|s| s.line).collect();
+    let plain = "GET /catalog HTTP/1.1";
+    assert_eq!(asked, ["GET /catalog?country=GB HTTP/1.1", "GET /catalog?country=IT HTTP/1.1", plain, plain, plain, plain]);
+}
+
+#[test]
+fn a_listing_keeps_its_currency_and_one_in_another_is_skipped() {
+    let entry = |id: &str, currency: serde_json::Value| json!({ "id": id, "name": id, "enabled": true, "currency": currency });
+    let catalog = json!([
+        entry("pounds", json!("GBP")), entry("euros", json!("eur")), entry("dollars", json!("USD")),
+        entry("unsaid", json!(null)), entry("canada", json!("CAD")), entry("blank", json!("")),
+    ]);
+    let (base, _server) = mock(vec![ok(catalog.to_string())]);
+    let (demo, _wallet, _) = wallet(base, false);
+    let listed = block(cardsrelay_merchants(&demo.state(), "GB")).unwrap();
+    let kept: Vec<(&str, &str)> = listed.iter().map(|m| (m.id.as_str(), m.currency.as_str())).collect();
+    assert_eq!(kept, [("pounds", "GBP"), ("euros", "EUR"), ("dollars", "USD"), ("unsaid", "USD")]);
+}
+
+/// The USD price of a GBP card is above its value in pounds: only the price in pounds counts.
+#[test]
+fn a_card_in_pounds_is_bought_and_priced_in_pounds() {
+    let (base, server) = mock(vec![fifty(), (200, format!("{ECHO}{}", pounds(json!({}))))]);
+    let (demo, wallet, _) = wallet(base, false);
+    let order = buy_card(&demo, wallet, POUNDS).unwrap();
+    assert_eq!((order.cents, order.currency.as_str(), order.payment_cents), (5000, "GBP", Some(4750)));
+    assert!(order.invoice.is_some());
+    let asked = server.join().unwrap()[1].json();
+    assert_eq!((&asked["fiatCurrency"], &asked["fiatAmount"]), (&json!("GBP"), &json!("50.00")));
+}
+
+/// The window shows the same rounded-up price: `cardsrelay.test.ts` has the same cards.
+#[test]
+fn a_part_of_a_cent_is_rounded_up() {
+    assert_eq!([(1025, 300), (2303, 72), (5000, 500), (1000, -50)].map(|(cents, bps)| price_at(cents, bps)), [995, 2287, 4750, 1005]);
+}
+
+/// Every way CardsRelay can leave the price in pounds unclear, or above the one shown, keeps no order.
+#[test]
+fn a_card_in_pounds_without_its_price_in_pounds_is_refused() {
+    for over in [
+        json!({ "paymentLocalAmount": "47.51", "paymentFiatAmount": "47.00" }),
+        json!({ "paymentLocalAmount": null }),
+        json!({ "paymentLocalAmount": " " }),
+        json!({ "paymentLocalAmount": "about 47" }),
+        json!({ "paymentLocalAmount": "-1" }),
+        json!({ "paymentLocalAmount": "-inf" }),
+        json!({ "paymentLocalAmount": "47.504" }),
+        json!({ "paymentLocalCurrency": "EUR" }),
+        json!({ "paymentLocalCurrency": null }),
+        json!({ "paymentFiatCurrency": "GBP" }),
+    ] {
+        let (base, server) = mock(vec![fifty(), (200, format!("{ECHO}{}", pounds(over.clone())))]);
+        let (demo, wallet, _) = wallet(base, false);
+        assert!(buy_card(&demo, wallet, POUNDS).is_err(), "{over}");
+        assert!(block(cardsrelay_orders(&demo.state(), &wallet.to_string())).unwrap().is_empty(), "{over}");
+        server.join().unwrap();
+    }
+}
+
+/// The order kept in pounds is held to pounds again before it is paid.
+#[test]
+fn a_kept_order_in_pounds_is_paid_only_for_its_price_in_pounds() {
+    let reads = [
+        (pounds(json!({})), true),
+        (pounds(json!({ "paymentLocalAmount": "47.51", "paymentFiatAmount": "47.00" })), false),
+        (pounds(json!({ "paymentLocalAmount": null })), false),
+        (pounds(json!({ "paymentLocalAmount": "-1" })), false),
+        (pounds(json!({ "paymentLocalAmount": "47.504" })), false),
+        (pounds(json!({ "paymentLocalCurrency": "EUR" })), false),
+    ];
+    let answers = reads.iter().flat_map(|(read, _)| [read; 2]).map(|read| ok(order_json("unpaid", read.clone())));
+    let (base, server) = mock(answers.collect());
+    let (demo, wallet, _) = wallet(base, true);
+    let state = demo.state();
+    block(async {
+        let context = CardsRelayContext::open_wallet(&state, wallet).await.unwrap();
+        let mut stored = context.stored_order(ORDER_ID).await.unwrap();
+        (stored.view.cents, stored.view.currency, stored.limit_cents) = (5000, "GBP".into(), Some(4750));
+        context.save_order(&stored).await.unwrap();
+    });
+    for (read, payable) in reads {
+        let details = block(cardsrelay_order_details(&state, &wallet.to_string(), ORDER_ID.into())).unwrap();
+        assert_eq!((details.invoice_verifiable, details.price_changed), (payable, !payable), "{read}");
+        let draft = block(cardsrelay_draft(&state, &wallet.to_string(), ORDER_ID.into())).unwrap();
+        assert_eq!(block(super::super::check_before_prepare(&state, draft)).is_ok(), payable, "{read}");
+    }
+    server.join().unwrap();
+}
+
+/// 0.12345678 DASH: at 200 pounds and 1000 dollars each it is worth 24.69 pounds, and 123 dollars.
+#[test]
+fn the_dash_asked_for_a_card_in_pounds_is_measured_in_pounds() {
+    for (pound, kept) in [(200.0, true), (900.0, false)] {
+        let (base, server) = mock(vec![fifty(), (200, format!("{ECHO}{}", pounds(json!({}))))]);
+        let (demo, wallet, _) = wallet(base, false);
+        demo.state().gift_cards.price_dash("USD", 1000.0);
+        demo.state().gift_cards.price_dash("GBP", pound);
+        assert_eq!(buy_card(&demo, wallet, POUNDS).is_ok(), kept, "{pound}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn a_purchase_in_another_currency_than_the_cards_asks_for_no_order() {
+    let catalog = json!([{ "id": MERCHANT, "name": "Mock", "enabled": true, "currency": "GBP", "countries": ["GB"] }]);
+    let (base, server) = mock(vec![ok(catalog.to_string())]);
+    let (demo, wallet, _) = wallet(base, false);
+    block(cardsrelay_merchants(&demo.state(), "GB")).unwrap();
+    for currency in ["USD", "EUR", "CAD", ""] {
+        let refused = buy_card(&demo, wallet, Face { currency, ..POUNDS }).err().unwrap();
+        assert_eq!(refused.message, CURRENCY_CHANGED, "{currency}");
+    }
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn a_refused_order_names_the_cards_currency() {
+    let refusals = [
+        ("AMOUNT_BELOW_LIMIT", json!({ "min": "60.00" }), "The amount is below this card's minimum of £60.00."),
+        ("AMOUNT_ABOVE_LIMIT", json!({ "max": "40.00" }), "The amount is above this card's maximum of £40.00."),
+        ("VALIDATION_ERROR", json!({ "fiatCurrency": "must be EUR" }), CURRENCY_CHANGED),
+    ];
+    for (code, fields, said) in refusals {
+        let (base, _server) = mock(vec![fifty(), (422, json!({ "code": code, "fields": fields }).to_string())]);
+        let (demo, wallet, _) = wallet(base, false);
+        assert_eq!(buy_card(&demo, wallet, POUNDS).err().unwrap().message, said);
+    }
+}
+
+#[test]
+fn reading_one_countrys_cards_keeps_what_is_known_of_the_others() {
+    let list = |id: &str, currency: &str, country: &str| {
+        ok(json!([{
+            "id": id, "name": id, "enabled": true, "currency": currency, "countries": [country],
+            "terms": format!("Terms of {id}"), "logoUrl": format!("https://assets.cardsrelay.com/{id}.png"),
+        }])
+        .to_string())
+    };
+    let (base, server) = mock(vec![list(MERCHANT, "GBP", "GB"), list("it-fixed", "EUR", "IT"), fifty()]);
+    let (demo, _wallet, _) = wallet(base, false);
+    let state = demo.state();
+    for country in ["GB", "IT"] {
+        block(cardsrelay_merchants(&state, country)).unwrap();
+    }
+    let read = block(cardsrelay_merchant(&state, MERCHANT.into(), "Mock".into())).unwrap();
+    assert_eq!((read.currency.as_str(), read.terms), ("GBP", Some(format!("Terms of {MERCHANT}"))));
+    assert_eq!(read.countries, ["GB"]);
+    for id in [MERCHANT, "it-fixed"] {
+        assert!(state.gift_cards.cardsrelay_logos.has_source(id), "{id}");
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn an_order_stored_before_other_currencies_reads_in_dollars_and_can_be_paid() {
+    let mut old = serde_json::to_value(stored_order(now())).unwrap();
+    assert!(old["view"].as_object_mut().unwrap().remove("currency").is_some());
+    let (base, server) = mock(vec![ok(order_json("unpaid", json!({})))]);
+    let (demo, wallet, _) = wallet(base, true);
+    let state = demo.state();
+    block(async {
+        let context = CardsRelayContext::open_wallet(&state, wallet).await.unwrap();
+        let sealed = context.store.seal_ctx(ORDER_PURPOSE, &old).unwrap();
+        let row = (context.store.wallet(), format!("{ORDER}{ORDER_ID}"), Some(sealed));
+        context.session.write_gift_card_rows(vec![row]).await.unwrap();
+        assert_eq!(context.stored_order(ORDER_ID).await.unwrap().view.currency, "USD");
+    });
+    let draft = block(cardsrelay_draft(&state, &wallet.to_string(), ORDER_ID.into())).unwrap();
+    assert!(block(super::super::check_before_prepare(&state, draft)).is_ok());
+    server.join().unwrap();
 }

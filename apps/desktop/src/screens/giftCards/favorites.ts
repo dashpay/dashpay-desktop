@@ -2,12 +2,12 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { BitrefillMerchant } from "../../api/generated/types";
 import { giftFavoritesKey, readGiftFavorites, writeGiftFavorites } from "../../app/walletLocalState";
 import { useGiftCountry } from "./country";
-import { BESIDE, cleanOrderMerchantName, merchantMatchKey, type UnifiedMerchant, type UnifiedOrder } from "./model";
+import { cleanOrderMerchantName, merchantMatchKey, withoutBeside, type UnifiedMerchant, type UnifiedOrder } from "./model";
 
 // Bitrefill and PiggyCards split same-name products into separate rows. The first
 // one in stock gets the bare catalog key, so that key cannot identify either product.
-// A CardsRelay card beside one in another currency keeps its name's key without the suffix.
-const storeKey = (merchant: UnifiedMerchant) => `merchant:${merchant.key.replace(BESIDE, "")}`;
+// Cards of one name in two currencies are two stores: a name alone is the one in USD, whichever row has the bare key.
+const storeKey = (merchant: UnifiedMerchant) => `merchant:${withoutBeside(merchant.key)}${merchant.currency === "USD" ? "" : `#${merchant.currency}`}`;
 
 function favoriteKeys(merchant: UnifiedMerchant): string[] {
   const keys: string[] = [];
@@ -57,7 +57,7 @@ export function merchantSections(
       const key = merchantMatchKey(cleanOrderMerchantName(order.merchantName));
       const merchant = order.bitrefillId
         ? merchants.find((m) => m.bitrefill?.id === order.bitrefillId)
-        : merchants.find((m) => (m.key === key || m.key === key + BESIDE) && m.currency === order.currency);
+        : merchants.find((m) => withoutBeside(m.key) === key && m.currency === order.currency);
       if (!merchant || merchant.currency !== order.currency || pinnedKeys.has(merchant.key)) continue;
       pinned.push(merchant);
       pinnedKeys.add(merchant.key);
@@ -128,7 +128,7 @@ export function migrateGiftFavorites(key: string, merchants: readonly UnifiedMer
   // one of them has since gone out of stock and no longer has a catalog row.
   const ambiguous = new Set(bitrefill.filter((m) => !m.inStock).map((m) => merchantMatchKey(m.name)));
   for (const m of merchants) {
-    if (m.key.includes("#") && !m.key.endsWith(BESIDE)) ambiguous.add(m.key.split("#")[0]);
+    if (withoutBeside(m.key).includes("#")) ambiguous.add(m.key.split("#")[0]);
   }
   const next = new Set(previous);
   for (const entry of legacy) {

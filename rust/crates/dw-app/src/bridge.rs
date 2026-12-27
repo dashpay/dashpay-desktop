@@ -242,6 +242,18 @@ pub enum AppEvent {
     Backups {
         network: String,
     },
+    ReceiveAddressChanged {
+        network: String,
+    },
+    LockReconcileChanged {
+        network: String,
+    },
+    HeldTransactionsReady {
+        network: String,
+    },
+    WalletsChanged {
+        network: String,
+    },
 }
 
 /// The domain of a `platform` event. Identities are Base58.
@@ -605,6 +617,122 @@ pub struct RecentNotice {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldTransaction {
+    pub wallet_id: String,
+    pub txid: String,
+}
+
+const HELD_TRANSACTIONS: usize = 100;
+const HELD_PER_WALLET: usize = 50;
+
+struct HeldPayment {
+    seq: u64,
+    network: String,
+    transaction: HeldTransaction,
+}
+
+enum QueuedPayment {
+    Held,
+    Pending(u64),
+}
+
+#[derive(Default)]
+struct PaymentInbox {
+    seq: u64,
+    pending: HashMap<u64, (String, String)>,
+    held: Vec<HeldPayment>,
+}
+
+impl PaymentInbox {
+    fn enqueue(&mut self, event: &AppEvent, defer: bool) -> Option<QueuedPayment> {
+        let AppEvent::NewTransactions {
+            network, wallet_id, ..
+        } = event
+        else {
+            return None;
+        };
+        self.seq += 1;
+        let seq = self.seq;
+        if defer {
+            self.hold(seq, event);
+            Some(QueuedPayment::Held)
+        } else {
+            self.pending
+                .insert(seq, (network.clone(), wallet_id.clone()));
+            Some(QueuedPayment::Pending(seq))
+        }
+    }
+
+    fn hold(&mut self, seq: u64, event: &AppEvent) {
+        let AppEvent::NewTransactions {
+            network,
+            wallet_id,
+            txids,
+            live,
+            catch_up,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let eligible = txids
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !catch_up || live.get(*i) == Some(&true));
+        let newest = eligible
+            .rev()
+            .take(HELD_PER_WALLET)
+            .map(|(_, id)| HeldPayment {
+                seq,
+                network: network.clone(),
+                transaction: HeldTransaction {
+                    wallet_id: wallet_id.clone(),
+                    txid: id.clone(),
+                },
+            });
+        self.held.extend(newest);
+        self.held.sort_by_key(|p| std::cmp::Reverse(p.seq));
+        let mut counts = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0;
+        self.held.retain(|p| {
+            let wallet = (p.network.clone(), p.transaction.wallet_id.clone());
+            let count = counts.entry(wallet.clone()).or_insert(0);
+            if total == HELD_TRANSACTIONS
+                || *count == HELD_PER_WALLET
+                || !seen.insert((wallet, p.transaction.txid.clone()))
+            {
+                return false;
+            }
+            total += 1;
+            *count += 1;
+            true
+        });
+    }
+
+    fn clear(&mut self, network: &str, wallet: Option<&str>) {
+        let keep = |n: &str, w: &str| network != n || wallet.is_some_and(|wallet| wallet != w);
+        self.pending.retain(|_, (n, w)| keep(n, w));
+        self.held
+            .retain(|p| keep(&p.network, &p.transaction.wallet_id));
+    }
+
+    fn take(&mut self, network: &str) -> Vec<HeldTransaction> {
+        let mut transactions = Vec::new();
+        self.held.retain(|p| {
+            if p.network == network {
+                transactions.push(p.transaction.clone());
+                return false;
+            }
+            true
+        });
+        transactions.reverse();
+        transactions
+    }
+}
+
 /// What the renderer can read again after an overflow dropped the event
 /// that said it (D3): the last [`NOTICES`] notices (`recentNotices`) and
 /// each network's last lock report (`lastLockReport`). Recorded from the
@@ -615,6 +743,7 @@ pub struct RecentNotice {
 pub struct EventMemory {
     notices: Mutex<(u64, VecDeque<RecentNotice>)>,
     lock_reports: Mutex<HashMap<String, LockOutcome>>,
+    payments: Mutex<PaymentInbox>,
 }
 
 impl EventMemory {
@@ -646,9 +775,27 @@ impl EventMemory {
             }
             AppEvent::SessionOpened { network } | AppEvent::SessionClosed { network } => {
                 self.reports().remove(network);
+                self.payments().clear(network, None);
+            }
+            AppEvent::WalletRemoved { network, wallet_id } => {
+                self.payments().clear(network, Some(wallet_id));
+            }
+            AppEvent::VaultLockState {
+                network,
+                state: LockStateName::NoVault,
+            } => {
+                self.payments().clear(network, None);
             }
             _ => {}
         }
+    }
+
+    fn payments(&self) -> std::sync::MutexGuard<'_, PaymentInbox> {
+        self.payments.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn take_held_transactions(&self, network: &str) -> Vec<HeldTransaction> {
+        self.payments().take(network)
     }
 
     fn reports(&self) -> std::sync::MutexGuard<'_, HashMap<String, LockOutcome>> {
@@ -825,8 +972,15 @@ fn sync_phases(snapshot: &SyncSnapshot) -> String {
 }
 
 /// The engine's sink: hands each event to the forwarder thread.
+struct QueuedEvent {
+    event: AppEvent,
+    payment: Option<QueuedPayment>,
+}
+
+type DeferPayment = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct TauriSink {
-    tx: mpsc::SyncSender<AppEvent>,
+    tx: mpsc::SyncSender<QueuedEvent>,
     /// Set when an event was dropped; the forwarder clears it and sends
     /// `eventsOverflowed`.
     overflowed: Arc<AtomicBool>,
@@ -834,6 +988,7 @@ pub struct TauriSink {
     /// Optional non-blocking host observer notified before the bounded UI queue
     /// (e.g. so WalletConnect drops in-memory keys even on auto-lock).
     observer: Option<EventObserver>,
+    defer_payment: Option<DeferPayment>,
     sync_log: SyncLog,
 }
 
@@ -853,22 +1008,59 @@ impl TauriSink {
         memory: Arc<EventMemory>,
         observer: Option<EventObserver>,
     ) -> Result<Self, AppError> {
-        let mut sink = Self::with_forwarder(QUEUE, memory, move |event| {
-            if let Err(e) = app.emit(EVENT, crate::locked::event(&app, event)) {
+        let enqueue_app = app.clone();
+        let pending = Arc::clone(&memory);
+        let mut sink = Self::with_event_forwarder(QUEUE, memory, move |queued| {
+            let event = if let (Some(payment), AppEvent::NewTransactions { network, .. }) =
+                (queued.payment, &queued.event)
+            {
+                let open = crate::locked::wallet_events_open(&app, network);
+                match payment {
+                    QueuedPayment::Pending(seq) => {
+                        let mut payments = pending.payments();
+                        if payments.pending.remove(&seq).is_none() {
+                            return;
+                        }
+                        if open {
+                            Some(queued.event)
+                        } else {
+                            payments.hold(seq, &queued.event);
+                            drop(payments);
+                            // An unlock's read may already have crossed this batch.
+                            crate::locked::wallet_events_open(&app, network).then(|| {
+                                AppEvent::HeldTransactionsReady {
+                                    network: network.clone(),
+                                }
+                            })
+                        }
+                    }
+                    QueuedPayment::Held => open.then(|| AppEvent::HeldTransactionsReady {
+                        network: network.clone(),
+                    }),
+                }
+            } else {
+                crate::locked::event(&app, queued.event)
+            };
+            if let Some(event) = event
+                && let Err(e) = app.emit(EVENT, event)
+            {
                 eprintln!("dw-app: could not forward an engine event: {e}");
             }
         })?;
         sink.observer = observer;
+        sink.defer_payment = Some(Box::new(move |network| {
+            !crate::locked::wallet_events_open(&enqueue_app, network)
+        }));
         Ok(sink)
     }
 
     /// The sink over a queue of `capacity` and a forwarder calling `emit`.
-    fn with_forwarder(
+    fn with_event_forwarder(
         capacity: usize,
         memory: Arc<EventMemory>,
-        mut emit: impl FnMut(AppEvent) + Send + 'static,
+        mut emit: impl FnMut(QueuedEvent) + Send + 'static,
     ) -> Result<Self, AppError> {
-        let (tx, rx) = mpsc::sync_channel::<AppEvent>(capacity);
+        let (tx, rx) = mpsc::sync_channel::<QueuedEvent>(capacity);
         let overflowed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&overflowed);
         std::thread::Builder::new()
@@ -884,7 +1076,10 @@ impl TauriSink {
                     // engine thread paused between `Full` and the store):
                     // the timeout still brings the loop back here.
                     if flag.swap(false, Ordering::AcqRel) {
-                        emit(AppEvent::EventsOverflowed);
+                        emit(QueuedEvent {
+                            event: AppEvent::EventsOverflowed,
+                            payment: None,
+                        });
                     }
                 }
             })
@@ -894,8 +1089,18 @@ impl TauriSink {
             overflowed,
             memory,
             observer: None,
+            defer_payment: None,
             sync_log: SyncLog::default(),
         })
+    }
+
+    #[cfg(test)]
+    fn with_forwarder(
+        capacity: usize,
+        memory: Arc<EventMemory>,
+        mut emit: impl FnMut(AppEvent) + Send + 'static,
+    ) -> Result<Self, AppError> {
+        Self::with_event_forwarder(capacity, memory, move |queued| emit(queued.event))
     }
 }
 
@@ -916,11 +1121,27 @@ impl EventSink for TauriSink {
         if let Some(observer) = &self.observer {
             observer(&event);
         }
-        match self.tx.try_send(event) {
+        let payment = self.defer_payment.as_ref().and_then(|defer| {
+            let AppEvent::NewTransactions { network, .. } = &event else {
+                return None;
+            };
+            let held = defer(network);
+            self.memory.payments().enqueue(&event, held)
+        });
+        match self.tx.try_send(QueuedEvent { event, payment }) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => self.overflowed.store(true, Ordering::Release),
-            // Only once the forwarder is gone, while the app exits.
-            Err(TrySendError::Disconnected(_)) => {}
+            Err(error) => {
+                let (queued, full) = match error {
+                    TrySendError::Full(queued) => (queued, true),
+                    TrySendError::Disconnected(queued) => (queued, false),
+                };
+                if let Some(QueuedPayment::Pending(seq)) = queued.payment {
+                    self.memory.payments().pending.remove(&seq);
+                }
+                if full {
+                    self.overflowed.store(true, Ordering::Release);
+                }
+            }
         }
     }
 }
@@ -981,6 +1202,67 @@ mod tests {
 
     /// The log gets a sync line when the wallet starts or stops being
     /// caught up, changes phase or loses its peers, and none for a height.
+    #[test]
+    fn held_payments_are_bounded_and_cleared_with_their_wallet_or_session() {
+        let memory = EventMemory::default();
+        let batch = |network: &str, wallet_id: &str, count: usize| AppEvent::NewTransactions {
+            network: network.into(),
+            wallet_id: wallet_id.into(),
+            txids: (0..count).map(|i| i.to_string()).collect(),
+            live: vec![true; count],
+            count: count as u32,
+            catch_up: false,
+        };
+        memory
+            .payments()
+            .enqueue(&batch("testnet", "first", 75), true);
+        let held = memory.take_held_transactions("testnet");
+        assert_eq!(held.len(), HELD_PER_WALLET);
+        assert_eq!(held[0].txid, "25");
+
+        memory
+            .payments()
+            .enqueue(&batch("testnet", "first", 50), true);
+        memory
+            .payments()
+            .enqueue(&batch("testnet", "second", 50), true);
+        memory
+            .payments()
+            .enqueue(&batch("mainnet", "first", 1), true);
+        assert_eq!(
+            memory.take_held_transactions("testnet").len(),
+            HELD_TRANSACTIONS - 1
+        );
+        assert_eq!(memory.take_held_transactions("mainnet").len(), 1);
+
+        let QueuedPayment::Pending(seq) = memory
+            .payments()
+            .enqueue(&batch("testnet", "first", 1), false)
+            .unwrap()
+        else {
+            panic!("expected a queued payment");
+        };
+        memory
+            .payments()
+            .enqueue(&batch("mainnet", "first", 1), true);
+        memory
+            .payments()
+            .enqueue(&batch("testnet", "second", 1), true);
+        memory.record(&AppEvent::WalletRemoved {
+            network: "testnet".into(),
+            wallet_id: "first".into(),
+        });
+        assert!(memory.payments().pending.remove(&seq).is_none());
+        assert_eq!(
+            memory.take_held_transactions("testnet")[0].wallet_id,
+            "second"
+        );
+        memory.record(&AppEvent::SessionClosed {
+            network: "mainnet".into(),
+        });
+        assert!(memory.take_held_transactions("mainnet").is_empty());
+    }
+
     #[test]
     fn the_sync_log_notes_turns_not_heights() {
         let log = SyncLog::default();
@@ -1543,6 +1825,18 @@ mod tests {
             .map(AppEvent::from)
             .collect();
             events.push(AppEvent::EventsOverflowed);
+            events.push(AppEvent::ReceiveAddressChanged {
+                network: network().dir_name(),
+            });
+            events.push(AppEvent::LockReconcileChanged {
+                network: network().dir_name(),
+            });
+            events.push(AppEvent::HeldTransactionsReady {
+                network: network().dir_name(),
+            });
+            events.push(AppEvent::WalletsChanged {
+                network: network().dir_name(),
+            });
             events
         };
         let at_caps = |cap: usize| "\u{1}".repeat(cap / 6) + &"x".repeat(cap % 6);
@@ -1575,9 +1869,13 @@ mod tests {
                 AppEvent::Backups { .. } => 22,
                 AppEvent::MoveProgress { .. } => 23,
                 AppEvent::AppConnectProgress { .. } => 24,
+                AppEvent::ReceiveAddressChanged { .. } => 25,
+                AppEvent::LockReconcileChanged { .. } => 26,
+                AppEvent::HeldTransactionsReady { .. } => 27,
+                AppEvent::WalletsChanged { .. } => 28,
             };
             let seen: std::collections::BTreeSet<_> = events.iter().map(variant).collect();
-            assert_eq!(seen, (0..25).collect());
+            assert_eq!(seen, (0..29).collect());
 
             let mut largest = (0, None);
             for event in &events {
@@ -1820,7 +2118,15 @@ mod tests {
         let started = Instant::now();
         st.sink.emit(spv(true));
         st.stalled.recv().unwrap();
-        while st.sink.tx.try_send(AppEvent::from(spv(true))).is_ok() {}
+        while st
+            .sink
+            .tx
+            .try_send(QueuedEvent {
+                event: AppEvent::from(spv(true)),
+                payment: None,
+            })
+            .is_ok()
+        {}
         // The queue is full: CAP events wait, the first is in flight. Every
         // further emit returns at once and is dropped, notices included.
         for i in 0..10_000 {

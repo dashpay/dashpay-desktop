@@ -562,7 +562,6 @@ export type KeyKind = KeyMaterialInput["kind"];
 
 export const KEY_KINDS: { kind: KeyKind; readonly label: string }[] = [
   { kind: "hdSeed", get label() { return t("settings.backups.keyKinds.hdSeed"); } },
-  { kind: "xprv", get label() { return t("settings.backups.keyKinds.xprv"); } },
   { kind: "descriptors", get label() { return t("settings.backups.keyKinds.descriptors"); } },
 ];
 

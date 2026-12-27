@@ -36,6 +36,10 @@ pub const DEBUG_QUIT_DELAY: &str = "DW_DEBUG_QUIT_DELAY_MS";
 /// payment going out at the quit still gets its note. The engine's own waits (a Shielded pass, an
 /// operation in flight) have no limit; what runs longer ends as a crash would end it (E0-04 §8.5).
 pub const QUIT_LIMIT: Duration = Duration::from_secs(90);
+/// The same while a start hangs in dash-spv (`NetworkSession::start_hangs`) and nothing is on its way. A
+/// close waits for that start before anything else and nothing ends it, so none of its steps would begin.
+/// The user was told to open the app again, and that launch waits `InstanceLock::LAUNCH_WAIT` for the folder.
+pub const HUNG_QUIT_LIMIT: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 thread_local! {
@@ -971,46 +975,75 @@ impl AppState {
     /// queued commands, and returns without waiting on the build.
     ///
     /// The open wallet locks before the close, which may hang, and stays locked; both together have
-    /// [`QUIT_LIMIT`]. A close cut short is no error: the process ends either way.
+    /// [`QUIT_LIMIT`], of which the close has [`Self::quit_lock`]'s. A close cut short is no error: the
+    /// process ends either way.
     pub(crate) async fn shutdown_engine(&self) -> Result<(), AppError> {
-        // Within the limit too: the lock waits for a vault write under way.
-        let locked = tauri::async_runtime::spawn_blocking(self.quit_lock());
+        let (limit, lock) = self.quit_lock();
+        #[cfg(test)]
+        let whole = (self.quit_for_test.lock().unwrap()).map_or(QUIT_LIMIT, |(limit, _)| limit);
+        #[cfg(not(test))]
+        let whole = QUIT_LIMIT;
+        // Within the limit too: the lock waits for a vault operation under way.
+        let locked = tauri::async_runtime::spawn_blocking(lock);
         let closing = async {
             if let Err(e) = locked.await {
                 tracing::error!(error = %e, "the quit's lock ended early");
             }
-            self.close_engine().await
+            tokio::time::timeout(limit, self.close_engine()).await
         };
-        #[cfg(test)]
-        let limit = (self.quit_for_test.lock().unwrap()).map_or(QUIT_LIMIT, |(limit, _)| limit);
-        #[cfg(not(test))]
-        let limit = QUIT_LIMIT;
-        match tokio::time::timeout(limit, closing).await {
+        match tokio::time::timeout(whole, closing).await.flatten() {
             Ok(closed) => closed,
             Err(_) => {
-                tracing::warn!(?limit, "quitting before the engine closed");
+                tracing::warn!(?limit, ?whole, "quitting before the engine closed");
                 Ok(())
             }
         }
     }
 
+    /// Locks the open wallet for the rest of the process; how long the quit then waits for the engine.
+    #[cfg(desktop)]
+    pub fn begin_quit(&self) -> Duration {
+        let (limit, lock) = self.quit_lock();
+        lock();
+        limit
+    }
+
+    /// A payment, mixing, a Platform flow, a Shielded call or a change of the vault or of a device slot
+    /// runs on `session`, or that can't be read. A flow whose lease a lock ended counts until its call has returned.
+    fn on_its_way(&self, session: &NetworkSession) -> bool {
+        let running = crate::api::network::running(session, &self.broadcasts);
+        let returning = |leases: Vec<dw_engine::platform::LeaseView>| {
+            (leases.iter()).any(|lease| lease.call_running || lease.in_flight > 0)
+        };
+        !matches!(running, Ok(None))
+            || session.leases().map_or(true, returning)
+            || session.shielded_call_runs()
+            || session.vault().is_writing()
+            || self.device.is_changing()
+    }
+
     /// Locks the open wallet for the rest of the process.
     #[cfg(desktop)]
     pub(crate) fn lock_for_quit(&self) {
-        (self.quit_lock())();
+        self.quit_lock().1();
     }
 
-    fn quit_lock(&self) -> impl FnOnce() + Send + 'static {
+    /// The quit's lock, and how long the engine then has. That is read first: the lock ends the leases,
+    /// which tell what is on its way.
+    pub(crate) fn quit_lock(&self) -> (Duration, impl FnOnce() + Send + 'static) {
         let session = self.session_for_lock();
+        let hangs = (session.as_ref()).is_some_and(|s| s.start_hangs() && !self.on_its_way(s));
+        let limit = if hangs { HUNG_QUIT_LIMIT } else { QUIT_LIMIT };
         #[cfg(test)]
         let waits = *self.quit_lock_waits.lock().unwrap();
-        move || {
+        let lock = move || {
             #[cfg(test)]
             std::thread::sleep(waits);
             if let Some(session) = session {
                 session.lock_for_quit();
             }
-        }
+        };
+        (limit, lock)
     }
 
     /// [`Self::shutdown_engine`] without the lock and the limit, for a desktop's quit, which sets both

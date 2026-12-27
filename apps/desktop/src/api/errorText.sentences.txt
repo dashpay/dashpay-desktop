@@ -345,6 +345,8 @@ CardsRelay refused access. Sign in again.
     Sign in to CardsRelay again.
 This merchant doesn't sell that amount. Choose another amount.
     The shop doesn't sell that amount. Choose another amount.
+CardsRelay changed this card's currency. Close the card and open it again.
+    The card's currency changed. Close the card and open it again.
 Could not reach CardsRelay. Try again.
     Could not reach CardsRelay. Check your connection and try again.
 CardsRelay is unavailable right now. Try again in a moment.
@@ -369,12 +371,12 @@ CardsRelay refused this wallet's refund address.
     This wallet's refund address was refused.
 CardsRelay refused the order details.
     CardsRelay declined the request. Check the details and try again.
-The amount is below this card's minimum of ${}.
-    The amount is below this card's minimum of $12.
+The amount is below this card's minimum of {}.
+    The amount is below this card's minimum of 12.
 The amount is below this card's minimum.
     The amount is below this card's minimum.
-The amount is above this card's maximum of ${}.
-    The amount is above this card's maximum of $12.
+The amount is above this card's maximum of {}.
+    The amount is above this card's maximum of 12.
 The amount is above this card's maximum.
     The amount is above this card's maximum.
 This card is sold out. Choose another amount.

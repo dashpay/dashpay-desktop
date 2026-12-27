@@ -97,6 +97,23 @@ test("the gift-card country opens over the cards: nothing moves, and a pick chan
   await expect(country).toContainText("Germany");
 });
 
+test("the gift-card country starts as the system's region, and a pick is there again after a restart", async ({ page }) => {
+  const open = async () => {
+    await openPhone(page, "funded", "light", "&network=mainnet&region=DE");
+    await fromMore(page, "explore-spend");
+    await page.getByTestId("explore-filters").tap();
+  };
+  await open();
+  const country = page.getByTestId("gift-country-select");
+  await expect(country).toContainText("Germany (EUR)");
+  await country.tap();
+  await page.getByTestId("gift-country-select-ES").tap();
+  await page.getByTestId("explore-filter-apply").tap();
+  await expect(page.getByTestId("explore-filter-sheet")).toHaveCount(0);
+  await open();
+  await expect(country).toContainText("Spain (EUR)");
+});
+
 test("General keeps the look and the language; Local currency is its own page; how amounts look, the wallet's behaviour, gift cards and the network are in Advanced", async ({ page }) => {
   await openPhone(page, "fiat");
   await fromMore(page, "settings-general");

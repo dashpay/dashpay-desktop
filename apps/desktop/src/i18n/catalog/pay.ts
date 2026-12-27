@@ -373,6 +373,10 @@ export const pay = {
     unmixedSome: "Some of these coins aren't mixed, so this payment can be traced. To pay privately, choose Fully mixed funds only.",
     /** A normal payment that also spends fully mixed coins (funds review P1). */
     fullyMixed: "This payment also spends fully mixed coins.",
+    /** Its Dash left the Shielded balance for an earlier payment that wasn't sent. */
+    waitsForMoved: "Waits for Dash on its way from your Shielded balance.",
+    /** The same as a small line under the balance in a window's Using row: "Shielded balance". */
+    usingWaits: "Waits for Dash still on its way",
     checkingPolicy: "Checking the payment settings",
     passphrase: "Passphrase",
     wait: "Too many attempts. Try again in {secs} s.",

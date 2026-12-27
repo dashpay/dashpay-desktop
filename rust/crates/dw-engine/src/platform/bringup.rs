@@ -314,12 +314,28 @@ impl NetworkSession {
     /// meanwhile, and `SpvStateChanged{running: true}` reports the start.
     /// A dash-spv failure at that point is `Notice{SpvError}`. Idempotent
     /// while starting or running. Configuration errors are returned here.
+    /// Until [`Self::stop_spv`] it is started again should it fail or end
+    /// (`spv_watch`).
     pub async fn start_spv(self: &Arc<Self>) -> Result<(), EngineError> {
+        self.schedule_spv(false).await
+    }
+
+    /// [`Self::start_spv`]; with `only_wanted`, not once SPV was stopped.
+    pub(crate) async fn schedule_spv(
+        self: &Arc<Self>,
+        only_wanted: bool,
+    ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
             let manager = this.manager()?;
             let _lifecycle = this.platform.lifecycle.lock().await;
+            if !only_wanted {
+                // Before the check, which fails on a full or read-only disk too.
+                this.spv_wanted.store(true, Ordering::SeqCst);
+            } else if !this.spv_is_wanted() {
+                return Ok(());
+            }
             this.spv_config()?;
             if this.platform_spv_state(&manager) != SpvState::Stopped {
                 return Ok(());
@@ -400,6 +416,7 @@ impl NetworkSession {
 
     /// [`Self::stop_spv`] for a caller that holds `platform.lifecycle`.
     pub(super) async fn stop_spv_held(&self, manager: &Manager) -> Result<(), EngineError> {
+        self.spv_wanted.store(false, Ordering::SeqCst);
         let drained = self.stop_platform(manager).await;
         self.stop_spv_inner(manager).await?;
         drained

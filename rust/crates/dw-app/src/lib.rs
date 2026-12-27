@@ -619,17 +619,19 @@ fn run_desktop() {
             && let Some(state) = handle.try_state::<AppState>()
         {
             #[cfg(desktop)]
-            shell::quit::end_if_stuck();
+            shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
             // First: neither the clipboard nor the claim, which may wait for others, holds it up.
-            state.lock_for_quit();
+            let limit = state.begin_quit();
+            #[cfg(desktop)]
+            shell::quit::end_if_stuck(limit);
             #[cfg(desktop)]
             shell::device::clear_secret();
             // Before the wait: a launch during it would hand itself to this
             // process and end, showing nothing. Without the claim it waits
             // for the instance lock, or says why it can't open.
             shell::native::release_single_instance(handle);
-            shell::quit::close_engine(handle, shell::quit::ENGINE_LIMIT);
+            shell::quit::close_engine(handle, limit);
         }
         // An AppImage restarts off its old mount; elsewhere Tauri restarts.
         #[cfg(target_os = "linux")]
