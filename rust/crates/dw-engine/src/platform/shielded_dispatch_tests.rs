@@ -5658,12 +5658,15 @@ mod purchase_links {
         let by_link = [(core_address(1).script_pubkey(), NOTE / 1_000, None)];
         let pending = format!(r#"{{"kind":5,"amount":{NOTE},"status":0,"counterparty":"6a"}}"#);
         let failed = pending.replace(r#""status":0"#, r#""status":2"#);
+        let no_amount = |row: &str| row.replace(&format!("{NOTE}"), "null");
         for damaged in [&*pending, "{}", ""] {
             row(Some(damaged));
             assert_eq!(named(), by_link, "{damaged}");
         }
-        row(Some(&failed));
-        assert_eq!(named(), [], "it failed");
+        for failed in [&failed, &no_amount(&failed)] {
+            row(Some(failed));
+            assert_eq!(named(), [], "it failed: {failed}");
+        }
         row(Some(&pending));
         h.rewrite(1, "status = 'not_executed'");
         assert_eq!(named(), [], "it never went");
@@ -5674,6 +5677,9 @@ mod purchase_links {
         row(Some(&pending));
         h.f.engine.block_on(session.leases.close_journal());
         assert_eq!(named(), [], "the journal can't be read");
+        let confirmed = pending.replace(r#""status":0"#, r#""status":1"#);
+        row(Some(&no_amount(&confirmed)));
+        assert_eq!(named(), by_link, "its row says that it went");
     }
 
     /// A link that does not read fails the read of its own order, unless its
@@ -5831,6 +5837,9 @@ mod purchase_links {
             let s = Arc::clone(&h.f.session);
             (h.f.engine).block_on(async move { write_raw(&s, wallet, "feed", "{}").await });
             assert!(read("7").is_err(), "the record does not read: {why}");
+            let named = named_by_records(&h.f.session, wallet);
+            let named = h.f.engine.block_on(named).unwrap();
+            assert!(named.is_empty(), "Home goes on without it: {why}");
             let old = r#"{"createdAt":1}"#;
             let s = Arc::clone(&h.f.session);
             (h.f.engine).block_on(async move { write_raw(&s, wallet, "feed", old).await });

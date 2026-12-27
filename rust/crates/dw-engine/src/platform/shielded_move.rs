@@ -1271,18 +1271,30 @@ pub(super) async fn made_for_any(
     session: &NetworkSession,
     wallet: WalletId,
 ) -> Result<Vec<HandedStep>, ShieldedError> {
-    let rows = scope(wallet);
-    let named = session
-        .appdb_op(move |db| db.settings_with_prefix_lossy(&rows, PURCHASE_PREFIX))
+    let scope = scope(wallet);
+    let (mut purchases, rows, forged) = session
+        .appdb_op(move |db| {
+            let purchases = purchases_of(db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)?);
+            if purchases.is_empty() {
+                return Ok(Default::default());
+            }
+            let rows = db.settings_with_prefix_lossy(&scope, MOVE_PREFIX)?;
+            let forged = db.settings_with_prefix_lossy(&scope, FORGED_PREFIX)?;
+            Ok((purchases, rows, forged))
+        })
         .await
         .map_err(engine)?;
-    if named.is_empty() {
-        return Ok(Vec::new());
-    }
+    let forged: HashSet<&str> = (forged.iter())
+        .map(|(key, _)| &key[FORGED_PREFIX.len()..])
+        .collect();
     let network = session.vault().network();
-    let all = records(session, wallet).await?;
-    Ok((all.known.iter())
-        .filter_map(|s| handed_steps(network, &s.record, s.record.purchase.as_ref()?).ok())
+    Ok((rows.into_iter())
+        .filter_map(|(key, raw)| {
+            let id = &key[MOVE_PREFIX.len()..];
+            let purchase = purchases.remove(id)?;
+            let stored = readable(id, raw?, forged.contains(id)).ok()?;
+            handed_steps(network, &stored.record, &purchase).ok()
+        })
         .flatten()
         .collect())
 }

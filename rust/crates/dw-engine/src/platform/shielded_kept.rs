@@ -692,6 +692,12 @@ struct KeptWithdrawal {
     created_at_ms: u64,
 }
 
+/// A kept row's status, whatever else of the row reads.
+#[derive(Deserialize)]
+struct KeptStatus {
+    status: u8,
+}
+
 /// A kept withdrawal row that did not fail, with its wallet and activity.
 pub(crate) struct KeptRow {
     owner: String,
@@ -975,8 +981,9 @@ async fn by_link(
     rows: &[OwnWithdrawal],
     links: &super::incoming::Links,
 ) -> Result<Vec<OwnWithdrawal>, crate::EngineError> {
+    let whole: HashSet<[u8; 32]> = rows.iter().map(|r| r.id).collect();
     let mut damaged: Vec<OwnWithdrawal> = (links.iter())
-        .filter(|(id, _)| !rows.iter().any(|r| r.id == **id))
+        .filter(|(id, _)| !whole.contains(*id))
         .filter_map(|(id, link)| link.withdrawal(*id))
         .collect();
     if damaged.is_empty() {
@@ -985,10 +992,12 @@ async fn by_link(
     let this = wallet.to_string();
     let scope = dw_appdb::local_scope(&this);
     let kept = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PREFIX))).await?;
+    let ids: HashSet<[u8; 32]> = damaged.iter().map(|w| w.id).collect();
     let status: HashMap<[u8; 32], Option<u8>> = (kept.into_iter())
         .filter_map(|(key, value)| {
-            let row = value.and_then(|v| serde_json::from_str::<KeptWithdrawal>(&v).ok());
-            Some((hex32(key.strip_prefix(PREFIX)?)?, row.map(|r| r.status)))
+            let id = hex32(key.strip_prefix(PREFIX)?).filter(|id| ids.contains(id))?;
+            let row = value.and_then(|v| serde_json::from_str::<KeptStatus>(&v).ok());
+            Some((id, row.map(|r| r.status)))
         })
         .collect();
     damaged.retain(|w| status.get(&w.id).is_some_and(|s| *s != Some(FAILED)));
