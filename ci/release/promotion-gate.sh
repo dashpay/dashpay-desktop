@@ -2,7 +2,7 @@
 # May a published stable pre-release become the Latest release, which installed copies update to? Anybody can run this: it
 # only reads, and it fails closed (docs/release/STABLE-SIGNING.md). promote.sh runs it and does nothing unless it passes.
 #
-#   ci/release/promotion-gate.sh --tag vX.Y.Z --repo owner/name [--record FILE]
+#   ci/release/promotion-gate.sh --tag vX.Y.Z --repo owner/name [--plan-result URL] [--record FILE]
 #
 # Run it from a full-history checkout of main. It requires that:
 #   1. the release is published as an immutable pre-release with exactly the files of a stable release, each with the checksum that
@@ -15,21 +15,25 @@
 #      the run fails when the release's SHA256SUMS has another checksum, so no run of other files counts;
 #   5. no open issue is labelled release-blocker or release-hold.
 #
-# It asks for no waiting time. It names the stored formats of the wallet that changed (stored-formats.sh) since Latest or since
-# a version that was taken back after Latest, because copies of those stay installed and update to this one: that update is
-# tested by the plan in docs/release/CHECKLIST.md, section 7.
+#   6. if a stored format of the wallet changed (stored-formats.sh) since Latest, or since a version that was taken back after
+#      Latest, the update of existing wallets was tested by the plan in docs/release/CHECKLIST.md, section 7: copies of those
+#      versions stay installed and update to this one. --plan-result is the issue or comment in this repository with the
+#      result, by an account that can write here. For each such version it has the line
+#          Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <the SHA-256 of the release's SHA256SUMS>
 #
-# --record writes the answer with the runs it relied on, as Markdown for the release page.
+# It asks for no waiting time. --record writes the answer with the runs it relied on, as Markdown for the release page.
 set -euo pipefail
 
 tag=
 repo=
 record=
+plan=
 while (($#)); do
   case "$1" in
     --tag) tag=${2:?}; shift 2 ;;
     --repo) repo=${2:?}; shift 2 ;;
     --record) record=${2:?}; shift 2 ;;
+    --plan-result) plan=${2:?}; shift 2 ;;
     *) echo "promotion-gate: unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -111,13 +115,43 @@ age=$(jq '((now - (.published_at | fromdate)) / 3600) | floor' "$work/release.js
 taken_back_since "$latest" "$tag"
 compared=
 formats=
+plan_lines=()
 for old in $latest $back; do
   git fetch --quiet origin "+refs/tags/$old:refs/tags/$old" || die "cannot fetch the tag $old"
   changed=$("$here/stored-formats.sh" changed "refs/tags/$old" "$sha") || die "cannot compare the stored formats of $old and $tag"
   compared+="${compared:+, }$old$([[ "$old" == "$latest" ]] || echo " (taken back)")"
-  [[ -z "$changed" ]] || formats+="${formats:+; }since $old: $(paste -sd ';' - <<< "$changed" | sed 's/;/; /g')"
+  [[ -n "$changed" ]] || continue
+  plan_lines+=("Test plan passed: $old to $tag, SHA256SUMS $sums")
+  formats+="${formats:+; }since $old: $(paste -sd ';' - <<< "$changed" | sed 's/;/; /g')"
 done
 if [[ -z "$compared" ]]; then formats="nothing to compare with"; else formats="${formats:-no} (compared with $compared)"; fi
+
+plan_result="not needed"
+if ((${#plan_lines[@]})); then
+  need="a stored format of the wallet changed ($formats), so the plan in docs/release/CHECKLIST.md, section 7, comes first"
+  [[ -n "$plan" ]] || die "$need. When every step has passed, write the result in an issue or a comment of this repository, with
+$(printf '  %s\n' "${plan_lines[@]}")
+and name its address: --plan-result URL"
+  case "$plan" in
+    "https://github.com/$repo/"*) at=${plan#"https://github.com/$repo/"} ;;
+    *) at= ;;
+  esac
+  if [[ "$at" =~ ^(issues|pull)/[0-9]+#issuecomment-([0-9]+)$ ]]; then
+    at=issues/comments/${BASH_REMATCH[2]}
+  elif [[ ! "$at" =~ ^issues/[0-9]+$ ]]; then
+    die "--plan-result must be the address of an issue or a comment in $repo"
+  fi
+  gh api "repos/$repo/$at" > "$work/plan.json" || die "cannot read --plan-result $plan"
+  author=$(jq -r '.user.login // ""' "$work/plan.json")
+  [[ "$author" =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]] || die "cannot tell who wrote --plan-result $plan"
+  may=$(gh api "repos/$repo/collaborators/$author/permission" --jq .permission) || die "cannot tell whether $author, who wrote --plan-result, can write here"
+  [[ "$may" == admin || "$may" == write ]] || die "$author, who wrote --plan-result, cannot write to $repo: anybody can comment, so that does not count"
+  jq -r '.body // ""' "$work/plan.json" | tr -d '\r' > "$work/plan.txt"
+  for line in "${plan_lines[@]}"; do
+    grep -qxF -- "$line" "$work/plan.txt" || die "$need. --plan-result does not have this line: $line"
+  done
+  plan_result="[passed]($plan)"
+fi
 
 echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, out for $age h, stored formats changed: $formats"
 if [[ -n "$record" ]]; then
@@ -138,6 +172,7 @@ if [[ -n "$record" ]]; then
     for app in "${apps[@]}"; do echo "| ${app%%|*} | $(run_link "${app##*|}") |"; done
     echo "| Version before | ${latest:-none} |"
     echo "| Stored wallet formats changed | $formats |"
+    echo "| Update of existing wallets | $plan_result |"
     echo "| Time as a pre-release | $age h |"
     echo
     echo "</details>"

@@ -2,10 +2,10 @@
 # Make a tested stable pre-release the Latest release, or take a bad one back (docs/release/STABLE-SIGNING.md). Nothing
 # else in this repository makes a pre-release Latest.
 #
-#   ci/release/promote.sh vX.Y.Z --repo owner/name
+#   ci/release/promote.sh vX.Y.Z [--plan-result URL] --repo owner/name
 #       runs promotion-gate.sh and refuses unless it passes; then one API call makes the release Latest and replaces the
 #       notice on its page by the gate's record. For a version that is released already, it only makes sure that the newest
-#       released one is Latest
+#       released one is Latest. The gate says when it needs --plan-result, the result of the test plan
 #   ci/release/promote.sh --take-back vX.Y.Z --reason "<what is wrong>" --repo owner/name
 #       one call makes it a pre-release again and puts a warning on its page, a second one makes the version before it
 #       Latest. If there is none, nothing is Latest until the next version. Needs no gate. The version never becomes
@@ -18,11 +18,13 @@ set -euo pipefail
 tag=
 repo=
 reason=
+plan=
 back=0
 while (($#)); do
   case "$1" in
     --take-back) back=1; shift ;;
     --reason) reason=${2:?}; shift 2 ;;
+    --plan-result) plan=${2:?}; shift 2 ;;
     --repo) repo=${2:?}; shift 2 ;;
     v*) [[ -z "$tag" ]] || { echo "promote: one version at a time" >&2; exit 1; }; tag=$1; shift ;;
     *) echo "promote: unknown option: $1" >&2; exit 1 ;;
@@ -208,7 +210,7 @@ if [[ "$(jq .prerelease "$work/release.json")" == false ]]; then
 fi
 baseline=$(baseline_of "$tag")
 before=$(versions_before)
-"$here/promotion-gate.sh" --tag "$tag" --repo "$repo" --record "$work/record.md" || die "$tag stays a pre-release"
+"$here/promotion-gate.sh" --tag "$tag" --repo "$repo" ${plan:+--plan-result "$plan"} --record "$work/record.md" || die "$tag stays a pre-release"
 # The gate takes a while. What can change by a click is asked once more, right before the write, and the page last of all.
 require_no_hold
 require_newer "$tag"

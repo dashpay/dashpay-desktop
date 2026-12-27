@@ -59,8 +59,8 @@ only when all of these hold, and otherwise rejects the run and says why:
    - The title names the build and says either `Azure Artifact Signing` or the YubiKey signature's commit. The job checks
      the build's attestations and the selected signature against the pinned publisher.
    - Nobody has tested the app from these files yet, and this is the last decision of the second account. After it, the
-     gate for Latest decides by the app tests alone. So if something about the version should wait, reject the run or open
-     a `release-hold` now.
+     gate for Latest decides by the app tests, and by the test plan if a stored format changed. So if something about the
+     version should wait, reject the run or open a `release-hold` now.
 4. The tag is annotated and signed by a known key: `git fetch --force origin tag vX.Y.Z`, then `git verify-tag vX.Y.Z`.
    On a machine that does not know the key, GitHub's answer counts if the tag's page also shows our account as the
    tagger: "Verified" there, or `gh api repos/dashpay/dashpay-desktop/git/tags/$(git rev-parse vX.Y.Z) --jq
@@ -124,7 +124,7 @@ What it does, step by step, for when one has to be done by hand:
    nothing published. They then cannot tell a build with a wrong update address from a right one, so check by hand
    that the next version after that one is offered.
 6. **Promote it**, from an up-to-date checkout of `main`: `ci/release/promote.sh "$TAG" --repo "$R"`. It refuses unless
-   the gate passes. Then one call makes the release Latest and replaces the notice on its page by the gate's record: the
+   the gate passes, and says so when it needs `--plan-result URL`. Then one call makes the release Latest and replaces the notice on its page by the gate's record: the
    checksum and every run the decision rests on.
 7. **Test the update** from the version before: `macos-qa.yml` and `linux-smoke.yml` with that version as `tag` and the new
    one as `update_to`. Before the promotion no installed copy can be offered the new version, so the app tests cannot
@@ -137,10 +137,11 @@ its gate; `promote.sh` says so, and the way out is to take it back.
 **No waiting time: a test plan.** A version stays a pre-release only until its tests have passed. Before you promote it,
 go through "Before a stable release becomes Latest" in [`CHECKLIST.md`](CHECKLIST.md) section 7. If a stored format
 changed since the Latest version, or since one that was taken back after it and may still be installed, users may not be
-able to go back, so the update of existing wallets in that plan matters most. The gate names the changed formats, and
-the record on the release page keeps them. `ci/release/stored-formats.sh` decides, by the migrations, version constants
-and stored types listed in `ci/release/stored-formats.txt`, in both versions and on `main`. Where these lists disagree,
-the strictest entry counts, and the script prints which one. The Rust lint job fails when a version constant, or a type
+able to go back. Then the gate refuses until `--plan-result` names the plan's result for exactly these files: an issue or
+a comment in this repository, by an account that can write to it. `ship.sh` stops there for a person. The record on the
+release page names the changed formats and links the result. `ci/release/stored-formats.sh` decides, by the migrations,
+version constants and stored types listed in `ci/release/stored-formats.txt`, in both versions and on `main`. Where these
+lists disagree, the strictest entry counts, and the script prints which one. The Rust lint job fails when a version constant, or a type
 inside a listed one, is missing from the list. It does not see a type that is stored without being listed, a changed
 encoding whose version nobody raised, nor changes to `shielded.sqlite`, whose tables the pinned library changes without
 a version.

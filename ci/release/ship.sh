@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One command that takes a commit of main to a released stable version (docs/release/STABLE-SIGNING.md, "Ship a version").
 #
-#   ci/release/ship.sh vX.Y.Z --repo owner/name [--commit SHA] [--wait] [--again STEP]
+#   ci/release/ship.sh vX.Y.Z --repo owner/name [--commit SHA] [--wait] [--again STEP] [--plan-result URL]
 #
 # Every call reads the state from GitHub, does each step that is ready and says what it waits for. Nothing is remembered
 # here, so it can be stopped and called again at any time, also on another machine. --wait keeps calling itself every five
@@ -15,7 +15,8 @@
 #   sign          starts the signing run. STOP: the second account's approval
 #   publish       the pre-release under test; started again up to twice, since it continues where it stopped
 #   apps          the app tests of the published files on macOS, Windows and Linux
-#   promote       promote.sh, if its gate passes
+#   promote       promote.sh, if its gate passes. STOP: when a stored format of the wallet changed, the gate needs
+#                 --plan-result, the result of the test plan (docs/release/CHECKLIST.md, section 7)
 #   update        the version before is offered this one, installs it and restarts, on macOS and Linux. If that fails, the
 #                 command to take the version back is printed: nothing is taken back by itself
 #
@@ -24,13 +25,14 @@
 # Exit codes: 0 released and the updates tested, 10 waiting for a run, 11 a person is needed, 1 something failed.
 set -euo pipefail
 
-tag='' repo='' commit='' wait_for_it=0 again='' azure=0 args=("$@")
+tag='' repo='' commit='' wait_for_it=0 again='' azure=0 plan='' args=("$@")
 while (($#)); do
   case "$1" in
     --repo) repo=${2:?}; shift 2 ;;
     --commit) commit=${2:?}; shift 2 ;;
     --again) again=${2:?}; shift 2 ;;
     --azure) azure=1; shift ;;
+    --plan-result) plan=${2:?}; shift 2 ;;
     --wait) wait_for_it=1; shift ;;
     v*) tag=$1; shift ;;
     *) echo "ship: unknown option: $1" >&2; exit 1 ;;
@@ -56,6 +58,7 @@ if ((wait_for_it)); then
     # --again and --commit are for the first pass only.
     passes=("$tag" --repo "$repo")
     ((azure)) && passes+=(--azure)
+    [[ -z "$plan" ]] || passes+=(--plan-result "$plan")
     sleep "${DW_POLL_SECONDS:-300}"
   done
 fi
@@ -290,8 +293,9 @@ if [[ "$latest" != "$tag" || "$page" != promoted ]]; then
   fi
   ((!${#waiting[@]})) || stop 10 "waiting for $(printf '%s; ' "${waiting[@]}")"
   rc=0
-  answer=$("$here/promote.sh" "$tag" --repo "$repo" 2>&1) || rc=$?
+  answer=$("$here/promote.sh" "$tag" --repo "$repo" ${plan:+--plan-result "$plan"} 2>&1) || rc=$?
   echo "$answer"
+  [[ $rc -eq 0 || "$answer" != *--plan-result* ]] || stop 11 "$tag needs the result of its test plan; the reason is above"
   ((rc == 0)) || stop 1 "the promotion of $tag did not finish; the reason is above"
 fi
 

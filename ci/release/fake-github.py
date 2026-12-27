@@ -8,6 +8,7 @@ published without make_latest=false becomes Latest. A write with a conditional h
 After every write it appends the state of Latest to $FAKE/history.
 
 Lists of runs start with the newest, and times are whole seconds: all runs that are dispatched here start in the same one.
+Issues and comments are in `texts` by their number, and what a login may do is in `people`.
 A dispatched run gets the title that the workflow's own `run-name` gives it, from the files in $WORKFLOWS.
 
 `gh attestation verify` accepts the files whose SHA-256 is in $FAKE/attested. MEANWHILE=N runs $FAKE/meanwhile, another
@@ -274,6 +275,10 @@ def main():
                 out = write(patch)
             elif len(parts) == 3:
                 out = out["assets"]
+    elif parts[0] == "collaborators":
+        out = {"permission": db.get("people", {}).get(parts[1]) or fail("Not Found (HTTP 404)")}
+    elif parts[0] == "issues" and len(parts) > 1:
+        out = db.get("texts", {}).get(parts[-1]) or fail("Not Found (HTTP 404)")
     elif parts[0] == "issues":
         out = db["issues"].get(path.split("labels=")[1].split("&")[0], [])
     elif parts[:2] == ["actions", "workflows"]:
