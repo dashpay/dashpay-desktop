@@ -156,6 +156,7 @@ jobs:
           set -euo pipefail
           signing="$RUNNER_TEMP/signing"
           mkdir -m 700 "$signing"
+          echo "SIGNING_DIR=$signing" >> "$GITHUB_ENV"
           keychain="$signing/app-signing.keychain-db"
           keychain_password="$(openssl rand -hex 32)"
           echo '::add-mask::'"$keychain_password"
@@ -165,7 +166,6 @@ jobs:
           security list-keychains -d user > "$signing/original-keychains.txt"
           original_default="$(security default-keychain -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
           {
-            echo "SIGNING_DIR=$signing"
             echo "SIGNING_KEYCHAIN_PATH=$keychain"
             echo "ORIGINAL_DEFAULT_KEYCHAIN=$original_default"
           } >> "$GITHUB_ENV"
@@ -196,15 +196,13 @@ jobs:
             /-----END CERTIFICATE-----/ { printing = 0 }' > "$signing/distribution.pem"
           openssl x509 -in "$signing/distribution.pem" -noout >/dev/null
           uuid="$(plutil -extract UUID raw -o - "$signing/profile.plist")"
+          echo "IOS_PROFILE_UUID=$uuid" >> "$GITHUB_ENV"
           for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
             mkdir -p "$dir"
             cp "$signing/profile.mobileprovision" "$dir/$uuid.mobileprovision"
           done
           cert_serial="$(openssl x509 -in "$signing/distribution.pem" -noout -serial | sed 's/^serial=//')"
-          {
-            echo "IOS_PROFILE_UUID=$uuid"
-            echo "SIGNING_IDENTITY=$sha1"
-          } >> "$GITHUB_ENV"
+          echo "SIGNING_IDENTITY=$sha1" >> "$GITHUB_ENV"
           echo "profile_uuid=$uuid" >> "$GITHUB_OUTPUT"
           echo "cert_serial=$cert_serial" >> "$GITHUB_OUTPUT"
 

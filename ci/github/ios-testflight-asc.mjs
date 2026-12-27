@@ -209,7 +209,7 @@ async function post() {
   }
   const detail = (await api('GET', `/v1/builds/${build.id}/buildBetaDetail`)).data?.attributes ?? {};
   if (['MISSING_EXPORT_COMPLIANCE', 'IN_EXPORT_COMPLIANCE_REVIEW'].includes(detail.internalBuildState)) {
-    output(`- Build in group: pending export compliance (${detail.internalBuildState}).`);
+    fail(`the build is uploaded but not in ${groupName}: ${detail.internalBuildState}. Finish it in App Store Connect; do not upload it again`);
     return;
   }
   await api('POST', `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: build.id }] });
