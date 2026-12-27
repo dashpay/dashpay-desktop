@@ -506,8 +506,9 @@ pub(crate) struct Awaited {
     pub duffs: u64,
     /// A Shielded withdrawal, not a move from Platform.
     pub withdrawn: bool,
-    /// UNIX seconds it was recorded; `None` where the script is its alone, so
-    /// that its payout is known by that, whatever this device's clock said.
+    /// UNIX seconds it was recorded; `None` where the script was issued for its
+    /// move, so that its payout is known by that, whatever this device's clock
+    /// said.
     pub at: Option<u64>,
 }
 
