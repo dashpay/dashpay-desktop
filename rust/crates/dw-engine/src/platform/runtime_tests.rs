@@ -2427,12 +2427,12 @@ fn a_standstill_is_counted_on_through_a_start_but_not_off_the_screen() {
     let dir = dw_testutil::private_tempdir();
     let engine = engine(dir.path(), 2);
     let session = offline_testnet(&engine);
-    // The session looks as well: here every look is under one lock, after one that
-    // ends what was before.
-    let still_for = |secs: u64| {
+    // One time that only goes on. The session looks as well, at its own: here every
+    // look is under one lock, after one that ends what was before.
+    let mut now = crate::standstill::Now::read();
+    let mut still_for = |secs: u64| {
         let mut tracker = session.hub.tracker();
         let clock = tracker.standstill();
-        let mut now = crate::standstill::Now::read();
         clock.look(now, true, true);
         clock.heard_of_headers();
         for _ in 0..secs {

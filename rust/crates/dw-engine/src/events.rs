@@ -4315,7 +4315,6 @@ impl PumpTarget for SessionPump {
         }
         let now = crate::standstill::Now::read();
         if self.hub.tracker().look_for_a_standstill(now) {
-            tracing::warn!("the sync has not moved for a while, though it is connected");
             self.hub.pump.mark_sync();
         }
     }

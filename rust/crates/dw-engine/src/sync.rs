@@ -489,6 +489,7 @@ impl SyncTracker {
             self.filters_verified = 0;
             self.forget_scan();
             self.tip_time_height = None;
+            self.standstill.started();
         } else {
             // The heights stay: they still describe the stored chain.
             // `caught_up` and the peer list are only reported while running.
@@ -499,13 +500,16 @@ impl SyncTracker {
 
     /// Applies a dash-spv progress report. Returns whether the snapshot changed.
     pub(crate) fn on_progress(&mut self, progress: &SyncProgress) -> bool {
+        let was_stuck = self.stuck();
         let new = Readings::from_progress(progress);
         let verified = progress.filters().map_or(0, |f| f.processed());
         let filters_advanced = verified > self.filters_verified;
         self.filters_verified = verified;
         let height = |reading: Option<PhaseReading>| reading.map(|r| r.current);
-        self.standstill
-            .report((height(new.filter_headers), height(new.filters)));
+        self.standstill.report(crate::standstill::Heights {
+            filter_headers: height(new.filter_headers),
+            filters: height(new.filters),
+        });
         if filters_advanced
             || new.blocks_processed > self.readings.blocks_processed
             || older_missing(&new) < older_missing(&self.readings)
@@ -546,7 +550,7 @@ impl SyncTracker {
         if self.nothing_missing() {
             self.standstill.restart();
         }
-        changed || (was_stalled && !self.stall_notified)
+        changed || (was_stalled && !self.stall_notified) || was_stuck != self.stuck()
     }
 
     /// Moves [`Self::scan`] on to `new`, which replaces the readings.
@@ -825,8 +829,24 @@ impl SyncTracker {
     /// Whether the filter headers or the filters are at work and short of the
     /// synced headers, with a peer to ask.
     fn could_move(&self) -> bool {
+        self.headers_synced() && !self.failed && !self.peers.is_empty() && self.behind()
+    }
+
+    /// [`SyncSnapshot::stuck`].
+    fn stuck(&self) -> bool {
+        self.running
+            && !self.failed
+            && !caught_up(&self.readings)
+            && !self.peers.is_empty()
+            && self.behind()
+            && self.standstill.is_stuck()
+    }
+
+    /// Whether the filter headers or the filters are at work and short of the
+    /// headers.
+    fn behind(&self) -> bool {
         let r = &self.readings;
-        let Some(headers) = r.headers.filter(|_| self.headers_synced()) else {
+        let Some(headers) = r.headers else {
             return false;
         };
         let short = |phase: Option<PhaseReading>| {
@@ -835,7 +855,7 @@ impl SyncTracker {
                     && (p.current < headers.current || p.missing_below > 0)
             })
         };
-        !self.failed && !self.peers.is_empty() && (short(r.filter_headers) || short(r.filters))
+        short(r.filter_headers) || short(r.filters)
     }
 
     /// Whether the filters have reached the synced headers.
@@ -850,14 +870,23 @@ impl SyncTracker {
         there(r.filter_headers) && there(r.filters)
     }
 
-    /// Whether the sync counts as stuck from now on ([`SyncSnapshot::stuck`]).
+    /// Lets the time since the last look count. Returns whether the snapshot changed.
     pub(crate) fn look_for_a_standstill(&mut self, now: crate::standstill::Now) -> bool {
         let could_move = self.could_move();
         // A client that is off has none, and is asked anew when it starts.
         let peers = !self.running || !self.peers.is_empty();
-        self.standstill.look(now, could_move, peers)
+        let was_stuck = self.stuck();
+        self.standstill.look(now, could_move, peers);
+        was_stuck != self.stuck()
     }
 
+    /// A phone's app left the screen, or is back on it.
+    pub(crate) fn on_screen(&mut self, visible: bool) {
+        self.standstill.on_screen(visible);
+    }
+
+    /// Tests: the clock itself.
+    #[cfg(test)]
     pub(crate) fn standstill(&mut self) -> &mut crate::standstill::Standstill {
         &mut self.standstill
     }
@@ -948,7 +977,7 @@ impl SyncTracker {
                     .filter(|checking| checking.opening != Some(Opening::Rewrite))
                     .map(|checking| checking.still()))
                 .map(|still| still.as_secs()),
-            stuck: running && !caught_up && !self.peers.is_empty() && self.standstill.is_stuck(),
+            stuck: self.stuck(),
         }
     }
 
@@ -1298,6 +1327,87 @@ mod tests {
         t.standstill().heard_of_headers();
         assert!(!wait(&mut t, &mut now, 599));
         assert!(wait(&mut t, &mut now, 1));
+    }
+
+    /// Checked filters alone, with the same heights, take it back and are told once.
+    #[test]
+    fn a_stuck_sync_that_moves_again_is_told_though_no_height_does() {
+        let (mut t, mut now) = stands();
+        let checked = |tip, count| {
+            let mut filters = FiltersProgress::default();
+            filters.set_state(SyncState::Syncing);
+            filters.update_committed_height(289);
+            filters.update_target_height(tip);
+            filters.add_processed(count);
+            let mut p = short_of(tip);
+            p.update_filters(filters);
+            p
+        };
+        t.on_progress(&checked(305, 0));
+        assert!(wait(&mut t, &mut now, 600));
+        assert!(t.on_progress(&checked(306, 0)), "new headers, no move");
+        assert!(t.snapshot().stuck);
+        assert!(t.on_progress(&checked(306, 1)));
+        assert!(!t.snapshot().stuck);
+        assert!(!t.on_progress(&checked(306, 2)), "nothing new to tell");
+    }
+
+    /// What was counted before a new start of dash-spv, or before a long absence,
+    /// says nothing until that has reported where it is. It does at once then.
+    #[test]
+    fn a_stuck_sync_is_told_again_only_once_it_was_heard_of() {
+        let (mut t, mut now) = stands();
+        assert!(wait(&mut t, &mut now, 600));
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        assert!(!t.snapshot().stuck, "only a peer");
+        assert!(!wait(&mut t, &mut now, 5));
+        let mut p = short_of(305);
+        p.update_headers(headers(SyncState::Syncing, 305, 330));
+        t.on_progress(&p);
+        assert!(!t.snapshot().stuck, "headers still come");
+        let mut p = short_of(305);
+        p.update_filter_headers(filter_headers(SyncState::WaitForEvents, 300, 305));
+        t.on_progress(&p);
+        assert!(!t.snapshot().stuck, "the filter headers do not work yet");
+        assert!(t.on_progress(&short_of(305)));
+        assert!(t.snapshot().stuck);
+
+        t.standstill().on_screen(false);
+        wait(&mut t, &mut now, 60);
+        t.standstill().on_screen(true);
+        assert!(wait(&mut t, &mut now, 1), "that it is not known is told");
+        assert!(!t.snapshot().stuck);
+        assert!(t.on_progress(&short_of(306)));
+        assert!(t.snapshot().stuck);
+        assert!(!wait(&mut t, &mut now, 60));
+        assert!(t.snapshot().stuck, "and stays");
+    }
+
+    /// The last peer goes, and one comes back at the same height: dash-spv says that it
+    /// waits for connections, and then that the headers are synced again, with or
+    /// without the step between them.
+    #[test]
+    fn the_count_goes_on_after_a_reconnect_at_the_same_height() {
+        for syncs_between in [true, false] {
+            let (mut t, mut now) = stands();
+            assert!(!wait(&mut t, &mut now, 599));
+            let mut p = short_of(305);
+            connected(&mut t, &[]);
+            p.update_headers(headers(SyncState::WaitingForConnections, 305, 305));
+            t.on_progress(&p);
+            assert!(!wait(&mut t, &mut now, 60), "{syncs_between}");
+            connected(&mut t, &[PEER]);
+            if syncs_between {
+                p.update_headers(headers(SyncState::Syncing, 305, 305));
+                t.on_progress(&p);
+                assert!(!wait(&mut t, &mut now, 3));
+            }
+            t.on_progress(&short_of(305));
+            assert!(wait(&mut t, &mut now, 1), "{syncs_between}");
+            assert!(t.snapshot().stuck, "{syncs_between}");
+        }
     }
 
     #[test]

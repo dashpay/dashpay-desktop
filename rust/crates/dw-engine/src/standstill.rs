@@ -12,8 +12,12 @@ const GAP: Duration = Duration::from_secs(10);
 /// After this long the connections from before may be gone, though still listed.
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
-/// The filter headers' and the filters' heights.
-pub(crate) type Heights = (Option<u32>, Option<u32>);
+/// How far dash-spv reports the wallet's own part of the sync.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Heights {
+    pub filter_headers: Option<u32>,
+    pub filters: Option<u32>,
+}
 
 /// A time on both clocks: some systems' monotonic one stands still in a sleep.
 #[derive(Debug, Clone, Copy)]
@@ -88,10 +92,15 @@ impl Standstill {
         let moved = |old: &mut Option<u32>, new: Option<u32>| {
             new.is_some() && old.replace(new.unwrap_or_default()) != new
         };
-        let headers = moved(&mut self.heights.0, heights.0);
-        if moved(&mut self.heights.1, heights.1) || headers {
+        let headers = moved(&mut self.heights.filter_headers, heights.filter_headers);
+        if moved(&mut self.heights.filters, heights.filters) || headers {
             self.restart();
         }
+    }
+
+    /// dash-spv starts anew and has reported nothing yet.
+    pub(crate) fn started(&mut self) {
+        self.unheard = true;
     }
 
     /// dash-spv reports the block headers, all there, otherwise than before: a peer
@@ -102,19 +111,16 @@ impl Standstill {
 
     /// Looks at the time, with `could_move`: whether all it needs is there, and
     /// `peers`: whether any is known. Time without that, and a gap, do not count.
-    /// Returns whether it is stuck from now on.
-    pub(crate) fn look(&mut self, now: Now, could_move: bool, peers: bool) -> bool {
+    pub(crate) fn look(&mut self, now: Now, could_move: bool, peers: bool) {
         let passed = now.since(self.looked.replace(now).unwrap_or(now));
         let mut away = Duration::ZERO;
         if !self.hidden {
             away = now.since(self.seen.replace(now).unwrap_or(now));
         }
         self.unheard |= away >= STALE_AFTER || !peers;
-        let was = self.is_stuck();
         if could_move && !self.hidden && !self.unheard && passed < GAP {
             self.still += passed;
         }
-        !was && self.is_stuck()
     }
 
     pub(crate) fn is_stuck(&self) -> bool {
@@ -122,7 +128,7 @@ impl Standstill {
             true => STUCK_AFTER_OLDER,
             false => STUCK_AFTER,
         };
-        self.still >= after
+        !self.unheard && self.still >= after
     }
 }
 
@@ -130,7 +136,14 @@ impl Standstill {
 mod tests {
     use super::*;
 
-    const AT: Heights = (Some(300), Some(289));
+    const AT: Heights = at(300, 289);
+
+    const fn at(filter_headers: u32, filters: u32) -> Heights {
+        Heights {
+            filter_headers: Some(filter_headers),
+            filters: Some(filters),
+        }
+    }
 
     struct Sync {
         clock: Standstill,
@@ -158,7 +171,9 @@ mod tests {
             let mut stuck = None;
             for second in 1..=secs {
                 self.passes(1, 1);
-                if self.clock.look(self.now, could, peers) {
+                let was = self.clock.is_stuck();
+                self.clock.look(self.now, could, peers);
+                if !was && self.clock.is_stuck() {
                     stuck = Some(second);
                 }
             }
@@ -188,11 +203,7 @@ mod tests {
 
     #[test]
     fn any_move_starts_it_over() {
-        for moved in [
-            (Some(301), Some(289)),
-            (Some(300), Some(290)),
-            (Some(300), Some(200)),
-        ] {
+        for moved in [at(301, 289), at(300, 290), at(300, 200)] {
             let mut s = Sync::started();
             s.stands(700, true, true);
             s.clock.report(moved);
@@ -225,7 +236,7 @@ mod tests {
         for _ in 0..4 {
             s.visit(140);
         }
-        s.clock.report((Some(300), Some(290)));
+        s.clock.report(at(300, 290));
         assert_eq!(s.visit(299), None);
         assert_eq!(s.visit(299), None);
         assert_eq!(s.visit(299), Some(2));
@@ -261,7 +272,7 @@ mod tests {
             let mut s = Sync::started();
             s.stands(599, true, true);
             s.passes(steady, wall);
-            assert!(!s.clock.look(s.now, true, true));
+            s.clock.look(s.now, true, true);
             assert_eq!(
                 s.stands(900, true, true),
                 None,
