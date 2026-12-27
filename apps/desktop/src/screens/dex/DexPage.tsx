@@ -292,6 +292,12 @@ function useDexSellDraft(walletId: string, locked: boolean, reviewed: ReviewedSe
   }), [expiresAt, estimate, open, prepare, createUnsigned, broadcast, abandon, close, spendOnly, attempt, finishPayment, lockedForPayment, walletId]);
 }
 
+/** The deposit of the reviewed quote, with the memo it carries. */
+export function sellSpec({ depositAddress, amountDuffs, memo }: Pick<ReviewedSell, "depositAddress" | "amountDuffs" | "memo">): DraftSpec | null {
+  const spec = draftSpec({ address: depositAddress, amount: amountDuffs, subtractFeeFromAmount: false, label: "Dash DEX", message: null }, DEFAULT_ADVANCED);
+  return spec && (memo ? { ...spec, memo } : spec);
+}
+
 const sayNotOpened = () => showToast(tNow("activity.detail.explorerFailed"));
 
 /** An address or transaction id: one line on a phone (AddressLine), as typed on a computer. */
@@ -1263,19 +1269,7 @@ export function SellFlow({
     }
   }, [phase, sheets, sent, onLeave]);
 
-  const spec = useMemo(() => {
-    if (!pinned || wallet.watchOnly) return null;
-    return draftSpec(
-      {
-        address: pinned.depositAddress,
-        amount: pinned.amountDuffs,
-        subtractFeeFromAmount: false,
-        label: "Dash DEX",
-        message: null,
-      },
-      DEFAULT_ADVANCED,
-    );
-  }, [pinned, wallet.watchOnly]);
+  const spec = useMemo(() => (pinned && !wallet.watchOnly ? sellSpec(pinned) : null), [pinned, wallet.watchOnly]);
 
   const { estimate, general, ready } = useEstimate(
     walletId,
