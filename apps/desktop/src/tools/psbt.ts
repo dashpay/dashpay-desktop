@@ -118,6 +118,10 @@ export function psbtErrorText(e: unknown): string {
       return t("tools.psbt.errors.walletLocked");
     case "app.file_read":
       return t("tools.psbt.errors.fileRead");
+    case "rescan_in_progress":
+      return t("errors.rescan_in_progress");
+    case "rescan_interrupted":
+      return t("errors.rescan_interrupted");
     default:
       return failureText(e);
   }

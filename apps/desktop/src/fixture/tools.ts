@@ -416,6 +416,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     const auth = grant(world, grantId, walletId, ["payment"]);
     if (!auth || auth.pays !== paymentTerms(world, walletId, { kind: "psbt", psbt })) throw fail("send.grant_invalid", "grant invalid");
     useGrant(world, grantId);
+    if (world.send.catchingUp) throw fail("rescan_in_progress", "a rescan is in progress");
     if (device && analysis.signability !== "trezor") throw fail("hardware", "wrong account", { kind: "hardware", reason: "mismatch" });
     if (!device && (analysis.signability === "watchOnly" || analysis.signability === "trezor")) throw fail("psbt.watch_only", "the wallet holds no private keys");
     if (analysis.total === null) throw fail("psbt.fee_unknown", "fee unknown");
