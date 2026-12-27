@@ -115,7 +115,7 @@ export interface FixtureFile {
   /** A wallet.dat read and refused on purpose: inspecting it fails with this code. */
   refusal?: "compat.not_flushed" | "compat.too_many_plain_keys" | "compat.wallet_too_large" | "compat.extra_hd_account" | "compat.no_hd_chain";
   /** What a Dash Core import reports for it. */
-  report?: Pick<CoreImportReport, "labelsImported" | "labelsNotImported" | "keysNotImported" | "scriptsNotImported">;
+  report?: Pick<CoreImportReport, "labelsImported" | "labelsNotImported" | "keysNotImported" | "scriptsNotImported"> & Partial<Pick<CoreImportReport, "p2pkOmission">>;
 }
 
 export interface SettingsWorld {
@@ -352,7 +352,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
     needKey(ctx.world);
     const name = checkName(options.name);
     const walletId = register(ctx, walletIdOf(`core-import ${path}`), name, `core import of ${path}`, false, !!f && (!("hasMnemonic" in f.info) || f.info.hasMnemonic));
-    return { walletId, labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, ...f?.report, coreCompatSeed: true };
+    return { walletId, labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, p2pkOmission: null, ...f?.report, coreCompatSeed: true };
   };
   const warnings = (w: World, walletId: string): CoreExportWarningName[] =>
     w.settings.coreIncompatible.includes(walletId) ? ["mnemonicNotCoreCompatible"] : [];

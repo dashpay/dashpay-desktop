@@ -387,7 +387,7 @@ describe("import keys", () => {
       removeItem: (k: string) => void store.delete(k),
     });
     noteCreatedWallet("seeded");
-    const report = { walletId: "seeded", labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0 };
+    const report = { walletId: "seeded", labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, p2pkOmission: null };
     const model = new ImportKeysModel({ importKeyMaterial: async () => report } as unknown as ConstructorParameters<typeof ImportKeysModel>[0]);
     await model.run("hdSeed", "0f".repeat(64), "");
     expect(model.done?.walletIds).toEqual(["seeded"]);

@@ -7,11 +7,12 @@ import { hasCode, retryAfterSecs, type Backend } from "../api/backend";
 import type { AppError } from "../api/generated/commands";
 import { chooseFilePath, fileErrorText } from "../app/files";
 import { device } from "../app/device";
-import type { BackupSummary, CoreExportFormatName, CoreExportReport, CoreExportWarningName, CoreImportReport, ImportOptions, KeyMaterialInput, WalletFileInfo } from "../api/generated/types";
+import type { BackupSummary, CoreExportFormatName, CoreExportReport, CoreExportWarningName, CoreImportReport, CoreP2pkOmission, ImportOptions, KeyMaterialInput, WalletFileInfo } from "../api/generated/types";
 import { LockModel } from "../onboarding/lock";
 import { failureText, Model, waitText } from "../onboarding/model";
 import { passphraseProblem } from "../onboarding/passphrase";
 import { t } from "../i18n";
+import { exactWithUnit } from "../format/amount";
 import { completeBackupReminder } from "../app/backupReminder";
 import { forgetCreatedWallet } from "../app/createdWallet";
 import { forgetKeepFileRead, noteKeepFileRead } from "../app/keepFile";
@@ -304,11 +305,18 @@ export interface ImportDone {
   report: CoreImportReport | null;
 }
 
-export function importLines(report: CoreImportReport): string[] {
+export function p2pkOmissionLine(omission: CoreP2pkOmission, network: string): string {
+  return omission.kind === "amount"
+    ? t("settings.backups.files.p2pkAmount", { amount: exactWithUnit("DASH", omission.duffs, network === "mainnet" ? "main" : "test") })
+    : t("settings.backups.files.p2pkUnknownAmount");
+}
+
+export function importLines(report: CoreImportReport, network = "mainnet"): string[] {
   const lines = [FilesText.imported(report.labelsImported)];
   if (report.labelsNotImported > 0) lines.push(FilesText.labelsNotImported(report.labelsNotImported));
   if (report.keysNotImported > 0) lines.push(FilesText.keysNotImported(report.keysNotImported));
   if (report.scriptsNotImported > 0) lines.push(FilesText.scriptsNotImported(report.scriptsNotImported));
+  if (report.p2pkOmission) lines.push(p2pkOmissionLine(report.p2pkOmission, network));
   return lines;
 }
 
@@ -513,7 +521,7 @@ export class ImportFileModel extends Model {
           plan.kind === "dumpWallet"
             ? await this.api.importDumpWallet(this.path, options(name))
             : await this.api.importWalletDat(this.path, plan.passphrase ? passphrase : null, options(name));
-        this.done = { walletIds: [report.walletId], lines: importLines(report), report };
+        this.done = { walletIds: [report.walletId], lines: importLines(report, this.network), report };
       }
       this.done.walletIds.forEach(forgetCreatedWallet);
       this.done.walletIds.forEach(forgetKeepFileRead);
