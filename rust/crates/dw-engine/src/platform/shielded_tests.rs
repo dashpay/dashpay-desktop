@@ -1440,7 +1440,10 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn owns_address(&self, address: [u8; 43]) -> Option<bool> {
-        self.address().await.map(|own| own == address)
+        let keys = OrchardKeySet::from_seed(&[7; 64], Network::Regtest, 0).unwrap();
+        let address = OrchardAddress::from_raw_bytes(&address).unwrap();
+        let ivk = keys.viewing_keys().incoming_viewing_key;
+        (self.bound).then(|| ivk.diversifier_index(address.inner()).is_some())
     }
 
     async fn kept_rows(&self) -> (Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>) {
@@ -3517,6 +3520,33 @@ fn history_reads_every_text_memo() {
     });
     let shown: Vec<_> = shown.into_iter().map(|a| a.memo).collect();
     assert_eq!(shown, cases.map(|(_, text)| text));
+}
+
+/// A send to a new address of the wallet's own reads so at once, before a
+/// pass stores its notes.
+#[test]
+fn a_send_to_a_new_address_of_the_wallet_is_a_self_transfer_at_once() {
+    let fx = Fixture::new(0);
+    let keys = OrchardKeySet::from_seed(&[7; 64], Network::Regtest, 0).unwrap();
+    let new = keys.address_at(7).to_raw_address_bytes();
+    assert_ne!(new, payee().to_raw_bytes());
+    let sent = |to: [u8; 43], amount| ShieldedActivityEntry {
+        counterparty: Some(to.to_vec()),
+        created_at_ms: 1_700_000_000_000,
+        ..entry(Kind::Sent, amount, Status::Pending)
+    };
+    let lib = Arc::new(FakeShielded {
+        activity: vec![sent(new, 100), sent(stranger().to_raw_bytes(), 50)],
+        ..FakeShielded::default()
+    });
+    let shown = run(&fx, &lib, |_, lib| async move {
+        pool::history(&*lib, 0, 500).await.unwrap()
+    });
+    let directions: Vec<_> = shown.iter().map(|a| a.direction).collect();
+    assert_eq!(
+        directions,
+        [ShieldedDirection::SelfTransfer, ShieldedDirection::Out]
+    );
 }
 
 #[test]

@@ -777,6 +777,17 @@ fn a_send_to_the_wallets_own_address_is_a_self_transfer() {
             Direction::Out,
         ]
     );
+    let scan = |cmxs| ShieldedActivityEntry {
+        created_at_ms: 0,
+        ..sent(7, cmxs)
+    };
+    let mut merged = vec![
+        scan(vec![[2; 32], [3; 32]]),
+        scan(vec![[2; 32], [0x55; 32]]),
+    ];
+    mark_sends_to_self(&mut merged, &own, Some(&notes));
+    assert_eq!(merged[0].direction, Direction::SelfTransfer);
+    assert_eq!(merged[1].direction, Direction::Out);
     let mut unread = vec![sent(8, vec![[2; 32], [3; 32]])];
     mark_sends_to_self(&mut unread, &HashSet::new(), None);
     assert_eq!(unread[0].direction, Direction::Out);

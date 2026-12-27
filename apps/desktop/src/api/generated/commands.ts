@@ -3231,7 +3231,9 @@ export function shieldedReceiveAddress(walletId: string): Promise<ShieldedAddres
   return invoke<ShieldedAddress>("shielded_receive_address", { walletId });
 }
 
-/** Another address of the same Shielded balance, for Receive's New address. */
+/**
+ * Another address of the same Shielded balance, for Receive's New address.
+ */
 export function shieldedNewAddress(walletId: string): Promise<ShieldedAddress> {
   return invoke<ShieldedAddress>("shielded_new_address", { walletId });
 }

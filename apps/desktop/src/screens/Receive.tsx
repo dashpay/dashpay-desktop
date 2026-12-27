@@ -1,7 +1,7 @@
 // Receive (U-03 D11, UX-SPEC §4.8): the receiving address as a QR code and text, copy and new
 // address; Request payment stores a request on a fresh address and shows it; the requested
 // payments list keeps them (dash-qt's Receive tab, QT-081…085). The Dash, Shielded and Platform
-// tabs above both columns switch the address, and a request is for the address on show.
+// tabs above both columns switch the address, and a request is for the kind on show.
 
 import { AddressLine } from "../components/AddressLine";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";

@@ -1428,14 +1428,14 @@ async fn with_kept_rows(
     rows
 }
 
-/// The addresses `entries` were sent to that are the wallet's own, at any
-/// diversifier.
+/// The addresses this device's `entries` were sent to that are the wallet's
+/// own, at any diversifier.
 async fn own_payees(
     lib: &impl ShieldedLib,
     entries: &[ShieldedActivityEntry],
 ) -> HashSet<[u8; 43]> {
     let payees: HashSet<[u8; 43]> = (entries.iter())
-        .filter(|e| e.kind == Kind::Sent)
+        .filter(|e| e.kind == Kind::Sent && !scanned(e))
         .filter_map(|e| e.counterparty.as_deref()?.try_into().ok())
         .collect();
     let mut own = HashSet::new();
@@ -1449,7 +1449,9 @@ async fn own_payees(
 
 /// Marks each send to the wallet's own shielded address a self-transfer:
 /// one to an address of `own_payees`, or one whose outputs are all notes of
-/// the wallet (`notes`). Only the fee left the balance. Display only.
+/// the wallet (`notes`). Only the fee left the balance. A scan's row may
+/// hold several payments and name the first one's payee only, so its
+/// outputs alone decide. Display only.
 pub(super) fn mark_sends_to_self(
     entries: &mut [ShieldedActivityEntry],
     own_payees: &HashSet<[u8; 43]>,
@@ -1457,9 +1459,10 @@ pub(super) fn mark_sends_to_self(
 ) {
     let own: HashSet<[u8; 32]> = notes.unwrap_or_default().iter().map(|n| n.cmx).collect();
     for e in entries.iter_mut().filter(|e| e.kind == Kind::Sent) {
-        let to_own = (e.counterparty.as_deref())
-            .and_then(|to| to.try_into().ok())
-            .is_some_and(|to: [u8; 43]| own_payees.contains(&to));
+        let to_own = !scanned(e)
+            && (e.counterparty.as_deref())
+                .and_then(|to| to.try_into().ok())
+                .is_some_and(|to: [u8; 43]| own_payees.contains(&to));
         let all_own = !e.note_cmxs.is_empty() && e.note_cmxs.iter().all(|c| own.contains(c));
         if to_own || all_own {
             e.direction = Direction::SelfTransfer;
