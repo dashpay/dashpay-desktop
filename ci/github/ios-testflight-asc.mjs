@@ -203,13 +203,13 @@ async function post() {
       },
     })).data;
   }
-  if (group.attributes.hasAccessToAllBuilds) {
-    field('Internal group', `${groupName} (gets every build)`);
-    return;
-  }
   const detail = (await api('GET', `/v1/builds/${build.id}/buildBetaDetail`)).data?.attributes ?? {};
   if (['MISSING_EXPORT_COMPLIANCE', 'IN_EXPORT_COMPLIANCE_REVIEW'].includes(detail.internalBuildState)) {
-    fail(`the build is uploaded but not in ${groupName}: ${detail.internalBuildState}. Finish it in App Store Connect; do not upload it again`);
+    fail(`the build is uploaded but ${groupName} cannot test it yet: ${detail.internalBuildState}. Finish it in App Store Connect; do not upload it again`);
+    return;
+  }
+  if (group.attributes.hasAccessToAllBuilds) {
+    field('Internal group', `${groupName} (gets every build)`);
     return;
   }
   await api('POST', `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: build.id }] });
