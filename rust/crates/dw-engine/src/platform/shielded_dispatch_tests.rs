@@ -5635,6 +5635,47 @@ mod purchase_links {
         assert_eq!(address(read().unwrap()), [to.to_string()], "by its row");
     }
 
+    /// With its row damaged, a move's payout is the wallet's own by the link
+    /// while the journal says its spend may still pay, whatever of the row
+    /// reads, and unless the row says it failed.
+    #[test]
+    fn a_damaged_row_names_its_payout_while_the_spend_may_pay() {
+        let h = Hooked::new();
+        assert_eq!(h.withdraw_for(1, Some(purchase("piggy", "7"))), Ok(()));
+        let (session, wallet) = (&h.f.session, h.f.wallet);
+        let scope = dw_appdb::local_scope(&wallet.to_string());
+        let key = format!("shielded.history_row.{}", hex::encode([1; 32]));
+        let row = |value: Option<&str>| {
+            let appdb = &session.live().unwrap().appdb;
+            appdb.set_setting_durable(&scope, &key, value).unwrap();
+        };
+        let named = || {
+            let own = crate::platform::shielded_kept::own_payouts(session, wallet);
+            (h.f.engine.block_on(own).into_iter())
+                .map(|(a, _)| (a.script, a.duffs, a.at))
+                .collect::<Vec<_>>()
+        };
+        let by_link = [(core_address(1).script_pubkey(), NOTE / 1_000, None)];
+        let pending = format!(r#"{{"kind":5,"amount":{NOTE},"status":0,"counterparty":"6a"}}"#);
+        let failed = pending.replace(r#""status":0"#, r#""status":2"#);
+        for damaged in [&*pending, "{}", ""] {
+            row(Some(damaged));
+            assert_eq!(named(), by_link, "{damaged}");
+        }
+        row(Some(&failed));
+        assert_eq!(named(), [], "it failed");
+        row(Some(&pending));
+        h.rewrite(1, "status = 'not_executed'");
+        assert_eq!(named(), [], "it never went");
+        h.rewrite(1, "status = 'executed'");
+        assert_eq!(named(), by_link, "it was paid");
+        row(None);
+        assert_eq!(named(), [], "no row at all");
+        row(Some(&pending));
+        h.f.engine.block_on(session.leases.close_journal());
+        assert_eq!(named(), [], "the journal can't be read");
+    }
+
     /// A link that does not read fails the read of its own order, unless its
     /// withdrawal never went, and of no other.
     #[test]

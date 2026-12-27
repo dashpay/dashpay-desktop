@@ -262,7 +262,7 @@ pub(crate) struct PurchaseLink {
 
 impl PurchaseLink {
     /// `None` where its script is damaged: no address's.
-    fn withdrawal(&self, id: [u8; 32]) -> Option<OwnWithdrawal> {
+    pub(super) fn withdrawal(&self, id: [u8; 32]) -> Option<OwnWithdrawal> {
         Some(OwnWithdrawal {
             id,
             script: shielded_kept::address_script(&self.script)?,
@@ -731,7 +731,7 @@ pub(super) async fn note_purchase(
         .await
 }
 
-type Links = HashMap<[u8; 32], PurchaseLink>;
+pub(super) type Links = HashMap<[u8; 32], PurchaseLink>;
 
 /// The stored links, and the withdrawals of `order` whose link does not
 /// read (`None`: which one it is does not either).
@@ -755,15 +755,23 @@ fn links_of(rows: Vec<(String, Option<String>)>, order: &str) -> (Links, Vec<Opt
     (links, damaged)
 }
 
-/// The withdrawals of `wallet` made for a payment.
-pub(super) async fn linked(
+/// The links of `wallet`'s withdrawals made for a payment, by withdrawal.
+pub(super) async fn links(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<HashSet<[u8; 32]>, crate::EngineError> {
+) -> Result<Links, crate::EngineError> {
     let scope = dw_appdb::local_scope(&wallet.to_string());
     let rows = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)))
         .await?;
-    Ok(links_of(rows, "").0.into_keys().collect())
+    Ok(links_of(rows, "").0)
+}
+
+/// The withdrawals of `wallet` made for a payment.
+async fn linked(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<[u8; 32]>, crate::EngineError> {
+    Ok(links(session, wallet).await?.into_keys().collect())
 }
 
 /// The withdrawals of `order` whose damaged link is all there is to follow

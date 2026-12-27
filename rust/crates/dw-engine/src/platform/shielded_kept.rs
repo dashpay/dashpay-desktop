@@ -626,7 +626,9 @@ pub(crate) fn own_unlocks(
 /// with what each was (history's purpose of the unlock): every "Move to
 /// Dash wallet" that was signed, executed or may still, as
 /// [`own_moves`] counts them, and its Shielded withdrawals that may still
-/// pay ([`own_withdrawals`]). A read that fails names nothing.
+/// pay ([`own_withdrawals`], [`by_link`]). A read that fails names nothing;
+/// where only the links can't be read, the recorded time decides which payout
+/// is whose, and a withdrawal whose row is damaged is not named.
 pub(crate) async fn own_payouts(
     session: &NetworkSession,
     wallet: WalletId,
@@ -651,13 +653,19 @@ pub(crate) async fn own_payouts(
         }
     }
     match own_withdrawals(session, wallet).await {
-        Ok(rows) => {
-            let linked = super::incoming::linked(session, wallet).await;
-            let linked = linked.unwrap_or_else(|e| {
+        Ok(mut rows) => {
+            let links = super::incoming::links(session, wallet).await;
+            let links = links.unwrap_or_else(|e| {
                 tracing::warn!(wallet_id = %wallet, error = %e, "the payments of the Shielded withdrawals could not be read");
-                HashSet::new()
+                Default::default()
             });
-            let (_, awaited) = super::incoming::oldest_first(&rows, |id| linked.contains(id));
+            match by_link(session, wallet, &rows, &links).await {
+                Ok(followed) => rows.extend(followed),
+                Err(e) => {
+                    tracing::warn!(wallet_id = %wallet, error = %e, "the damaged rows of Shielded withdrawals could not be read");
+                }
+            }
+            let (_, awaited) = super::incoming::oldest_first(&rows, |id| links.contains_key(id));
             out.extend(awaited.into_iter().map(|a| (a, TxPurpose::FromShielded)));
         }
         Err(e) => {
@@ -953,6 +961,45 @@ pub(crate) async fn own_withdrawals(
             at: r.at,
         })
         .collect())
+}
+
+/// `wallet`'s withdrawals made for a payment whose kept row is damaged, as
+/// their link says what they pay: each that may still pay by [`may_still_pay`]
+/// and by the row, as far as that reads. `rows`: those a whole row names. One
+/// not confirmed counts only with its spend in the journal: a link is written
+/// before the spend goes, and may be of one that never went.
+async fn by_link(
+    session: &NetworkSession,
+    wallet: WalletId,
+    rows: &[OwnWithdrawal],
+    links: &super::incoming::Links,
+) -> Result<Vec<OwnWithdrawal>, crate::EngineError> {
+    let mut damaged: Vec<OwnWithdrawal> = (links.iter())
+        .filter(|(id, _)| !rows.iter().any(|r| r.id == **id))
+        .filter_map(|(id, link)| link.withdrawal(*id))
+        .collect();
+    if damaged.is_empty() {
+        return Ok(damaged);
+    }
+    let this = wallet.to_string();
+    let scope = dw_appdb::local_scope(&this);
+    let kept = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PREFIX))).await?;
+    let status: HashMap<[u8; 32], Option<u8>> = (kept.into_iter())
+        .filter_map(|(key, value)| {
+            let row = value.and_then(|v| serde_json::from_str::<KeptWithdrawal>(&v).ok());
+            Some((hex32(key.strip_prefix(PREFIX)?)?, row.map(|r| r.status)))
+        })
+        .collect();
+    damaged.retain(|w| status.get(&w.id).is_some_and(|s| *s != Some(FAILED)));
+    if damaged.is_empty() {
+        return Ok(damaged);
+    }
+    let artifacts = artifacts(session, &this).await.unwrap_or_default();
+    damaged.retain(|w| {
+        let confirmed = status[&w.id] == Some(CONFIRMED);
+        may_still_pay(confirmed, &w.id, Some(&artifacts))
+    });
+    Ok(damaged)
 }
 
 pub(super) fn write_payment(
