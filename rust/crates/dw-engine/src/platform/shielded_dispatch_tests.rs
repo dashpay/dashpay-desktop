@@ -5480,7 +5480,7 @@ fn a_tip_accounts_hold_and_rows_read_as_account_0s() {
 /// #2688: a move to the Dash wallet made for a gift card payment.
 mod purchase_links {
     use super::super::super::incoming::{
-        PurchaseIntent, PurchaseMove, PurchaseSlot, note_purchase,
+        PurchaseIntent, PurchaseMove, PurchaseSlot, named_by_records, note_purchase,
     };
     use super::*;
     use crate::kill9;
@@ -5777,6 +5777,12 @@ mod purchase_links {
             let why = format!("{noted:?}, sent {sent}, row {row}");
             assert_eq!(read("7").ok().map(|m| m.len()), found, "{why}");
             assert!(read("8").unwrap().is_empty(), "another order: {why}");
+            let session = &h.f.session;
+            let named = named_by_records(session, wallet);
+            let named = h.f.engine.block_on(named).unwrap();
+            let mut parts = vec![[1; 32]];
+            parts.extend((found == Some(2)).then_some([2; 32]));
+            assert_eq!(named, parts.into_iter().collect(), "Home's: {why}");
             if found == Some(2) {
                 h.rewrite(2, "status = 'not_executed'");
                 assert_eq!(read("7").unwrap().len(), 1, "it never went: {why}");

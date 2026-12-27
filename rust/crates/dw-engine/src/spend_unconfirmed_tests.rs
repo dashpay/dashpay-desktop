@@ -1310,9 +1310,10 @@ fn a_moves_unmined_payout_is_the_wallets_own_by_a_wrong_clock() {
 }
 
 /// An older app finished a payment's move and wrote no link, with the clock a
-/// day ahead or right. Home knows the part whose Dash is in by the address the
-/// move's record names, at every read and once that record is gone, and lists
-/// the equal part on its way until that is in too.
+/// day ahead or right. Home knows the part whose Dash is in by the move's
+/// record, at every read and once that record is gone, and lists the equal part
+/// on its way until that is in too. A withdrawal of the same amount to the same
+/// address that the record doesn't name stays the clock's, though it is older.
 #[test]
 fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
     use crate::platform::shielded_move::{RECORD_V, plan_tests::write_raw};
@@ -1326,13 +1327,13 @@ fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
         let set = |key: &str, value: Option<&str>| {
             appdb.set_setting_durable(&scope, key, value).unwrap();
         };
-        for part in [1, 2] {
+        for part in [1, 2, 3] {
             own_withdrawal(&session, id, part, &to, UNLOCKED);
         }
         let rows = (appdb.settings_with_prefix(&scope, "shielded.history_row.")).unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         let at = (crate::events::unix_now() + ahead) * 1_000;
-        for (n, (key, row)) in (0..).zip(rows) {
+        for (n, (key, row)) in [2, 3, 1].into_iter().zip(rows) {
             let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
             row["created_at_ms"] = (at + n * 1_000).into();
             set(&key, Some(&row.to_string()));
@@ -1343,19 +1344,28 @@ fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
         };
         let part = |n: u8| hex::encode([n; 32]);
         let by_clock = match ahead {
-            0 => vec![part(2)],
-            _ => vec![part(1), part(2)],
+            0 => vec![part(1), part(2)],
+            _ => vec![part(3), part(1), part(2)],
         };
         mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 42));
         assert_eq!(listed(), by_clock, "nothing but the clock");
 
+        let step = |n: u8| {
+            serde_json::json!({
+                "credits": 1,
+                "fee": 1,
+                "notes": [part(0x10 + n)],
+                "noted": {"kind": "done"},
+                "activity": part(n),
+            })
+        };
         let record = serde_json::json!({
             "v": RECORD_V,
             "id": "feed",
             "to": "core",
             "address": to.to_string(),
             "createdAt": 1_796_400_000,
-            "steps": [{"credits": 1, "fee": 1, "notes": [], "noted": {"kind": "done"}}],
+            "steps": [step(1), step(2)],
             "tag": "00",
         });
         let s = Arc::clone(&session);
@@ -1364,15 +1374,16 @@ fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
         let purchase = "shielded-move-purchase:0a:2000000:feed";
         set(purchase, Some("1"));
         for read in 1..=3 {
-            assert_eq!(listed(), [part(2)], "read {read}, {ahead} ahead");
+            assert_eq!(listed(), [part(3), part(2)], "read {read}, {ahead} ahead");
         }
         set(purchase, None);
         set("shielded-move:feed", None);
         for read in 1..=2 {
-            assert_eq!(listed(), [part(2)], "its record is gone, read {read}");
+            let list = listed();
+            assert_eq!(list, [part(3), part(2)], "its record is gone, read {read}");
         }
         mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 43));
-        assert!(listed().is_empty(), "both are in");
+        assert_eq!(listed(), [part(3)], "both are in");
     }
 }
 

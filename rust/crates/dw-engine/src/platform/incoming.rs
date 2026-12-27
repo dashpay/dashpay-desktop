@@ -532,9 +532,9 @@ fn cache_caught_up(to: &str, cache: &Snapshot, baseline: Option<&Snapshot>) -> b
 }
 
 /// `withdrawals`, the oldest first, and what each awaits. One made for a
-/// payment (`linked`) pays an address issued for it alone, so its payout is
+/// payment (`linked`) pays an address issued for its move, so its payout is
 /// known by that, whatever this device's clock said; of equal parts paying one
-/// address the oldest is paid first.
+/// address the oldest is paid first, and before any other withdrawal to it.
 pub(super) fn oldest_first(
     withdrawals: &[OwnWithdrawal],
     linked: impl Fn(&[u8; 32]) -> bool,
@@ -793,6 +793,20 @@ pub(super) struct HandedStep {
     pub(super) sent: bool,
 }
 
+impl HandedStep {
+    /// The spends of `artifacts` that took exactly its notes.
+    fn spends<'a>(
+        &self,
+        artifacts: &'a [ShieldedArtifact],
+    ) -> impl Iterator<Item = &'a ShieldedArtifact> {
+        artifacts.iter().filter(|a| {
+            let mut took: Vec<[u8; 32]> = a.selected.iter().map(|(n, _)| *n).collect();
+            took.sort_unstable();
+            took == self.notes
+        })
+    }
+}
+
 impl PurchaseLink {
     pub(super) fn of_step(
         purchase: MovePurchase,
@@ -822,17 +836,13 @@ fn handed_links(
     let mut links = Links::new();
     for step in steps {
         let (mut found, at) = (false, step.link.at);
-        for a in artifacts.unwrap_or_default() {
-            let mut took: Vec<[u8; 32]> = a.selected.iter().map(|(n, _)| *n).collect();
-            took.sort_unstable();
-            if took == step.notes {
-                found = true;
-                let link = PurchaseLink {
-                    at: a.at,
-                    ..step.link.clone()
-                };
-                links.insert(a.activity, link);
-            }
+        for a in step.spends(artifacts.unwrap_or_default()) {
+            found = true;
+            let link = PurchaseLink {
+                at: a.at,
+                ..step.link.clone()
+            };
+            links.insert(a.activity, link);
         }
         if let Some(id) = step.activity {
             found = true;
@@ -1020,9 +1030,9 @@ pub(crate) fn purchase_moves<'a>(
 }
 
 /// [`linked`], and those of `withdrawals` an older app made to finish a
-/// payment's move, which it links to nothing: known by the address, which no
-/// other move pays, while the move's record is kept, and by a mark
-/// ([`FOR_PAYMENT_PREFIX`]) from then on.
+/// payment's move, which it links to nothing: named by the move's record while
+/// that is kept ([`named_by_records`]), and by a mark ([`FOR_PAYMENT_PREFIX`])
+/// from then on.
 async fn made_for_payments(
     session: &NetworkSession,
     wallet: WalletId,
@@ -1034,15 +1044,35 @@ async fn made_for_payments(
     if withdrawals.iter().all(|w| known.contains(&w.id)) {
         return Ok(known);
     }
-    let paid = shielded_move::payment_scripts(session, wallet).await?;
-    let found: Vec<[u8; 32]> = (withdrawals.iter())
-        .filter(|w| !known.contains(&w.id) && paid.contains(&w.script))
-        .map(|w| w.id)
+    let named = named_by_records(session, wallet).await?;
+    let found: Vec<[u8; 32]> = (withdrawals.iter().map(|w| w.id))
+        .filter(|id| !known.contains(id) && named.contains(id))
         .collect();
     let ids = found.iter().map(hex::encode).collect();
     mark(session, wallet, FOR_PAYMENT_PREFIX, ids).await;
     known.extend(found);
     Ok(known)
+}
+
+/// The spends that ran the transitions of the moves made for a payment, as the
+/// moves' records name them: by the notes each took or by its activity row
+/// ([`HandedStep::spends`]), never by the address, which another withdrawal may
+/// pay too.
+pub(super) async fn named_by_records(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<[u8; 32]>, CreditsError> {
+    let steps = shielded_move::made_for_any(session, wallet).await?;
+    if steps.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let artifacts = shielded_kept::artifacts(session, &wallet.to_string()).await;
+    let artifacts = artifacts.unwrap_or_default();
+    let by_notes = (steps.iter().filter(|s| !s.notes.is_empty()))
+        .flat_map(|s| s.spends(&artifacts).map(|a| a.activity));
+    Ok((steps.iter().filter_map(|s| s.activity))
+        .chain(by_notes)
+        .collect())
 }
 
 /// `DashPay::incoming_transfers`: [`incoming`] over the stored records, the
