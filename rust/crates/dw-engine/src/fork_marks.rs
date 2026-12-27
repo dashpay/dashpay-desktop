@@ -147,6 +147,7 @@ pub(crate) struct ForkMarker {
     hub: Weak<crate::events::SessionHub>,
     /// Each wallet's marked txids, read once per session.
     marked: Mutex<HashMap<[u8; 32], HashSet<Txid>>>,
+    pub(crate) followed: crate::off_chain::Followed,
     /// Tests: the next batch with marks to write stops once they are
     /// written, before it is committed, as a crash there would.
     #[cfg(test)]
@@ -164,8 +165,54 @@ impl ForkMarker {
             appdb,
             hub,
             marked: Mutex::default(),
+            followed: Default::default(),
             #[cfg(test)]
             stop_after_marks: Default::default(),
+        }
+    }
+
+    /// Once a batch of `wallet` is committed: `fork` when it carries a
+    /// truncation, else the `height` it stores
+    /// ([`crate::off_chain::Followed`]). `highest`: what this session has stored
+    /// of it, this batch included.
+    pub(crate) fn follow(
+        &self,
+        wallet: [u8; 32],
+        fork: Option<u32>,
+        height: Option<u32>,
+        highest: Option<u32>,
+    ) {
+        let wallet = WalletId(wallet);
+        let done = match (fork, height) {
+            (Some(fork), _) => {
+                match crate::store::stored_heights(&self.db_path, &wallet.0) {
+                    Ok((stored, _)) => {
+                        let old_chain = stored.max(highest).unwrap_or(0);
+                        self.followed.cut(wallet, fork, old_chain);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%wallet, %error, "how far it was scanned does not read: what is noted of replaced blocks stays");
+                        self.followed.forget(wallet);
+                    }
+                }
+                return;
+            }
+            (None, Some(height)) => self.appdb().and_then(|appdb| {
+                (self.followed.stored(&appdb, &self.db_path, wallet, height))
+                    .map_err(|e| e.to_string())
+            }),
+            (None, None) => return,
+        };
+        match done {
+            Ok(true) => {
+                if let Some(hub) = self.hub.upgrade() {
+                    hub.scan_moved.notify_one();
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%wallet, %error, "what was noted of replaced blocks stays: the next start scans them again");
+            }
         }
     }
 

@@ -1743,6 +1743,7 @@ fn load_wallet_rescans_a_batch_spv_committed_before_it_widened_the_pools() {
     let filters = filters_past_99();
     let (_dir, engine, session, id) = engine_wallet();
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     let matched_when_published = Arc::new(AtomicBool::new(true));
     {
@@ -1940,6 +1941,7 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         .unwrap()
         .wallet_id;
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     let loaded = failing_in(&crate::keys::FAIL_WIDEN, session.data_dir(), id, || {
         engine.block_on(session.load_wallet(id))
@@ -1949,6 +1951,7 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         wide_scan(&engine, &session, id),
         Some(crate::keys::WideScan::From(HEIGHT))
     );
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     engine.block_on(session.load_wallet(id)).unwrap();
     assert_eq!(
@@ -1959,6 +1962,36 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         gap(&engine, &session, id, cj()),
         crate::keys::COINJOIN_SCAN_GAP
     );
+}
+
+/// Nothing is stored of the block a wallet was scanned to: opened later, it has all
+/// its addresses watched and its last blocks scanned again, and stands at its old
+/// height once that is done.
+#[test]
+fn a_wallet_without_a_scanned_block_is_opened_and_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, session) = open_engine(dir.path().join("data"));
+    create_vault(&engine, &session);
+    let id = import_from_genesis(&engine, &session);
+    store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(synced_height(&engine, &session, id), HEIGHT - 100);
+    assert_eq!(
+        replay_record(&engine, &session, id),
+        Some((HEIGHT - 100, HEIGHT))
+    );
+    assert_eq!(
+        wide_scan(&engine, &session, id),
+        Some(crate::keys::WideScan::Done)
+    );
+    assert_eq!(
+        gap(&engine, &session, id, cj()),
+        crate::keys::COINJOIN_SCAN_GAP
+    );
+    store_checkpoint(&engine, &session, id, HEIGHT + 1);
+    assert_eq!(synced_height(&engine, &session, id), HEIGHT + 1);
+    assert_eq!(replay_record(&engine, &session, id), None);
 }
 
 /// One wallet whose pools fail to widen does not stop the rescan of the
@@ -2035,6 +2068,7 @@ fn a_wallet_opened_unloaded_and_quit_mid_load_is_replayed_at_the_next_load() {
         .unwrap()
         .wallet_id;
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine
         .block_on(session.set_load_on_startup(id, false))
         .unwrap();
@@ -5714,6 +5748,7 @@ fn a_wallet_scanned_past_missing_chain_data_goes_back_to_it() {
             damage();
             let left: &[u32] = if headers { &[] } else { &[0, 1] };
             if closed {
+                engine.block_on(session.store_scanned_block(id));
                 engine.block_on(session.unload_wallet(id)).unwrap();
             }
             let repair = |session: &Arc<NetworkSession>| {
@@ -6194,6 +6229,7 @@ fn a_start_raises_the_processed_height_to_the_scans_place() {
         }
         if replay.is_none() {
             start_offline_spv(&engine, &session);
+            engine.block_on(session.store_scanned_block(id));
             engine.block_on(session.unload_wallet(id)).unwrap();
             engine.block_on(session.load_wallet(id)).unwrap();
             assert_eq!(

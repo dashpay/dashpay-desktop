@@ -1,14 +1,15 @@
 //! What a wallet's store holds of blocks the network has replaced, as an
 //! earlier session proved it against synced headers: kept in the wallet's
-//! settings (app.sqlite) until the wallet is loaded the next time, which takes
-//! it back. A running wallet is never touched for it.
+//! settings of this installation (app.sqlite, in no backup) until the wallet is
+//! loaded the next time, which takes it back. A running wallet is never touched
+//! for it.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dashcore::{BlockHash, Txid};
-use dw_appdb::AppDb;
+use dw_appdb::{AppDb, local_scope};
 use platform_wallet_storage::SqlitePersister;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,9 @@ pub(crate) struct Note {
     /// The records it was taken back for, until its scan has passed them
     /// ([`NetworkSession::awaiting_their_scan`]).
     pub awaited: BTreeSet<Txid>,
+    /// A load began to take the wallet back, and may have deleted what it knew of
+    /// the blocks: it is scanned again from here, whatever is left of them.
+    pub started: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +60,11 @@ pub(crate) struct Entry {
     pub height: u32,
     pub stored: BlockHash,
     pub chain: BlockHash,
+    /// The block was on dash-spv's own chain while the wallet was open, so dash-spv
+    /// took the wallet back before another header showed: only then does a scan
+    /// without a load settle the entry. A later replacement can have begun above
+    /// one it did not take the wallet back for.
+    pub followed: bool,
 }
 
 impl Entry {
@@ -102,14 +111,163 @@ impl Note {
     }
 
     fn read(db: &AppDb, wallet: WalletId) -> Result<Option<Self>, dw_appdb::AppDbError> {
-        Ok(match db.setting(&wallet.to_string(), KEY)? {
+        Ok(match db.setting(&local_scope(&wallet.to_string()), KEY)? {
             Some(value) => Self::decode(&value),
             None => Some(Self::default()),
         })
     }
 
     fn write(&self, db: &AppDb, wallet: WalletId) -> Result<(), dw_appdb::AppDbError> {
-        db.set_setting_durable(&wallet.to_string(), KEY, self.encode().as_deref())
+        let scope = local_scope(&wallet.to_string());
+        db.set_setting_durable(&scope, KEY, self.encode().as_deref())
+    }
+}
+
+/// The forks an open wallet followed in this session. dash-spv takes it back to
+/// the fork itself, and it is scanned from there: once that is stored above any
+/// height of the old chain, nothing is left to do for a block it was taken back for
+/// ([`Entry::followed`]). Until then what is noted stays, for a session that ends
+/// before.
+#[derive(Default)]
+pub(crate) struct Followed(Mutex<HashMap<WalletId, Follow>>);
+
+#[derive(Default)]
+struct Follow {
+    /// The lowest fork whose truncation is stored, until the wallet is stored
+    /// above all that is noted.
+    fork: Option<u32>,
+    /// The highest the wallet can have been on a chain that was replaced: a store
+    /// up to there does not say of which chain it is.
+    old_chain: u32,
+    /// How often something noted went: a comparison that began before does not
+    /// put it back.
+    settled: u64,
+    /// The last block the wallet was scanned to that was on dash-spv's chain while
+    /// it was open, and the height of the highest one.
+    on_chain: Option<(Block, u32)>,
+}
+
+impl Followed {
+    fn lock(&self) -> MutexGuard<'_, HashMap<WalletId, Follow>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The store has the truncation of `wallet` at `fork`, which was at most at
+    /// `old_chain`. A second fork before the first is done counts from the lower
+    /// one: up to a higher one the wallet was scanned before it.
+    pub(crate) fn cut(&self, wallet: WalletId, fork: u32, old_chain: u32) {
+        let mut followed = self.lock();
+        let known = followed.entry(wallet).or_default();
+        known.fork = Some(known.fork.map_or(fork, |known| known.min(fork)));
+        known.old_chain = known.old_chain.max(old_chain);
+    }
+
+    /// Nothing is known of `wallet`'s store any more: it was closed or removed, or
+    /// something of it is not stored.
+    pub(crate) fn forget(&self, wallet: WalletId) {
+        if let Some(known) = self.lock().get_mut(&wallet) {
+            (known.fork, known.on_chain) = (None, None);
+        }
+    }
+
+    /// `wallet` is open or about to be, and `block`, which it was scanned to, is on
+    /// dash-spv's chain.
+    pub(crate) fn saw_on_chain(&self, wallet: WalletId, block: Block) {
+        let mut followed = self.lock();
+        let known = &mut followed.entry(wallet).or_default().on_chain;
+        let highest = known.map_or(0, |(_, highest)| highest);
+        *known = Some((block, highest.max(block.height)));
+    }
+
+    /// The height up to which `wallet`'s blocks were on dash-spv's chain while it was
+    /// open, if `last` was.
+    fn on_chain_up_to(&self, wallet: WalletId, last: Block) -> Option<u32> {
+        let (block, highest) = self.lock().get(&wallet)?.on_chain?;
+        (block == last).then_some(highest)
+    }
+
+    /// Tests: the fork `wallet` is still scanned from.
+    #[cfg(test)]
+    pub(crate) fn fork(&self, wallet: WalletId) -> Option<u32> {
+        self.lock().get(&wallet).and_then(|known| known.fork)
+    }
+
+    fn settled(&self, wallet: WalletId) -> u64 {
+        self.lock().get(&wallet).map_or(0, |known| known.settled)
+    }
+
+    /// The store has `wallet` at `height`, in a batch after the truncation. Above
+    /// the old chain, what is noted of blocks between the fork and there goes, and
+    /// the block it was scanned to with it. Returns whether any did.
+    pub(crate) fn stored(
+        &self,
+        db: &AppDb,
+        wallet_db: &Path,
+        wallet: WalletId,
+        height: u32,
+    ) -> Result<bool, EngineError> {
+        let mut followed = self.lock();
+        let Some(known) = followed.get_mut(&wallet) else {
+            return Ok(false);
+        };
+        let Some(fork) = known.fork.filter(|_| height > known.old_chain) else {
+            return Ok(false);
+        };
+        let scope = local_scope(&wallet.to_string());
+        let last = db.setting(&scope, crate::scanned_block::KEY)?;
+        let last = (last.as_deref().and_then(ScannedBlock::decode)).map(|last| last.block);
+        let Some(mut note) = Note::read(db, wallet)? else {
+            known.fork = None;
+            return Ok(false);
+        };
+        let passed = |at: u32| at > fork && at <= height;
+        let noted = note.replaced.len();
+        note.replaced.retain(|e| !(e.followed && passed(e.height)));
+        // Another block can be all that tells of a replacement dash-spv did not follow.
+        let seen = |last: Block| known.on_chain.is_some_and(|(block, _)| block == last);
+        let last_goes = last.is_some_and(|last| passed(last.height) && seen(last));
+        let goes = last_goes || note.replaced.len() < noted;
+        if goes {
+            // A power cut must not take the new blocks back once this is gone.
+            crate::replay_record::sync_wallet_store(wallet_db)?;
+            let value = note.encode();
+            let mut writes = vec![(scope.as_str(), KEY, value.as_deref())];
+            if last_goes {
+                writes.push((scope.as_str(), crate::scanned_block::KEY, None));
+            }
+            db.set_scoped_settings_durable(&writes)?;
+            known.settled += 1;
+        }
+        let above = |at: u32| at > height;
+        if !last.is_some_and(|last| above(last.height))
+            && !note.replaced.iter().any(|e| above(e.height))
+        {
+            known.fork = None;
+        }
+        Ok(goes)
+    }
+
+    /// Stores what `change` makes of `wallet`'s note, unless something noted went
+    /// since `settled`. Returns whether it is stored.
+    fn update(
+        &self,
+        db: &AppDb,
+        wallet: WalletId,
+        settled: Option<u64>,
+        change: impl FnOnce(Note) -> Note,
+    ) -> Result<bool, dw_appdb::AppDbError> {
+        let mut followed = self.lock();
+        let now = followed.entry(wallet).or_default().settled;
+        if settled.is_some_and(|then| then != now) {
+            return Ok(false);
+        }
+        if let Some(old) = Note::read(db, wallet)? {
+            let new = change(old.clone());
+            if new != old {
+                new.write(db, wallet)?;
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -174,7 +332,11 @@ fn named(
 
 /// What `named` has of blocks the chain replaced, with the `headers` it has at
 /// their heights. No header proves nothing.
-fn replaced(named: &Named, headers: &BTreeMap<u32, BlockHash>) -> Vec<Entry> {
+fn replaced(
+    named: &Named,
+    headers: &BTreeMap<u32, BlockHash>,
+    followed: impl Fn(u32) -> bool,
+) -> Vec<Entry> {
     let entry = |&(height, stored): &(u32, BlockHash)| {
         let chain = *headers.get(&height)?;
         (chain != stored).then_some(Entry {
@@ -182,6 +344,7 @@ fn replaced(named: &Named, headers: &BTreeMap<u32, BlockHash>) -> Vec<Entry> {
             height,
             stored,
             chain,
+            followed: followed(height),
         })
     };
     named.blocks.iter().filter_map(entry).collect()
@@ -200,8 +363,12 @@ fn renewed(old: Vec<Entry>, headers: &BTreeMap<u32, BlockHash>, found: Vec<Entry
     for entry in found {
         let kind = |e: &Entry| (e.block(), std::mem::discriminant(&e.thing));
         match entries.iter_mut().find(|e| kind(e) == kind(&entry)) {
-            Some(known) if known.from() <= entry.from() => {}
-            Some(known) => known.thing = entry.thing,
+            Some(known) => {
+                known.followed &= entry.followed;
+                if entry.from() < known.from() {
+                    known.thing = entry.thing;
+                }
+            }
             None => entries.push(entry),
         }
     }
@@ -228,6 +395,8 @@ struct Known {
     stored: u32,
     birth: u32,
     headers: SavedHeaders,
+    /// The headers are the running sync's, not those saved on the device.
+    synced: bool,
 }
 
 /// Where a wallet is scanned from again, and the entries that hold: `None` when
@@ -240,18 +409,23 @@ fn way_back(known: &Known, later: bool) -> Option<(u32, Vec<Entry>)> {
         .cloned()
         .collect();
     let mut from: Vec<u32> = holds.iter().map(Entry::from).collect();
+    from.extend(known.note.iter().filter_map(|n| n.started));
     if known.note.is_none() {
         from.push(recent(0));
     }
-    // The store can be above the saved headers.
+    // Until it has one: a scan under way says nothing of the blocks it has read.
+    if later && known.scanned_block.is_none() {
+        from.push(recent(0));
+    }
+    let scanned = known.scanned_block.map(|s| s.block);
+    // The app ended before the last headers were saved. A stored block at the
+    // wallet's height is compared once they are there again.
+    let compared_later = !known.synced && scanned.is_some_and(|b| b.height >= known.stored);
     from.extend(
-        known
-            .headers
-            .last
-            .filter(|last| *last < known.stored)
+        (known.headers.last)
+            .filter(|last| *last < known.stored && !compared_later)
             .map(recent),
     );
-    let scanned = known.scanned_block.map(|s| s.block);
     let noted = |b: &Block| (known.note.iter().flat_map(|n| &n.replaced)).any(|e| e.block() == *b);
     from.extend(
         (scanned.filter(|b| later && b.height < known.stored && !noted(b)))
@@ -277,18 +451,23 @@ impl Closed<'_> {
     /// load.
     async fn take_back(&self, wallet: WalletId, later: bool) -> Result<(), EngineError> {
         let settings = move |db: &AppDb| {
-            let scanned = db.setting(&wallet.to_string(), crate::scanned_block::KEY)?;
-            Ok::<_, dw_appdb::AppDbError>((Note::read(db, wallet)?, scanned))
+            let scope = local_scope(&wallet.to_string());
+            let scanned = db.setting(&scope, crate::scanned_block::KEY)?;
+            let marks = crate::fork_marks::load(db, wallet)?;
+            Ok::<_, dw_appdb::AppDbError>((Note::read(db, wallet)?, scanned, marks))
         };
-        let (mut note, scanned_block) = appdb_job(Arc::clone(self.appdb), settings).await?;
+        let (mut note, scanned_block, marks) = appdb_job(Arc::clone(self.appdb), settings).await?;
+        let record = self.replay.get(wallet).await?;
+        let scanned_block = scanned_block.as_deref().and_then(ScannedBlock::decode);
         let heights: BTreeSet<u32> = (note.iter().flat_map(|n| &n.replaced))
             .map(|e| e.height)
+            .chain(scanned_block.map(|last| last.block.height))
             .collect();
         let synced = match self.synced {
             Some(hub) => {
                 let hashes = hub.header_hashes(heights.clone()).await;
                 Some(SavedHeaders {
-                    last: None,
+                    last: hub.tracker().tip_height(),
                     hashes: hashes.into_iter().collect(),
                 })
             }
@@ -297,6 +476,7 @@ impl Closed<'_> {
         let before = note.clone();
         let wallet_db = self.data_dir.join(crate::session::WALLET_DB_FILE);
         let (dir, path) = (self.data_dir.to_path_buf(), wallet_db.clone());
+        let online = synced.is_some();
         let known = tokio::task::spawn_blocking(move || {
             let (stored, birth) = crate::store::stored_heights(&path, &wallet.0)
                 .map_err(|e| EngineError::Storage(format!("the stored checkpoint: {e}")))?;
@@ -314,32 +494,62 @@ impl Closed<'_> {
             });
             Ok::<_, EngineError>(Known {
                 headers,
-                scanned_block: scanned_block.as_deref().and_then(ScannedBlock::decode),
+                synced: online,
+                scanned_block,
                 stored: stored.unwrap_or(birth.saturating_sub(1)),
                 birth,
                 note,
             })
         })
         .await??;
+        // Saved headers can be older than those of a session that runs.
+        if let Some(last) = known.scanned_block.map(|last| last.block)
+            && !later
+            && known.headers.hashes.get(&last.height) == Some(&last.hash)
+        {
+            self.forks.followed.saw_on_chain(wallet, last);
+        }
         let Some((from, holds)) = way_back(&known, later) else {
-            if known.note.is_none() || known.note != before {
-                let note = known.note.unwrap_or_default();
+            // The wallet stands no higher than where that scan was to start.
+            let note = Note {
+                started: None,
+                ..known.note.clone().unwrap_or_default()
+            };
+            if known.note.is_none() || before.as_ref() != Some(&note) {
                 appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
             }
             return Ok(());
         };
         // A scan that starts no higher covers it, and keeps its place.
-        let covered = (self.replay.get(wallet).await?).is_some_and(|r| r.reached <= from);
-        if covered && holds.is_empty() && known.note.is_some() {
+        let covered = record.is_some_and(|r| r.reached <= from);
+        if let Some(note) = &known.note
+            && covered
+            && holds.is_empty()
+        {
+            if note.started.is_some() {
+                let note = Note {
+                    started: None,
+                    ..note.clone()
+                };
+                appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
+            }
             return Ok(());
         }
         tracing::warn!(%wallet, from, stored = known.stored, blocks = holds.len(), "the wallet is scanned again from below blocks the network replaced or may have");
-        let (records, locked) = {
+        // One that does not read starts over: what it named is found again by
+        // comparing everything.
+        let mut note = known.note.unwrap_or_default();
+        // On disk before anything is deleted, and before a write that can fail.
+        note.started = Some(from);
+        let started = note.clone();
+        appdb_job(Arc::clone(self.appdb), move |db| started.write(db, wallet)).await?;
+        crate::chain_files::cut(self.data_dir, "off_chain.started")?;
+        let (records, mut locked) = {
             let (persister, holds) = (Arc::clone(self.persister), holds.clone());
             let dir = self.data_dir.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                // First, and on disk: cut short here the note is still there, and
-                // a coin keeps its spent mark.
+                // Cut short here, a coin keeps its spent mark and the note says
+                // that the wallet is scanned again.
                 let chain = holds.iter().map(|e| (e.height, Some(e.chain))).collect();
                 (persister.delete_block_spends_off_chain(&wallet.0, &chain))
                     .map_err(|e| EngineError::Storage(format!("the coins spent there: {e}")))?;
@@ -355,22 +565,27 @@ impl Closed<'_> {
             })
             .await??
         };
-        // One that does not read starts over: what it named is found again by
-        // comparing everything.
-        let mut note = known.note.unwrap_or_default();
+        // A lock an earlier session knew of stays known.
+        locked.extend(marks.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
+        note.started = None;
         note.replaced.retain(|e| !holds.contains(e));
         let held = holds.iter().filter(|e| e.thing == Thing::Held);
         note.done.extend(held.map(Entry::block));
         note.awaited.extend(records.iter().map(|r| r.0));
-        let mut more = crate::fork_marks::writes(&records, &locked);
-        more.push((KEY.into(), note.encode()));
+        let scope = wallet.to_string();
+        let local = local_scope(&scope);
+        let mut more: Vec<_> = (crate::fork_marks::writes(&records, &locked).into_iter())
+            .map(|(key, value)| (scope.clone(), key, value))
+            .collect();
+        more.push((local.clone(), KEY.into(), note.encode()));
         let scanned = known.scanned_block.map(|s| s.block);
         if holds.iter().any(|e| Some(e.block()) == scanned) {
-            more.push((crate::scanned_block::KEY.into(), None));
+            more.push((local, crate::scanned_block::KEY.into(), None));
         }
         (self.replay)
             .go_back(wallet, from, known.stored, more)
             .await?;
+        crate::chain_files::cut(self.data_dir, "off_chain.stored")?;
         (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         Ok(())
     }
@@ -459,7 +674,18 @@ impl NetworkSession {
         &self,
         wallet: WalletId,
     ) -> Result<bool, EngineError> {
+        loop {
+            if let Some(replaceable) = self.compare_blocks(wallet).await? {
+                return Ok(replaceable);
+            }
+        }
+    }
+
+    /// [`Self::note_replaced_blocks_held`], or `None` when the wallet's store
+    /// followed a fork meanwhile: what was read is out of date.
+    async fn compare_blocks(&self, wallet: WalletId) -> Result<Option<bool>, EngineError> {
         let live = self.live()?;
+        let settled = live.store.forks.followed.settled(wallet);
         let last = self.scanned_block(wallet).await?;
         let path = self.data_dir().join(crate::session::WALLET_DB_FILE);
         let read = move |db: &AppDb| {
@@ -472,7 +698,7 @@ impl NetworkSession {
         let (old, marks, abandoned) = appdb_job(Arc::clone(&live.appdb), read).await?;
         // The next load starts one over that does not read.
         let Some(old) = old else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         // Read before the rest: all below it is of its chain.
         let tip = self.hub.tracker().tip_height();
@@ -518,7 +744,11 @@ impl NetworkSession {
         let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes;
         let done: BTreeSet<Block> = old.done.iter().filter(|b| !back(b)).copied().collect();
         (named.blocks).retain(|&(height, hash)| !done.contains(&Block { height, hash }));
-        let mut found = replaced(&named, &headers);
+        let open = !live.store.is_unloaded(&wallet.0);
+        let seen = (last.filter(|_| open))
+            .and_then(|last| live.store.forks.followed.on_chain_up_to(wallet, last.block));
+        let followed = |height: u32| seen.is_some_and(|seen| height <= seen);
+        let mut found = replaced(&named, &headers, followed);
         let mut replaceable = true;
         if let Some(last) = last
             && let Some(chain) = header(last.block)
@@ -535,6 +765,7 @@ impl NetworkSession {
                     height: last.block.height,
                     stored: last.block.hash,
                     chain,
+                    followed: followed(last.block.height),
                 });
                 replaceable = true;
             }
@@ -555,10 +786,18 @@ impl NetworkSession {
         for e in note.replaced.iter().filter(|e| !old.replaced.contains(e)) {
             tracing::warn!(%wallet, height = e.height, thing = ?e.thing, "the wallet knows a block the network replaced: restart the app to put it right");
         }
+        #[cfg(test)]
+        crate::coins::pause_at(&self.hub.pause_comparison).await;
         if note != old {
-            appdb_job(Arc::clone(&live.appdb), move |db| note.write(db, wallet)).await?;
+            let store = Arc::clone(&live.store);
+            let write = move |db: &AppDb| {
+                (store.forks.followed).update(db, wallet, Some(settled), |_| note)
+            };
+            if !appdb_job(Arc::clone(&live.appdb), write).await? {
+                return Ok(None);
+            }
         }
-        Ok(replaceable)
+        Ok(Some(replaceable))
     }
 
     /// The records `wallet` was taken back for whose blocks are being scanned
@@ -571,8 +810,13 @@ impl NetworkSession {
         let out = (self.hub.history).read_wallet(&wallet, |h| {
             h.fork_replaced.keys().copied().collect::<BTreeSet<_>>()
         });
-        let cancelled = (live.replay.get(wallet).await?).is_some_and(|record| record.cancelled);
-        if out.is_empty() || cancelled {
+        // Scanned to the tip in this session, a record that is still there is for
+        // the next start.
+        let over = match live.replay.get(wallet).await? {
+            Some(record) => record.cancelled || self.scanned_to_the_tip(wallet, record.target),
+            None => self.scanned_to_the_tip(wallet, 0),
+        };
+        if out.is_empty() || over {
             return Ok(BTreeSet::new());
         }
         let note = appdb_job(Arc::clone(&live.appdb), move |db| Note::read(db, wallet)).await?;
@@ -580,21 +824,29 @@ impl NetworkSession {
         Ok(awaited.intersection(&out).copied().collect())
     }
 
+    /// Whether the open `wallet` is scanned to the tip, and at least to `target`.
+    pub(crate) fn scanned_to_the_tip(&self, wallet: WalletId, target: u32) -> bool {
+        let (caught_up, to) = {
+            let tracker = self.hub.tracker();
+            (tracker.caught_up(), tracker.scanned_to().unwrap_or(0))
+        };
+        let state = self.hub.wallet_state(&wallet);
+        caught_up && state.is_some_and(|s| !s.loading && s.synced_height >= target.max(to))
+    }
+
     /// `wallet` is scanned to the tip: no payment of its waits for that any more.
     /// The caller holds [`Self::scanned_blocks`].
     pub(crate) async fn await_no_scan(&self, wallet: WalletId) -> Result<(), EngineError> {
-        let appdb = Arc::clone(&self.live()?.appdb);
-        appdb_job(appdb, move |db| {
-            match Note::read(db, wallet)?.filter(|note| !note.awaited.is_empty()) {
-                Some(note) => Note {
-                    awaited: BTreeSet::new(),
-                    ..note
-                }
-                .write(db, wallet),
-                None => Ok(()),
-            }
+        let live = self.live()?;
+        let store = Arc::clone(&live.store);
+        appdb_job(Arc::clone(&live.appdb), move |db| {
+            (store.forks.followed).update(db, wallet, None, |note| Note {
+                awaited: BTreeSet::new(),
+                ..note
+            })
         })
         .await
+        .map(drop)
     }
 
     /// Tests: the blocks noted of `wallet`.
@@ -623,6 +875,7 @@ mod tests {
             height: 295,
             stored: hash(1),
             chain: hash(2),
+            followed: true,
         }
     }
 
@@ -644,6 +897,7 @@ mod tests {
             done: BTreeSet::from([block(7)]),
             compared: Some(block(9)),
             awaited: BTreeSet::from([Txid::from_byte_array([3; 32])]),
+            started: Some(5),
         };
         let value = note.encode().unwrap();
         assert_eq!(Note::decode(&value), Some(note));
@@ -679,7 +933,9 @@ mod tests {
             ..Default::default()
         };
         let headers = BTreeMap::from([(290, hash(1)), (295, hash(2))]);
-        assert_eq!(replaced(&named, &headers), [entry(Thing::Held)]);
+        let found = |followed| replaced(&named, &headers, move |_| followed);
+        assert_eq!(found(true), [entry(Thing::Held)]);
+        assert!(!found(false)[0].followed);
     }
 
     #[test]
@@ -708,6 +964,14 @@ mod tests {
             let now = renewed(vec![scanned.clone()], &headers, from(found));
             assert_eq!(now, from(kept), "{found}");
         }
+        // Once not followed it stays so, whichever was noted first.
+        let not = |mut entries: Vec<Entry>| {
+            entries[0].followed = false;
+            entries
+        };
+        for (known, found) in [(from(195), not(from(195))), (not(from(195)), from(195))] {
+            assert_eq!(renewed(known, &headers, found), not(from(195)));
+        }
     }
 
     fn known(last: Option<u32>) -> Known {
@@ -720,6 +984,7 @@ mod tests {
                 last,
                 ..Default::default()
             },
+            synced: false,
         }
     }
 
@@ -739,6 +1004,30 @@ mod tests {
             (Some(120), Some(200)),
         ] {
             assert_eq!(scanned_from(&known(last), false), from, "{last:?}");
+        }
+    }
+
+    /// Its block is compared once the headers are there again; one below its height
+    /// says too little. Synced headers that end lower are the chain.
+    #[test]
+    fn a_wallet_above_the_last_saved_header_stays_where_its_stored_block_is() {
+        for (height, synced, from) in [
+            (300, false, None),
+            (299, false, Some(295)),
+            (300, true, Some(295)),
+        ] {
+            let above = Known {
+                scanned_block: Some(ScannedBlock {
+                    block: Block {
+                        height,
+                        hash: hash(1),
+                    },
+                    chain_lock: None,
+                }),
+                synced,
+                ..known(Some(295))
+            };
+            assert_eq!(scanned_from(&above, false), from, "{height}, {synced}");
         }
     }
 
@@ -770,6 +1059,39 @@ mod tests {
         assert_eq!(scanned_from(&behind(300), true), None);
         assert_eq!(scanned_from(&behind(310), true), None);
         assert_eq!(scanned_from(&behind(290), false), None);
+    }
+
+    #[test]
+    fn only_a_wallet_closed_until_now_goes_back_without_a_scanned_block() {
+        for (last, birth, later, from) in [
+            (Some(300), 0, true, Some(200)),
+            (Some(300), 251, true, Some(250)),
+            (Some(300), 0, false, None),
+            (None, 0, true, Some(200)),
+        ] {
+            let closed = Known {
+                birth,
+                ..known(last)
+            };
+            let says = scanned_from(&closed, later);
+            assert_eq!(says, from, "{last:?}, {birth}, {later}");
+        }
+    }
+
+    /// Whatever became of the blocks it had begun for.
+    #[test]
+    fn a_wallet_that_was_being_taken_back_goes_back_as_far_again() {
+        for replaced in [vec![], vec![entry(Thing::Held)]] {
+            let begun = Known {
+                note: Some(Note {
+                    replaced,
+                    started: Some(220),
+                    ..Default::default()
+                }),
+                ..known(Some(300))
+            };
+            assert_eq!(way_back(&begun, false), Some((220, vec![])));
+        }
     }
 
     #[test]

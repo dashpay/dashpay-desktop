@@ -25,10 +25,14 @@ fn block(height: u32, byte: u8) -> Block {
 }
 
 fn headers(session: &NetworkSession, state: SyncState) {
+    headers_up_to(session, state, TIP);
+}
+
+fn headers_up_to(session: &NetworkSession, state: SyncState, tip: u32) {
     let mut headers = BlockHeadersProgress::default();
     headers.set_state(state);
-    headers.update_tip_height(TIP);
-    headers.update_target_height(TIP);
+    headers.update_tip_height(tip);
+    headers.update_target_height(tip);
     let mut progress = SyncProgress::default();
     progress.update_headers(headers);
     session.hub.tracker().set_running(true);
@@ -177,6 +181,7 @@ fn a_payment_in_a_replaced_block_is_noted_and_the_wallet_stays_as_it_is() {
         height: FUNDED_AT,
         stored: there,
         chain: hash(9),
+        followed: false,
     };
     let before = balances(&session, id);
     let only = std::slice::from_ref(&replaced);
@@ -567,7 +572,8 @@ fn what_an_unreadable_note_named_is_found_again() {
     engine.block_on(session.note_replaced_blocks());
     let appdb = Arc::clone(&session.live().unwrap().appdb);
     let write = Some("of another form");
-    (appdb.set_setting(&id.to_string(), crate::off_chain::KEY, write)).unwrap();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    (appdb.set_setting(&scope, crate::off_chain::KEY, write)).unwrap();
     drop(appdb);
 
     let session = reopen(&engine, session);
@@ -618,6 +624,14 @@ fn a_coin_stays_with_a_payment_that_fell_out_until_it_is_abandoned() {
     super::mempool(&engine, &session, id, &paid);
     mined(&engine, &session, id, TIP + 1, vec![paid.clone()]);
     wait_stored(&session, id, &[funded.txid(), paid.txid()]);
+    let persister = Arc::clone(&session.live().unwrap().persister);
+    eventually("the payment is stored in its block", || {
+        use platform_wallet::changeset::PlatformWalletPersistence;
+        persister.flush(id.0).unwrap();
+        let record = persister.get_core_tx_record(id.0, &paid.txid()).unwrap();
+        record.is_some_and(|record| record.context.block_info().is_some())
+    });
+    drop(persister);
     let block_of = |txid| {
         (session.hub.history).read_wallet(&id, |h| {
             let context = &h.txs[&txid].context;
@@ -654,6 +668,10 @@ fn a_coin_stays_with_a_payment_that_fell_out_until_it_is_abandoned() {
     let state = session.hub.wallet_state(&id).unwrap();
     assert!(!state.replaying_at(state.synced_height), "it sends again");
     assert!(!offered(), "the coin of a payment that may be mined");
+    let tip = (TIP + 1, hash(SAVED));
+    header_chain(&session, &[there, tip]);
+    headers(&session, SyncState::Synced);
+    engine.block_on(session.write_scanned_blocks());
     abandon(&engine, &session, id, paid.txid());
     scan();
     eventually("the coin is back", offered);
@@ -771,6 +789,7 @@ fn a_wallet_opened_before_the_headers_are_synced_is_compared_later() {
         height: TIP,
         stored: hash(1),
         chain: hash(SAVED),
+        followed: false,
     };
     assert_eq!(noted(&engine, &session, id), [replaced]);
     crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
@@ -855,11 +874,1369 @@ fn a_store_that_failed_once_holds_nothing_at_the_tip() {
     );
 
     let session = reopen(&engine, session);
-    assert!(!sends(&session).0, "until its scan is back");
+    assert_eq!(sends(&session), (false, false), "until its scan is back");
     mined(&engine, &session, id, FUNDED_AT, vec![foreign()]);
     scan_on(&session);
     eventually("it sends again", || sends(&session) == (true, true));
     eventually("the scan is back", || {
         reached(&engine, &session, id).is_none()
     });
+}
+
+/// The marks, the scan and the note of a wallet that is taken back are stored
+/// together: when one write is refused, all stay as they were, and the next start
+/// does it again.
+#[test]
+fn a_wallet_is_taken_back_in_one_write() {
+    for refused in ["replay", crate::off_chain::KEY] {
+        let (_dir, engine, session, id, _) = left_over();
+        let before = noted(&engine, &session, id);
+        let marks = |session: &NetworkSession| {
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            crate::fork_marks::load(&appdb, id).unwrap().len()
+        };
+        let file = session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let run = |sql: &str| {
+            let db = rusqlite::Connection::open(&file).unwrap();
+            db.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+            db.execute_batch(sql).unwrap();
+        };
+        run(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON settings_kv WHEN NEW.key = '{refused}'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ));
+        let session = reopen(&engine, session);
+        assert_eq!(noted(&engine, &session, id), before, "{refused}");
+        assert_eq!(reached(&engine, &session, id), None, "{refused}");
+        assert_eq!(marks(&session), 0, "{refused}");
+        run("DROP TRIGGER refuse;");
+        let session = reopen(&engine, session);
+        assert_eq!(noted(&engine, &session, id), [], "{refused}");
+        assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1), "{refused}");
+        assert_eq!(marks(&session), 1, "{refused}");
+    }
+}
+
+/// An older version stored a contact's payments with the wallet's, and nobody
+/// knows them apart while the wallet is closed: one in a replaced block has the
+/// wallet scanned again. Once it is open, that payment shows nowhere, holds back
+/// nothing, and its mark goes.
+#[test]
+fn a_contacts_payment_in_a_replaced_block_holds_nothing() {
+    use super::own_spend_disk_tests::{eventually, spendable_for, store_raw};
+    use key_wallet::account::AccountType;
+    use key_wallet::managed_account::transaction_record::{
+        TransactionDirection, TransactionRecord,
+    };
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let own = funding(7, std::slice::from_ref(&to), COIN);
+    mined(&engine, &session, id, FUNDED_AT, vec![own.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[own.txid()]);
+    let theirs = TransactionRecord::new(
+        foreign(),
+        AccountType::DashpayExternalAccount {
+            index: 0,
+            user_identity_id: [1; 32],
+            friend_identity_id: [2; 32],
+        },
+        TransactionContext::InBlock(BlockInfo::new(TIP, hash(1), 0)),
+        TransactionType::Standard,
+        TransactionDirection::Incoming,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    let records = vec![theirs.clone()];
+    let core = platform_wallet::changeset::CoreChangeSet {
+        records,
+        ..Default::default()
+    };
+    store_raw(&session, id, core);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    header_chain(&session, &[(TIP, hash(SAVED))]);
+    engine.block_on(session.note_replaced_blocks());
+    assert_eq!(noted(&engine, &session, id).len(), 1);
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(noted(&engine, &session, id), []);
+    assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1));
+    (session.hub.history).read_wallet(&id, |h| {
+        assert!(!h.txs.contains_key(&theirs.txid));
+        assert!(h.fork_replaced.is_empty(), "{:?}", h.fork_replaced);
+    });
+    let now = balances(&session, id);
+    assert_eq!((now.confirmed, now.withheld), (COIN, 0));
+    let waits = engine.block_on(session.awaiting_their_scan(id)).unwrap();
+    assert!(waits.is_empty(), "{waits:?}");
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    eventually("its mark goes", || {
+        crate::fork_marks::load(&appdb, id).unwrap().is_empty()
+    });
+    drop(appdb);
+    mined(&engine, &session, id, FUNDED_AT, vec![own.clone()]);
+    for height in FUNDED_AT + 1..=TIP {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    let coin = dashcore::OutPoint::new(own.txid(), 0);
+    eventually("the wallet sends", || {
+        spendable_for(&engine, &session, id, coin, COIN / 2)
+    });
+}
+
+const TAKEN_BACK_ROOT: &str = "DWD_TAKEN_BACK_ROOT";
+
+/// An engine and its session on what [`engine_wallet`] left in `root`.
+fn opened_again(root: &std::path::Path) -> (Engine, Arc<NetworkSession>) {
+    use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
+    let engine = Engine::new(
+        crate::EngineConfig {
+            data_root: root.join("data"),
+            worker_threads: Some(2),
+            vault: VaultConfig {
+                kdf: KdfPolicy::Fixed(KdfParams::TEST),
+                os_store: Arc::new(MemoryOsStore::new()),
+                ..Default::default()
+            },
+        },
+        Arc::new(super::Recorder::default()),
+    )
+    .unwrap();
+    // The vault's key stays with the store it was made in.
+    let options = crate::SessionOptions {
+        no_platform: true,
+        ..super::offline()
+    };
+    let session = engine.block_on(engine.open_network(super::DashNetwork::Regtest, options));
+    (engine, session.unwrap())
+}
+
+/// Opens the wallet of the test below, where it is ended.
+#[test]
+#[ignore = "the child process of the test below"]
+fn take_back_child() {
+    if let Some(root) = std::env::var_os(TAKEN_BACK_ROOT) {
+        opened_again(std::path::Path::new(&root));
+    }
+}
+
+/// The app ends at each step of taking a wallet back: the next start finishes it,
+/// and the coin counts again. The start after that has nothing left to do.
+#[test]
+fn a_wallet_is_taken_back_wherever_the_app_ends() {
+    use super::own_spend_disk_tests::eventually;
+    use std::process::{Command, Stdio};
+    for step in ["started", "back", "stored"] {
+        let (dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let funded = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![funded.clone()]);
+        let coin = dashcore::OutPoint::new(funded.txid(), 0);
+        let mut paid = foreign();
+        paid.input[0].previous_output = coin;
+        mined(&engine, &session, id, TIP, vec![paid.clone()]);
+        wait_stored(&session, id, &[funded.txid(), paid.txid()]);
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+        let txid: &[u8] = &dashcore::hashes::Hash::to_byte_array(paid.txid());
+        let gone = db.execute("DELETE FROM core_transactions WHERE txid = ?1", [txid]);
+        assert_eq!(gone.unwrap(), 1);
+        drop(db);
+        header_chain(&session, &[(TIP, hash(SAVED))]);
+        engine.block_on(session.note_replaced_blocks());
+        assert_eq!(noted(&engine, &session, id).len(), 1, "{step}: the spend");
+        let data = session.data_dir().to_path_buf();
+        crate::chain_gaps::tests::write_headers(&data, 0, |_| true);
+        drop(session);
+        engine.block_on(engine.shutdown()).unwrap();
+        drop(engine);
+
+        let point = format!("off_chain.after_{step}");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "mempool_sync_tests::scanned_block_tests::take_back_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(TAKEN_BACK_ROOT, dir.path())
+            .env("DW_FAULT", &point)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(said.contains(&format!("{point}: aborting")), "{said}");
+
+        let (engine, session) = opened_again(dir.path());
+        assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1), "{step}");
+        assert_eq!(noted(&engine, &session, id), [], "{step}");
+        mined(&engine, &session, id, FUNDED_AT, vec![funded.clone()]);
+        for height in FUNDED_AT + 1..=TIP + 1 {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        eventually("the coin counts again", || {
+            balances(&session, id).confirmed == COIN
+        });
+        eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        drop(session);
+        engine.block_on(engine.shutdown()).unwrap();
+        drop(engine);
+        let (engine, session) = opened_again(dir.path());
+        assert_eq!(reached(&engine, &session, id), None, "{step}: finished");
+    }
+}
+
+/// Another payment in the same block has the wallet taken back: the lock an
+/// earlier session knew of the first one stays known.
+#[test]
+fn a_payment_known_to_be_locked_stays_so() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let [locked, other] = [7, 8].map(|from| funding(from, std::slice::from_ref(&to), COIN));
+    let both = vec![locked.clone(), other.clone()];
+    mined(&engine, &session, id, TIP, both);
+    let txids = [locked.txid(), other.txid()];
+    wait_stored(&session, id, &txids);
+    let block = (session.hub.history).read_wallet(&id, |h| {
+        let context = &h.txs[&txids[0]].context;
+        context.block_info().unwrap().block_hash()
+    });
+    let marks = |session: &NetworkSession| {
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        crate::fork_marks::load(&appdb, id).unwrap()
+    };
+    // The end of the payments' own store clears their marks.
+    let session = reopen(&engine, session);
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let key = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, txids[0]);
+    let mark = format!("{block} locked");
+    (appdb.set_setting(&id.to_string(), &key, Some(&mark))).unwrap();
+    drop(appdb);
+    header_chain(&session, &[(TIP, hash(SAVED))]);
+    engine.block_on(session.note_replaced_blocks());
+    assert_eq!(noted(&engine, &session, id).len(), 1);
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    let session = reopen(&engine, session);
+    let marks = marks(&session);
+    assert_eq!(txids.map(|txid| marks[&txid].locked), [true, false]);
+}
+
+/// The headers are synced and a wallet is being opened: until its scan is resumed
+/// it stands at its old height, which does not say that the scan is done.
+#[test]
+fn a_wallet_being_opened_is_not_taken_for_scanned() {
+    use super::own_spend_disk_tests::eventually;
+    let (_dir, engine, session, id, txid) = left_over();
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    headers(&session, SyncState::Synced);
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *session.hub.pause_load.lock().unwrap() = Some(Arc::clone(&pause));
+    let load = {
+        let s = Arc::clone(&session);
+        session.rt.spawn(async move { s.load_wallet(id).await })
+    };
+    eventually("the load's pause", || pause.reached.load(SeqCst));
+    engine.block_on(session.write_scanned_blocks());
+    pause.release.notify_one();
+    engine.block_on(load).unwrap().unwrap();
+    engine.block_on(session.write_scanned_blocks());
+    let waits = engine.block_on(session.awaiting_their_scan(id)).unwrap();
+    assert!(waits.contains(&txid), "{waits:?}");
+}
+
+/// The chain got shorter while a wallet was closed: opened in the same session it
+/// is scanned again from the chain's tip.
+#[test]
+fn a_wallet_above_the_tip_goes_back_to_it_when_it_is_opened() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let above = TIP + 3;
+    mined(&engine, &session, id, above, vec![foreign()]);
+    header_chain(&session, &[(above, hash(1))]);
+    headers(&session, SyncState::Synced);
+    assert_eq!(stored(&engine, &session, id), only(block(above, 1)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    header_chain(&session, &[(TIP, hash(SAVED))]);
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(reached(&engine, &session, id), Some(TIP));
+}
+
+/// A wallet at a height whose block is not stored, with saved headers beyond it,
+/// and that height.
+fn without_a_scanned_block() -> (
+    tempfile::TempDir,
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    u32,
+) {
+    let (dir, engine, session, id) = engine_wallet();
+    let at = TIP + 300;
+    mined(&engine, &session, id, at, vec![foreign()]);
+    let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let height = || crate::store::stored_heights(&db, &id.0).unwrap().0;
+    super::own_spend_disk_tests::eventually("it is stored", || height() == Some(at));
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    (dir, engine, session, id, at)
+}
+
+/// Nothing is stored of the block a wallet was scanned to. Closed until now, it is
+/// scanned again over its last blocks, until it has one; open at a start, it is
+/// not. A scan under way that has read some of them does not count for them, one
+/// that starts below them does.
+#[test]
+fn a_wallet_without_a_scanned_block_is_looked_through_until_it_has_one() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), None, "open at the start");
+
+    let open_again = || {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        reached(&engine, &session, id)
+    };
+    assert_eq!(open_again(), Some(at - 100));
+    let mut heights = at - 99..at;
+    super::own_spend_disk_tests::eventually("its scan gets on", || {
+        let height = heights.next().unwrap();
+        mined(&engine, &session, id, height, vec![foreign()]);
+        reached(&engine, &session, id).is_some_and(|reached| reached > at - 100)
+    });
+    assert!(open_again().is_some_and(|reached| reached <= at - 100));
+
+    let from = reached(&engine, &session, id).unwrap();
+    for height in from + 1..=at + 1 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    super::own_spend_disk_tests::eventually("the scan is back", || {
+        reached(&engine, &session, id).is_none()
+    });
+    header_chain(&session, &[(at + 1, hash(SAVED))]);
+    headers_up_to(&session, SyncState::Synced, at + 1);
+    let stored = stored(&engine, &session, id);
+    assert_eq!(stored, only(block(at + 1, SAVED)));
+    assert_eq!(open_again(), None);
+}
+
+#[test]
+fn a_scan_from_below_a_wallets_last_blocks_keeps_its_place() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let replay = Arc::clone(&session.live().unwrap().replay);
+    engine
+        .block_on(replay.note_rewind(id, at - 250, at, 0))
+        .unwrap();
+    drop(replay);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(reached(&engine, &session, id), Some(at - 250));
+}
+
+/// Without a network a wallet has no scanned block, and each opening looks back
+/// again, also where no header is known: it finds its scan where the first one
+/// left it, and there is only one.
+#[test]
+fn a_wallet_opened_often_without_a_network_keeps_one_scan() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let mut first = None;
+    for time in 0..6 {
+        if time == 3 {
+            let spv = session.data_dir().join(crate::session::SPV_DIR);
+            std::fs::remove_dir_all(spv).unwrap();
+        }
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        let replay = Arc::clone(&session.live().unwrap().replay);
+        let record = engine.block_on(replay.get(id)).unwrap().unwrap();
+        assert_eq!((record.reached, record.target), (at - 100, at), "{time}");
+        assert_eq!(*first.get_or_insert(record), record, "{time}");
+    }
+    let db = session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let records = rusqlite::Connection::open(db).unwrap().query_row(
+        "SELECT count(*) FROM settings_kv WHERE key = 'replay'",
+        [],
+        |row| row.get::<_, u32>(0),
+    );
+    assert_eq!(records.unwrap(), 1);
+}
+
+/// Signs a PSBT of the wallet that spends the first output of `paid`.
+fn sign(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    paid: &dashcore::Transaction,
+) -> Result<(), crate::EngineError> {
+    let mut spend = foreign();
+    spend.input[0].previous_output = dashcore::OutPoint::new(paid.txid(), 0);
+    spend.output[0].value = COIN - 1_000;
+    let mut psbt = dw_psbt::PartiallySignedTransaction::from_unsigned_tx(spend).unwrap();
+    psbt.inputs[0].non_witness_utxo = Some(paid.clone());
+    let grant = session.vault().authorize(
+        dw_vault::GrantPurpose::Spend { max_duffs: COIN },
+        Some(&id.0),
+        dw_vault::Credential::None,
+    );
+    let signed = engine.block_on(session.sign_psbt(id, psbt, grant.unwrap().id))?;
+    assert!(!signed.inputs[0].partial_sigs.is_empty(), "it is signed");
+    Ok(())
+}
+
+/// A wallet without a scanned block is opened without a network. It shows its
+/// balance and history; sending and signing wait, after a restart too, until it was
+/// scanned online. From then on nothing waits, without a network either.
+#[test]
+fn a_wallet_opened_without_a_network_waits_until_it_was_online_once() {
+    use super::own_spend_disk_tests::{Accept, eventually, prepare};
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let paid = funding(7, std::slice::from_ref(&to), COIN);
+    let coin = dashcore::OutPoint::new(paid.txid(), 0);
+    let both = |session: &Arc<NetworkSession>| {
+        let source = crate::send::CoinSource::Outpoints(vec![coin]);
+        let accept = Arc::new(Accept::default());
+        let sent = prepare(&engine, session, id, source, COIN / 2, false, &accept).1;
+        let answers = [sent.map(drop), sign(&engine, session, id, &paid)];
+        answers.map(|answer| match answer {
+            Ok(()) => true,
+            Err(crate::EngineError::RescanInProgress) => false,
+            Err(other) => panic!("{other:?}"),
+        })
+    };
+    let open_again = |session: &Arc<NetworkSession>| {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+    };
+    let is_shown = |session: &NetworkSession| {
+        assert_eq!(balances(session, id).confirmed, COIN);
+        let listed = |h: &crate::history::WalletHistory| h.txs.contains_key(&paid.txid());
+        assert!((session.hub.history).read_wallet(&id, listed));
+    };
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[paid.txid()]);
+    assert_eq!(both(&session), [true, true]);
+
+    open_again(&session);
+    is_shown(&session);
+    assert_eq!(both(&session), [false, false]);
+    let session = reopen(&engine, session);
+    is_shown(&session);
+    assert_eq!(both(&session), [false, false], "after a restart");
+
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    let mut height = FUNDED_AT;
+    eventually("the scan is back", || {
+        height += 1;
+        mined(&engine, &session, id, height, vec![foreign()]);
+        height > TIP && reached(&engine, &session, id).is_none()
+    });
+    header_chain(&session, &[(height, hash(SAVED))]);
+    headers_up_to(&session, SyncState::Synced, height);
+    let last = stored(&engine, &session, id);
+    assert_eq!(last, only(block(height, SAVED)));
+    is_shown(&session);
+    assert_eq!(both(&session), [true, true], "online");
+
+    let session = reopen(&engine, session);
+    is_shown(&session);
+    assert_eq!(both(&session), [true, true], "without a network again");
+    open_again(&session);
+    is_shown(&session);
+    assert_eq!(both(&session), [true, true], "closed and opened again");
+}
+
+/// A wallet that was never synced has nothing to scan again: opened on a computer
+/// that is never online, it signs.
+#[test]
+fn a_wallet_that_was_never_synced_signs_without_a_network() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let paid = funding(7, std::slice::from_ref(&to), COIN);
+    sign(&engine, &session, id, &paid).unwrap();
+    for _ in 0..2 {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        assert_eq!(reached(&engine, &session, id), None);
+        sign(&engine, &session, id, &paid).unwrap();
+    }
+    let session = reopen(&engine, session);
+    sign(&engine, &session, id, &paid).unwrap();
+}
+
+/// The last blocks of a wallet are scanned again twice, from its birth and no
+/// lower: each payment counts once, an abandoned one stays abandoned, and one that
+/// fell out stays out and known to be locked.
+#[test]
+fn looking_through_a_wallet_again_changes_nothing() {
+    use super::own_spend_disk_tests::{abandon, eventually, send};
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let [kept, gone] = [7, 8].map(|from| funding(from, std::slice::from_ref(&to), COIN));
+    mined(&engine, &session, id, FUNDED_AT, vec![kept.clone()]);
+    mined(&engine, &session, id, FUNDED_AT + 1, vec![gone.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[kept.txid(), gone.txid()]);
+    let coin = dashcore::OutPoint::new(kept.txid(), 0);
+    let source = crate::send::CoinSource::Outpoints(vec![coin]);
+    let paid = send(&engine, &session, id, source, COIN / 2, false);
+    super::mempool(&engine, &session, id, &paid);
+    wait_stored(&session, id, &[paid.txid()]);
+    let paid = paid.txid();
+    abandon(&engine, &session, id, paid);
+    let scan = |session: &Arc<NetworkSession>, second: &dashcore::Transaction| {
+        mined(&engine, session, id, FUNDED_AT, vec![kept.clone()]);
+        mined(&engine, session, id, FUNDED_AT + 1, vec![second.clone()]);
+        for height in FUNDED_AT + 2..=TIP {
+            mined(&engine, session, id, height, vec![foreign()]);
+        }
+        let mut heights = TIP + 1..;
+        eventually("the scan is back", || {
+            let height = heights.next().unwrap();
+            mined(&engine, session, id, height, vec![foreign()]);
+            reached(&engine, session, id).is_none()
+        });
+    };
+    scan(&session, &gone);
+    let block = (session.hub.history).read_wallet(&id, |h| {
+        let context = &h.txs[&gone.txid()].context;
+        context.block_info().unwrap().block_hash()
+    });
+    let session = reopen(&engine, session);
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let key = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, gone.txid());
+    let mark = format!("{block} locked");
+    (appdb.set_setting(&id.to_string(), &key, Some(&mark))).unwrap();
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    let is_as_it_was = |when: &str| {
+        let now = balances(&session, id);
+        assert_eq!((now.confirmed, now.withheld), (COIN, COIN), "{when}");
+        let marks = crate::fork_marks::load(&appdb, id).unwrap();
+        assert!(marks[&gone.txid()].locked, "{when}");
+        let abandoned = crate::tx_actions::abandoned_txids(&appdb, id).unwrap();
+        assert!(abandoned.contains(&paid), "{when}");
+    };
+    for time in ["once", "twice"] {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1), "{time}");
+        is_as_it_was(time);
+        scan(&session, &foreign());
+        eventually("both coins are read", || {
+            balances(&session, id).confirmed == COIN
+        });
+        is_as_it_was(time);
+    }
+}
+
+/// The way back can't be stored, and the session goes on and stores a scanned
+/// block: the next start still has the wallet scanned again.
+#[test]
+fn a_way_back_that_is_not_stored_is_owed_to_the_next_start() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let replay = Arc::clone(&session.live().unwrap().replay);
+    replay.fail_writes.store(true, SeqCst);
+    engine.block_on(session.load_wallet(id)).unwrap();
+    replay.fail_writes.store(false, SeqCst);
+    drop(replay);
+    assert_eq!(reached(&engine, &session, id), None);
+    header_chain(&session, &[(at, hash(SAVED))]);
+    headers(&session, SyncState::Synced);
+    let stored = stored(&engine, &session, id);
+    assert_eq!(stored, only(block(at, SAVED)));
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 100));
+}
+
+/// The repair of a Platform funding asks the same as Activity: it abandons no
+/// payment whose blocks are scanned again, and none in a block of the stored chain.
+#[test]
+fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
+    let (_dir, engine, session, id, txid) = left_over();
+    let session = reopen(&engine, session);
+    let repair = |session: &Arc<NetworkSession>| {
+        let s = Arc::clone(session);
+        engine.block_on(session.on_runtime(async move {
+            let own = std::collections::BTreeSet::from([txid]);
+            let manager = s.manager()?;
+            s.abandon_inner_funding(&manager, id, txid, &own, None)
+                .await
+        }))
+    };
+    let refused = repair(&session);
+    assert!(
+        matches!(refused, Err(crate::EngineError::RescanInProgress)),
+        "{refused:?}"
+    );
+    for height in FUNDED_AT..=TIP + 1 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    super::own_spend_disk_tests::eventually("the scan is back", || {
+        reached(&engine, &session, id).is_none()
+    });
+    headers(&session, SyncState::Synced);
+    let demoted = (session.hub.history).read_wallet(&id, |h| h.fork_demoted_blocks());
+    let [(_, height, stored)] = demoted[..] else {
+        panic!("{demoted:?}");
+    };
+    engine.block_on(session.write_scanned_blocks());
+    header_chain(&session, &[(height, stored)]);
+    let refused = repair(&session);
+    use crate::TxActionRefusal::Confirmed;
+    assert!(
+        matches!(refused, Err(crate::EngineError::TxActionRefused(Confirmed))),
+        "{refused:?}"
+    );
+    header_chain(&session, &[(height, hash(SAVED))]);
+    assert!(repair(&session).unwrap().contains(&txid));
+}
+
+/// When a session compares a wallet's blocks once those above [`FORK`] were
+/// replaced: before anything but the new headers tells of dash-spv's step back,
+/// between that and the new blocks, while they are being stored, or after them.
+#[derive(Debug, Clone, Copy)]
+enum Compared {
+    Before,
+    Between,
+    Meanwhile,
+    After,
+}
+
+const FORK: u32 = FUNDED_AT + 2;
+
+/// An open wallet follows a fork: dash-spv takes it back to the fork and it is
+/// scanned from there. Whenever its blocks are compared meanwhile, the next start
+/// has nothing to do, also without a network: a payment that fell out can be
+/// abandoned, and the wallet sends and signs. What is noted of a block below the
+/// fork stays.
+#[test]
+fn an_open_wallet_that_followed_a_fork_has_nothing_left_to_scan() {
+    use super::own_spend_disk_tests::{Accept, eventually, prepare, send};
+    use Compared::*;
+    let cases = [Before, Between, Meanwhile, After];
+    for (compared, below) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let case = format!("{compared:?}, one below: {below}");
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let [kept, spent, low] = [7, 8, 9].map(|n| funding(n, std::slice::from_ref(&to), COIN));
+        let first = vec![kept.clone(), spent.clone()];
+        mined(&engine, &session, id, FUNDED_AT, first);
+        mined(&engine, &session, id, FORK, vec![low.clone()]);
+        let coin = |tx: &dashcore::Transaction| dashcore::OutPoint::new(tx.txid(), 0);
+        let source = crate::send::CoinSource::Outpoints(vec![coin(&spent)]);
+        let paid = send(&engine, &session, id, source, COIN / 2, false);
+        super::mempool(&engine, &session, id, &paid);
+        mined(&engine, &session, id, TIP, vec![paid.clone()]);
+        let persister = Arc::clone(&session.live().unwrap().persister);
+        let stored_there = |tx: &dashcore::Transaction| {
+            use platform_wallet::changeset::PlatformWalletPersistence;
+            persister.flush(id.0).unwrap();
+            let record = persister.get_core_tx_record(id.0, &tx.txid()).unwrap();
+            record.and_then(|r| r.context.block_info().map(|b| b.block_hash()))
+        };
+        eventually("the payments are stored in their blocks", || {
+            [&kept, &low, &paid]
+                .iter()
+                .all(|tx| stored_there(tx).is_some())
+        });
+        let [block, low_block, paid_block] =
+            [&kept, &low, &paid].map(|tx| stored_there(tx).unwrap());
+        let old = [(FUNDED_AT, block), (FORK, low_block), (TIP, paid_block)];
+        header_chain(&session, &old);
+        headers(&session, SyncState::Synced);
+        assert_eq!(stored(&engine, &session, id).unwrap().block.height, TIP);
+
+        let low_block = if below { hash(9) } else { low_block };
+        let mut chain = vec![(FUNDED_AT, block), (FORK, low_block)];
+        chain.extend((FORK + 1..=TIP + 9).map(|height| (height, hash(SAVED))));
+        header_chain(&session, &chain);
+        let compare = || engine.block_on(session.note_replaced_blocks());
+        let cut = || {
+            super::deliver(&engine, &session, id, |wm| {
+                Box::pin(async move {
+                    use platform_wallet::key_wallet_manager::WalletInterface;
+                    wm.truncate_above(FORK).unwrap();
+                })
+            });
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            eventually("the step back is stored", || {
+                let marks = crate::fork_marks::load(&appdb, id).unwrap();
+                marks.contains_key(&paid.txid())
+            });
+        };
+        let new_blocks = || {
+            for height in FORK + 1..=TIP + 1 {
+                mined(&engine, &session, id, height, vec![foreign()]);
+            }
+            let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
+            eventually("the new blocks are stored", || {
+                crate::store::stored_heights(&db, &id.0).unwrap().0 == Some(TIP + 1)
+            });
+        };
+        match compared {
+            Before => {
+                compare();
+                assert!(!noted(&engine, &session, id).is_empty(), "{case}");
+                cut();
+                new_blocks();
+            }
+            Between => {
+                cut();
+                compare();
+                assert!(!noted(&engine, &session, id).is_empty(), "{case}");
+                new_blocks();
+            }
+            Meanwhile => {
+                let pause = Arc::new(crate::coins::TestPause::default());
+                *session.hub.pause_comparison.lock().unwrap() = Some(Arc::clone(&pause));
+                let comparison = {
+                    let s = Arc::clone(&session);
+                    session
+                        .rt
+                        .spawn(async move { s.note_replaced_blocks().await })
+                };
+                eventually("a comparison is about to note", || {
+                    pause.reached.load(SeqCst)
+                });
+                cut();
+                new_blocks();
+                pause.release.notify_one();
+                engine.block_on(comparison).unwrap();
+            }
+            After => {
+                cut();
+                new_blocks();
+                compare();
+            }
+        }
+        let low_entry: Vec<u32> = below.then_some(FORK).into_iter().collect();
+        eventually("only what is below the fork is noted", || {
+            let left = noted(&engine, &session, id);
+            left.iter().map(|e| e.height).collect::<Vec<_>>() == low_entry
+        });
+        headers_up_to(&session, SyncState::Synced, TIP + 1);
+        eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        let last = stored(&engine, &session, id);
+        assert_eq!(last, only(block_at(TIP + 1)), "{case}");
+        compare();
+        assert_eq!(
+            noted(&engine, &session, id).len(),
+            low_entry.len(),
+            "{case}"
+        );
+        drop(persister);
+        crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+        if below {
+            continue;
+        }
+
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), None, "{case}");
+        let extras = engine.block_on(session.tx_detail_extras(id, paid.txid()));
+        assert!(extras.unwrap().can_abandon, "{case}");
+        let source = crate::send::CoinSource::Outpoints(vec![coin(&kept)]);
+        let accept = Arc::new(Accept::default());
+        let sent = prepare(&engine, &session, id, source, COIN / 2, false, &accept).1;
+        drop(sent.unwrap());
+        sign(&engine, &session, id, &kept).unwrap();
+    }
+}
+
+fn block_at(height: u32) -> Block {
+    block(height, SAVED)
+}
+
+/// Where the chains part in the tests below, and how far the wallet was scanned on
+/// the old one.
+const PART: u32 = BIRTH + 10;
+const TOP: u32 = BIRTH + 20;
+
+/// An open wallet with payments in blocks at [`PART`] - 4, + 2, + 6 and [`TOP`], all
+/// of them replaced, and noted with the block it was scanned to.
+struct Replaced {
+    dir: tempfile::TempDir,
+    engine: Engine,
+    session: Arc<NetworkSession>,
+    id: WalletId,
+}
+
+impl Replaced {
+    fn new() -> Self {
+        let (dir, engine, session, id) = engine_wallet();
+        let new = Self {
+            dir,
+            engine,
+            session,
+            id,
+        };
+        let to = fresh_address(&new.engine, &new.session, id);
+        let mut txids = Vec::new();
+        let mut top = hash(0);
+        for height in BIRTH + 1..=TOP {
+            let paid = Self::HEIGHTS.contains(&height).then(|| {
+                let n = u8::try_from(height - BIRTH + 40).unwrap();
+                funding(n, std::slice::from_ref(&to), COIN)
+            });
+            txids.extend(paid.iter().map(|paid| paid.txid()));
+            let txs = paid.map_or_else(|| vec![foreign()], |paid| vec![paid]);
+            top = super::block_with(txs.clone()).block_hash();
+            mined(&new.engine, &new.session, id, height, txs);
+        }
+        wait_stored(&new.session, id, &txids);
+        new.is_stored(TOP);
+        header_chain(&new.session, &[(TOP, top)]);
+        headers_up_to(&new.session, SyncState::Synced, TOP);
+        let last = stored(&new.engine, &new.session, id);
+        let top = Block {
+            height: TOP,
+            hash: top,
+        };
+        assert_eq!(last, only(top));
+        let chain: Vec<_> = (BIRTH + 1..=TOP + 9).map(|h| (h, hash(SAVED))).collect();
+        header_chain(&new.session, &chain);
+        new.engine.block_on(new.session.note_replaced_blocks());
+        new
+    }
+
+    const HEIGHTS: [u32; 4] = [PART - 4, PART + 2, PART + 6, TOP];
+
+    /// The heights noted, each once.
+    fn noted(&self) -> std::collections::BTreeSet<u32> {
+        let noted = noted(&self.engine, &self.session, self.id);
+        noted.iter().map(|e| e.height).collect()
+    }
+
+    fn all(&self) -> bool {
+        self.noted() == Self::HEIGHTS.into()
+    }
+
+    fn is_stored(&self, height: u32) {
+        let live = self.session.live().unwrap();
+        super::own_spend_disk_tests::eventually("the height is stored", || {
+            live.replay.last_commit(self.id) == Some(height)
+        });
+        self.engine.block_on(live.replay.settled());
+    }
+
+    /// dash-spv takes the wallet back to `fork`, and that is stored.
+    fn cut(&self, fork: u32) {
+        super::deliver(&self.engine, &self.session, self.id, move |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(fork).unwrap();
+            })
+        });
+        let live = self.session.live().unwrap();
+        super::own_spend_disk_tests::eventually("the step back is stored", || {
+            live.store
+                .forks
+                .followed
+                .fork(self.id)
+                .is_some_and(|known| known <= fork)
+        });
+    }
+
+    fn scan(&self, heights: std::ops::RangeInclusive<u32>) {
+        for height in heights {
+            mined(
+                &self.engine,
+                &self.session,
+                self.id,
+                height,
+                vec![foreign()],
+            );
+        }
+    }
+
+    /// Scans up to `to`, and that is stored. The old chain can have stored `to` too:
+    /// the height before it tells the two apart.
+    fn scan_stored(&self, from: u32, to: u32) {
+        if from < to {
+            self.scan(from..=to - 1);
+            self.is_stored(to - 1);
+        }
+        self.scan(to..=to);
+        self.is_stored(to);
+    }
+
+    /// A store of the wallet at `height`, past key-wallet.
+    fn store_at(&self, height: u32) {
+        use platform_wallet::changeset::{PlatformWalletChangeSet, PlatformWalletPersistence};
+        let core = platform_wallet::changeset::CoreChangeSet {
+            synced_height: Some(height),
+            last_processed_height: Some(height),
+            ..Default::default()
+        };
+        let changeset = PlatformWalletChangeSet {
+            core: Some(core),
+            ..Default::default()
+        };
+        let live = self.session.live().unwrap();
+        live.store.store(self.id.0, changeset).unwrap();
+    }
+
+    fn settles_to(&self, left: &[u32]) {
+        super::own_spend_disk_tests::eventually("what is done goes", || {
+            self.noted() == left.iter().copied().collect()
+        });
+    }
+
+    /// The app is killed now: its data as the next start finds it.
+    fn killed(&self) -> tempfile::TempDir {
+        let copy = tempfile::tempdir().unwrap();
+        let from = self.dir.path().join("data");
+        let copied = std::process::Command::new("cp")
+            .args([
+                std::ffi::OsStr::new("-Rp"),
+                from.as_os_str(),
+                copy.path().as_os_str(),
+            ])
+            .status();
+        assert!(copied.unwrap().success());
+        copy
+    }
+}
+
+/// A store of the old chain that comes after the step back, up to the height the
+/// wallet had there, is not taken for the new one.
+#[test]
+fn a_late_store_of_the_old_chain_settles_nothing() {
+    let w = Replaced::new();
+    assert!(w.all(), "{:?}", w.noted());
+    w.cut(PART);
+    for height in [PART + 3, TOP] {
+        w.store_at(height);
+        assert!(w.all(), "{height}: {:?}", w.noted());
+    }
+    w.scan(PART + 1..=TOP + 1);
+    w.settles_to(&[PART - 4]);
+}
+
+/// Part of the way up nothing goes, whether the scan is above a noted block or not.
+#[test]
+fn a_scan_part_of_the_way_up_settles_nothing() {
+    let w = Replaced::new();
+    w.cut(PART);
+    for height in PART + 1..=TOP {
+        w.scan_stored(height, height);
+        assert!(w.all(), "{height}: {:?}", w.noted());
+    }
+    w.scan(TOP + 1..=TOP + 1);
+    w.settles_to(&[PART - 4]);
+}
+
+/// Something of the new blocks is not stored: what is noted stays.
+#[test]
+fn a_store_that_failed_settles_nothing() {
+    let w = Replaced::new();
+    w.cut(PART);
+    let failed = Arc::new(AtomicBool::new(false));
+    let live = w.session.live().unwrap();
+    let fails = Arc::clone(&failed);
+    *live.store.fail_store.lock().unwrap() = Some(Box::new(move |changes| {
+        changes.core.is_some() && !fails.swap(true, SeqCst)
+    }));
+    w.scan(PART + 1..=PART + 1);
+    super::own_spend_disk_tests::eventually("a store fails", || failed.load(SeqCst));
+    *live.store.fail_store.lock().unwrap() = None;
+    drop(live);
+    w.scan(PART + 2..=TOP + 2);
+    let to = fresh_address(&w.engine, &w.session, w.id);
+    let last = funding(77, std::slice::from_ref(&to), COIN);
+    mined(&w.engine, &w.session, w.id, TOP + 3, vec![last.clone()]);
+    wait_stored(&w.session, w.id, &[last.txid()]);
+    // The last payment's block is not on the chain either, and may be noted.
+    let all = Replaced::HEIGHTS.into();
+    assert!(w.noted().is_superset(&all), "{:?}", w.noted());
+    w.store_at(TOP + 3);
+    assert!(w.noted().is_superset(&all), "{:?}", w.noted());
+}
+
+/// The chain is replaced once more before the scan is back: from below the first
+/// fork, everything above the lower one was scanned again; from above it, nothing
+/// below the first. What the chain in between had reached settles nothing.
+#[test]
+fn a_second_fork_settles_only_what_was_scanned_again() {
+    for (second, left) in [(PART - 5, vec![]), (PART + 3, vec![PART - 4])] {
+        let w = Replaced::new();
+        w.cut(PART);
+        w.scan_stored(PART + 1, PART + 5);
+        w.cut(second);
+        w.store_at(TOP);
+        assert!(w.all(), "{second}: {:?}", w.noted());
+        w.scan_stored(second + 1, TOP);
+        assert!(w.all(), "{second}: {:?}", w.noted());
+        w.scan(TOP + 1..=TOP + 1);
+        w.settles_to(&left);
+
+        // Once more, with the chain in between above the first one.
+        w.scan_stored(TOP + 2, TOP + 5);
+        w.cut(TOP);
+        let before = w.noted();
+        w.store_at(TOP + 5);
+        assert_eq!(w.noted(), before, "{second}");
+    }
+}
+
+/// A closed wallet has the same payments. dash-spv takes only the open one back:
+/// the closed one keeps what is noted and the block it was scanned to.
+#[test]
+fn a_closed_wallet_keeps_what_is_noted_when_the_open_one_is_done() {
+    let w = Replaced::new();
+    let other = super::own_spend_disk_tests::second_wallet(&w.engine, &w.session);
+    let to = fresh_address(&w.engine, &w.session, other);
+    let paid = funding(99, std::slice::from_ref(&to), COIN);
+    mined(&w.engine, &w.session, other, TOP, vec![paid.clone()]);
+    wait_stored(&w.session, other, &[paid.txid()]);
+    let top = Block {
+        height: TOP,
+        hash: super::block_with(vec![paid.clone()]).block_hash(),
+    };
+    header_chain(&w.session, &[(TOP, top.hash)]);
+    w.engine.block_on(w.session.store_scanned_block(other));
+    w.engine.block_on(w.session.unload_wallet(other)).unwrap();
+    let chain: Vec<_> = (BIRTH + 1..=TOP + 9).map(|h| (h, hash(SAVED))).collect();
+    header_chain(&w.session, &chain);
+    w.engine.block_on(w.session.note_replaced_blocks());
+    let state = || {
+        let last = w.engine.block_on(w.session.scanned_block(other)).unwrap();
+        (noted(&w.engine, &w.session, other), last)
+    };
+    let before = state();
+    assert_eq!((before.0.len(), before.1), (2, only(top)));
+    w.cut(PART);
+    w.scan(PART + 1..=TOP + 1);
+    w.settles_to(&[PART - 4]);
+    assert_eq!(state(), before);
+}
+
+/// The app is killed between the step back and the end of the scan, or just after
+/// what was noted went: the next start scans too much rather than too little, and a
+/// payment of the new blocks is there.
+#[test]
+fn a_kill_while_a_fork_is_followed_loses_no_payment() {
+    let w = Replaced::new();
+    let to = fresh_address(&w.engine, &w.session, w.id);
+    let new = funding(77, std::slice::from_ref(&to), COIN);
+    let again = |copy: &tempfile::TempDir| {
+        let saved = copy.path().join("data");
+        assert!(saved.exists());
+        let (engine, session) = opened_again(copy.path());
+        let from = reached(&engine, &session, w.id);
+        let stored = (session.hub.history).read_wallet(&w.id, |h| h.txs.contains_key(&new.txid()));
+        (from, stored)
+    };
+    crate::chain_gaps::tests::write_headers(w.session.data_dir(), 0, |_| true);
+    let (from, _) = again(&w.killed());
+    assert!(from.is_some_and(|from| from <= PART), "before: {from:?}");
+    w.cut(PART);
+    let (from, _) = again(&w.killed());
+    assert!(
+        from.is_some_and(|from| from <= PART),
+        "stepped back: {from:?}"
+    );
+    mined(&w.engine, &w.session, w.id, PART + 1, vec![new.clone()]);
+    let its_block = (w.session.hub.history).read_wallet(&w.id, |h| {
+        let context = &h.txs[&new.txid()].context;
+        context.block_info().unwrap().block_hash()
+    });
+    let mut chain: Vec<_> = (BIRTH + 1..=TOP + 9).map(|h| (h, hash(SAVED))).collect();
+    chain.retain(|(height, _)| *height != PART + 1);
+    chain.push((PART + 1, its_block));
+    header_chain(&w.session, &chain);
+    w.scan_stored(PART + 2, TOP);
+    let (from, stored) = again(&w.killed());
+    assert!(from.is_some_and(|from| from <= PART) && stored, "{from:?}");
+    w.scan(TOP + 1..=TOP + 1);
+    w.settles_to(&[PART - 4]);
+    let (_, stored) = again(&w.killed());
+    assert!(
+        stored,
+        "what was noted went only after the new blocks were stored"
+    );
+}
+
+/// The chain is shorter when a closed wallet is opened, which says nothing of where it
+/// parts from the wallet's. The wallet's old block stays stored over a restart, until
+/// the chain has one there and it is noted.
+#[test]
+fn a_wallet_taken_back_to_the_end_of_the_chain_keeps_its_old_block() {
+    use super::own_spend_disk_tests::eventually;
+    use crate::chain_gaps::tests::write_headers;
+    let (_dir, engine, session, id) = engine_wallet();
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    header_chain(&session, &[(TIP, hash(1))]);
+    headers(&session, SyncState::Synced);
+    assert_eq!(stored(&engine, &session, id), only(block(TIP, 1)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+
+    let end = TIP - 1;
+    let chain = |to: u32| -> Vec<_> { (FUNDED_AT..=to).map(|h| (h, hash(SAVED))).collect() };
+    header_chain(&session, &chain(end));
+    headers_up_to(&session, SyncState::Synced, end);
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(reached(&engine, &session, id), Some(end));
+    stored(&engine, &session, id);
+    write_headers(session.data_dir(), 0, |height| height <= end);
+
+    let session = reopen(&engine, session);
+    let last = engine.block_on(session.scanned_block(id)).unwrap();
+    assert_eq!(last, only(block(TIP, 1)));
+    for height in TIP..=TIP + 1 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    header_chain(&session, &chain(TIP + 9));
+    headers_up_to(&session, SyncState::Synced, TIP + 1);
+    eventually("the scan is back", || {
+        reached(&engine, &session, id).is_none()
+    });
+    assert_eq!(stored(&engine, &session, id), only(block_at(TIP + 1)));
+    assert_eq!(noted(&engine, &session, id).len(), 1);
+    write_headers(session.data_dir(), 0, |_| true);
+    let session = reopen(&engine, session);
+    let from = reached(&engine, &session, id);
+    assert!(from.is_some_and(|from| from < FUNDED_AT), "{from:?}");
+}
+
+/// A wallet opened in a running session counts as on the chain once its block was
+/// found there, not for the headers saved on the device.
+#[test]
+fn a_wallet_opened_later_is_on_the_chain_only_once_that_was_seen() {
+    let (_dir, engine, session, id) = engine_wallet();
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    header_chain(&session, &[(TIP, hash(SAVED))]);
+    headers(&session, SyncState::Synced);
+    assert_eq!(stored(&engine, &session, id), only(block_at(TIP)));
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    headers(&session, SyncState::Syncing);
+    for seen in [false, true] {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        if seen {
+            headers(&session, SyncState::Synced);
+            stored(&engine, &session, id);
+            headers(&session, SyncState::Syncing);
+        }
+        header_chain(&session, &[(TIP, hash(3))]);
+        engine.block_on(session.note_replaced_blocks());
+        let noted = noted(&engine, &session, id);
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].followed, seen);
+        header_chain(&session, &[(TIP, hash(SAVED))]);
+        engine.block_on(session.note_replaced_blocks());
+    }
+}
+
+/// A block dash-spv did not take the wallet back for stays noted when a later fork
+/// begins above it, in the session and after a restart in the middle of the scan,
+/// until a start has the wallet scanned from below it. So does the wallet's old block
+/// when it can't be noted.
+#[test]
+fn a_second_fork_above_the_first_leaves_what_was_noted_for_the_first() {
+    use super::own_spend_disk_tests::eventually;
+    use crate::chain_gaps::tests::write_headers;
+    for (restarted, refused) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("restarted {restarted}, the first note refused {refused}");
+        let (_dir, engine, session, id) = engine_wallet();
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        header_chain(&session, &[(TIP, hash(1))]);
+        headers(&session, SyncState::Synced);
+        assert_eq!(stored(&engine, &session, id), only(block(TIP, 1)));
+        write_headers(session.data_dir(), 0, |height| height < FUNDED_AT);
+
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), None);
+        follow_forks(&engine, &session);
+        let first: Vec<_> = (FUNDED_AT..=TIP + 9).map(|h| (h, hash(3))).collect();
+        header_chain(&session, &first);
+        if refused {
+            refuse_notes(&session, true);
+        }
+        engine.block_on(session.note_replaced_blocks());
+        let of_the_first = noted(&engine, &session, id);
+        assert_eq!(of_the_first.len(), usize::from(!refused));
+        assert!(of_the_first.iter().all(|e| !e.followed));
+
+        super::deliver(&engine, &session, id, |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(FORK).unwrap();
+            })
+        });
+        let live = session.live().unwrap();
+        eventually("the step back is stored", || {
+            live.store.forks.followed.fork(id) == Some(FORK)
+        });
+        drop(live);
+        let kept = first.into_iter().filter(|(height, _)| *height <= FORK);
+        let above = (FORK + 1..=TIP + 9).map(|height| (height, hash(SAVED)));
+        let second: Vec<_> = kept.chain(above).collect();
+        header_chain(&session, &second);
+        write_headers(session.data_dir(), 0, |_| true);
+        let session = if restarted {
+            let session = reopen(&engine, session);
+            assert_eq!(reached(&engine, &session, id), Some(FORK));
+            assert_eq!(noted(&engine, &session, id), of_the_first);
+            header_chain(&session, &second);
+            session
+        } else {
+            session
+        };
+        for height in FORK + 1..=TIP + 1 {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        if refused {
+            refuse_notes(&session, false);
+        }
+        headers_up_to(&session, SyncState::Synced, TIP + 1);
+        eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        assert_eq!(stored(&engine, &session, id), only(block_at(TIP + 1)));
+        engine.block_on(session.note_replaced_blocks());
+        assert_eq!(noted(&engine, &session, id).len(), 1, "{case}");
+
+        let session = reopen(&engine, session);
+        let from = reached(&engine, &session, id);
+        assert!(from.is_some_and(|from| from < FUNDED_AT), "{from:?}");
+        assert_eq!(noted(&engine, &session, id), []);
+    }
+}
+
+/// As a start of dash-spv does for the open wallets.
+fn follow_forks(engine: &Engine, session: &NetworkSession) {
+    let manager = Arc::clone(&session.live().unwrap().manager);
+    engine.block_on(session.follow_forks(&manager));
+}
+
+/// What is noted of replaced blocks can't be stored, or can again.
+fn refuse_notes(session: &NetworkSession, refused: bool) {
+    let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite")).unwrap();
+    db.execute_batch(if refused {
+        "CREATE TRIGGER refuse_notes BEFORE INSERT ON settings_kv \
+         WHEN NEW.key = 'off_chain' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    } else {
+        "DROP TRIGGER refuse_notes;"
+    })
+    .unwrap();
+}
+
+/// A wallet without a stored block gets one only once its payments were compared. A
+/// payment that is noted then stays noted, also when the note could not be stored at
+/// first, and when a fork above it is followed.
+#[test]
+fn a_wallet_without_a_stored_block_is_compared_before_it_has_one() {
+    use super::own_spend_disk_tests::eventually;
+    for refused in [false, true] {
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let paid = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        wait_stored(&session, id, &[paid.txid()]);
+
+        let session = reopen(&engine, session);
+        follow_forks(&engine, &session);
+        if refused {
+            refuse_notes(&session, true);
+        }
+        let first: Vec<_> = (FUNDED_AT..=TIP + 9).map(|h| (h, hash(3))).collect();
+        header_chain(&session, &first);
+        headers(&session, SyncState::Synced);
+        engine.block_on(session.note_replaced_blocks());
+        if refused {
+            assert_eq!(noted(&engine, &session, id), []);
+            assert_eq!(stored(&engine, &session, id), None);
+            refuse_notes(&session, false);
+        }
+        let is_noted = |when: &str| {
+            engine.block_on(session.note_replaced_blocks());
+            let noted = noted(&engine, &session, id);
+            assert_eq!(noted.len(), 1, "{when}, {refused}: {noted:?}");
+            assert_eq!(noted[0].height, FUNDED_AT, "{when}, {refused}");
+            assert!(!noted[0].followed, "{when}, {refused}");
+        };
+        assert_eq!(stored(&engine, &session, id), only(block(TIP, 3)));
+        is_noted("the tip is stored");
+
+        super::deliver(&engine, &session, id, |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(FORK).unwrap();
+            })
+        });
+        let live = session.live().unwrap();
+        eventually("the step back is stored", || {
+            live.store.forks.followed.fork(id) == Some(FORK)
+        });
+        drop(live);
+        let kept = first.into_iter().filter(|(height, _)| *height <= FORK);
+        let above = (FORK + 1..=TIP + 9).map(|height| (height, hash(SAVED)));
+        header_chain(&session, &kept.chain(above).collect::<Vec<_>>());
+        for height in FORK + 1..=TIP + 1 {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        headers_up_to(&session, SyncState::Synced, TIP + 1);
+        eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        assert_eq!(stored(&engine, &session, id), only(block_at(TIP + 1)));
+        is_noted("replaced above it");
+    }
+}
+
+/// A wallet above the saved headers stays where it is, sends and signs. If its last
+/// block is not on the chain once the headers are synced, that is noted, and the next
+/// start has the wallet scanned again from below it.
+#[test]
+fn a_wallet_above_the_saved_headers_is_compared_once_they_are_synced() {
+    use super::own_spend_disk_tests::{Accept, prepare};
+    use crate::chain_gaps::tests::write_headers;
+    for replaced in [false, true] {
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let paid = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        wait_stored(&session, id, &[paid.txid()]);
+        header_chain(&session, &[(TIP, hash(1))]);
+        headers(&session, SyncState::Synced);
+        assert_eq!(stored(&engine, &session, id), only(block(TIP, 1)));
+        write_headers(session.data_dir(), 0, |height| height < TIP);
+
+        let session = reopen(&engine, session);
+        assert_eq!(reached(&engine, &session, id), None, "{replaced}");
+        let coin = dashcore::OutPoint::new(paid.txid(), 0);
+        let source = crate::send::CoinSource::Outpoints(vec![coin]);
+        let accept = Arc::new(Accept::default());
+        let sent = prepare(&engine, &session, id, source, COIN / 2, false, &accept).1;
+        drop(sent.unwrap());
+        sign(&engine, &session, id, &paid).unwrap();
+
+        let now = if replaced { SAVED } else { 1 };
+        header_chain(&session, &[(TIP, hash(now)), (TIP + 1, hash(SAVED))]);
+        mined(&engine, &session, id, TIP + 1, vec![foreign()]);
+        headers_up_to(&session, SyncState::Synced, TIP + 1);
+        assert_eq!(stored(&engine, &session, id), only(block_at(TIP + 1)));
+        let heights: Vec<u32> = noted(&engine, &session, id)
+            .iter()
+            .map(|e| e.height)
+            .collect();
+        assert_eq!(
+            heights,
+            replaced.then_some(TIP).into_iter().collect::<Vec<_>>()
+        );
+        write_headers(session.data_dir(), 0, |_| true);
+        let session = reopen(&engine, session);
+        let from = reached(&engine, &session, id);
+        assert_eq!(from.is_some_and(|from| from < TIP), replaced, "{from:?}");
+    }
 }

@@ -810,6 +810,10 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next wallet open before its replay is resumed.
     #[cfg(test)]
     pub(crate) pause_load: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a comparison of a wallet's blocks waits before it notes what it
+    /// found.
+    #[cfg(test)]
+    pub(crate) pause_comparison: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1282,6 +1286,8 @@ impl SessionHub {
             pause_seen: Mutex::new(None),
             #[cfg(test)]
             pause_load: Mutex::new(None),
+            #[cfg(test)]
+            pause_comparison: Mutex::new(None),
             #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]

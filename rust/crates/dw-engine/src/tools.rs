@@ -1229,7 +1229,8 @@ impl NetworkSession {
         self.appdb_op(move |db| {
             (every.iter()).try_for_each(|w| {
                 // Each is scanned again from its birth, on whatever chain comes.
-                db.set_setting(&w.to_string(), crate::scanned_block::KEY, None)?;
+                let scope = dw_appdb::local_scope(&w.to_string());
+                db.set_setting(&scope, crate::scanned_block::KEY, None)?;
                 crate::tx_actions::forget_spend_notes(db, *w)
             })
         })

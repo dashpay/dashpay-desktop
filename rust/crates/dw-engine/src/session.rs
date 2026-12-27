@@ -1112,7 +1112,11 @@ impl NetworkSession {
         let registered =
             tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
                 .await?;
-        for id in registered.unwrap_or_default() {
+        let registered = registered.unwrap_or_else(|error| {
+            tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+            Vec::new()
+        });
+        for id in registered {
             let wallet = WalletId(id);
             if !store.is_unloaded(&id) {
                 closed.take_back_or_log(wallet, false).await;

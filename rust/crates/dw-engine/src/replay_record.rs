@@ -421,6 +421,12 @@ impl ReplayRecords {
         let _ = self.notes.send((note, number));
     }
 
+    /// The highest checkpoint of `wallet` committed in this session.
+    pub(crate) fn highest_commit(&self, wallet: WalletId) -> Option<u32> {
+        let commits = self.commits.lock().unwrap_or_else(|p| p.into_inner());
+        commits.get(&wallet).map(|commit| commit.0)
+    }
+
     /// A store of `wallet`'s Core changes failed.
     pub(crate) fn note_store_failed(&self, wallet: WalletId) {
         let mut commits = self.commits.lock().unwrap_or_else(|p| p.into_inner());
@@ -738,13 +744,14 @@ impl ReplayRecords {
         self.write_with(records, wallet, record, Vec::new()).await
     }
 
-    /// [`Self::write`] with more settings of the wallet, all or none stored.
+    /// [`Self::write`] with `more` settings of the wallet, each `(scope, key,
+    /// value)`, all or none stored.
     async fn write_with(
         &self,
         records: &mut HashMap<WalletId, Option<ReplayRecord>>,
         wallet: WalletId,
         record: Option<ReplayRecord>,
-        more: Vec<(String, Option<String>)>,
+        more: Vec<(String, String, Option<String>)>,
     ) -> Result<(), EngineError> {
         let shorter = match (records.get(&wallet), record) {
             (Some(Some(old)), Some(new)) => new.reached > old.reached,
@@ -762,9 +769,11 @@ impl ReplayRecords {
         let (db, scope) = (Arc::clone(&self.appdb), wallet.to_string());
         let value = record.map(|r| r.encode());
         let store = move |db: &AppDb| {
-            let more = more.iter().map(|(k, v)| (k.as_str(), v.as_deref()));
-            let writes: Vec<_> = more.chain([(KEY, value.as_deref())]).collect();
-            db.set_settings_durable(&scope, &writes)
+            let more = (more.iter()).map(|(s, k, v)| (s.as_str(), k.as_str(), v.as_deref()));
+            let writes: Vec<_> = more
+                .chain([(scope.as_str(), KEY, value.as_deref())])
+                .collect();
+            db.set_scoped_settings_durable(&writes)
         };
         #[cfg(test)]
         let written = if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1624,7 +1633,7 @@ impl ReplayRecords {
         wallet: WalletId,
         height: u32,
         stored: u32,
-        more: Vec<(String, Option<String>)>,
+        more: Vec<(String, String, Option<String>)>,
     ) -> Result<(), EngineError> {
         let mut records = self.records.lock().await;
         let old = self.load(&mut records, wallet).await?;

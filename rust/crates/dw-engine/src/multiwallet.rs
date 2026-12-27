@@ -490,6 +490,7 @@ impl NetworkSession {
                 if synced && let Err(e) = this.note_replaced_blocks_held(id).await {
                     tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
                 }
+                live.store.forks.followed.forget(id);
                 closed.take_back_or_log(id, true).await;
             }
             let stored = this.stored_spends(id).await?;

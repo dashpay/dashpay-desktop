@@ -1,6 +1,7 @@
 //! The last block each wallet was scanned to, by height and hash, kept in the
-//! wallet's settings (app.sqlite): with its hash the wallet's place can be
-//! compared with the header chain, which a height alone does not allow.
+//! wallet's settings of this installation (app.sqlite, in no backup): with its
+//! hash the wallet's place can be compared with the header chain, which a height
+//! alone does not allow.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,7 +160,8 @@ impl NetworkSession {
         &self,
         wallet: WalletId,
     ) -> Result<Option<ScannedBlock>, EngineError> {
-        let (db, scope) = (Arc::clone(&self.live()?.appdb), wallet.to_string());
+        let db = Arc::clone(&self.live()?.appdb);
+        let scope = dw_appdb::local_scope(&wallet.to_string());
         let value = appdb_job(db, move |db| db.setting(&scope, KEY)).await?;
         Ok(value.as_deref().and_then(ScannedBlock::decode))
     }
@@ -169,6 +171,10 @@ impl NetworkSession {
     /// (`crate::off_chain`).
     async fn write_scanned_block(&self, wallet: WalletId) -> Result<bool, EngineError> {
         let live = self.live()?;
+        // Until its replay is resumed its height is the old one.
+        if (self.hub.wallet_state(&wallet)).is_some_and(|s| s.loading) {
+            return Ok(false);
+        }
         {
             // A fork no event told of lowers the replay record first.
             let wm = live.manager.wallet_manager_arc();
@@ -188,10 +194,8 @@ impl NetworkSession {
         let Some(reached) = scanned().await else {
             return Ok(false);
         };
-        // At the tip, with no replay to come.
-        if record.is_none_or(|r| !r.cancelled && r.target <= reached)
-            && self.hub.tracker().caught_up()
-        {
+        // At the tip, with no replay to come, in this session or the next.
+        if record.is_none() && self.scanned_to_the_tip(wallet, 0) {
             self.await_no_scan(wallet).await?;
         }
         // A replay counts only up to where it stands.
@@ -201,6 +205,7 @@ impl NetworkSession {
         };
         let block = Block { height, hash };
         if old.is_some_and(|old| old.block == block) {
+            live.store.forks.followed.saw_on_chain(wallet, block);
             return Ok(false);
         }
         // Between the two reads of the new block, so both are of one chain.
@@ -211,6 +216,9 @@ impl NetworkSession {
             {
                 return Ok(false);
             }
+        } else {
+            // Noted first: with a block of its own the wallet counts as on the chain.
+            self.note_replaced_blocks_held(wallet).await?;
         }
         let chain_lock = self.chain_lock_up_to(block).await;
         // Both must still hold: the wallet's height, and the header read there.
@@ -219,13 +227,46 @@ impl NetworkSession {
         {
             return Ok(false);
         }
-        let (db, scope) = (Arc::clone(&live.appdb), wallet.to_string());
-        let value = ScannedBlock { block, chain_lock }.encode();
+        self.set_scanned_block(wallet, ScannedBlock { block, chain_lock })
+            .await?;
+        live.store.forks.followed.saw_on_chain(wallet, block);
+        Ok(true)
+    }
+
+    async fn set_scanned_block(
+        &self,
+        wallet: WalletId,
+        last: ScannedBlock,
+    ) -> Result<(), EngineError> {
+        let db = Arc::clone(&self.live()?.appdb);
+        let scope = dw_appdb::local_scope(&wallet.to_string());
+        let value = last.encode();
         appdb_job(db, move |db| {
             db.set_setting_durable(&scope, KEY, Some(&value))
         })
-        .await?;
-        Ok(true)
+        .await
+    }
+
+    /// Tests: stores the block the open `wallet` is scanned to, as the app has
+    /// once the headers were synced. Without its header it has a made-up hash.
+    #[cfg(test)]
+    pub(crate) async fn store_scanned_block(&self, wallet: WalletId) {
+        let live = self.live().unwrap();
+        let scanned = {
+            let wm = live.manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            let info = wm.get_wallet_info(&wallet.0).unwrap();
+            info.core_wallet.synced_height()
+        };
+        let record = live.replay.get(wallet).await.unwrap();
+        let height = record.map_or(scanned, |r| scanned.min(r.reached));
+        let known = self.hub.header_hash(height).await;
+        let hash = known.unwrap_or(BlockHash::from_byte_array([0x5c; 32]));
+        let last = ScannedBlock {
+            block: Block { height, hash },
+            chain_lock: None,
+        };
+        self.set_scanned_block(wallet, last).await.unwrap();
     }
 
     /// Lets `wallet` send again where the chain ends below the height it was
