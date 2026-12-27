@@ -17,7 +17,7 @@
 #                 wallet changed, the test plan (docs/release/CHECKLIST.md, section 7) can start now too: the line for its
 #                 result is printed
 #   windows       STOP: the Windows signature, unless --azure selects the approved Azure Artifact Signing path
-#   sign          starts the signing run. STOP: the second account's approval
+#   sign          starts the signing run. STOP: the approval of the owner
 #   publish       the pre-release under test; started again up to twice, since it continues where it stopped
 #   signed files  while it is published: the signed Windows installer is accepted, installs and starts, and the version
 #                 before is offered this one by a stand-in for github.com and updates to it, on macOS and Linux. One of these two
@@ -347,7 +347,7 @@ if [[ -z "$release" ]]; then
     ((azure)) && win_input=
     start "the signing run" release-sign-stable.yml main "event=workflow_dispatch&branch=main" "$signing" "${signed:-}" \
       -f tag="$tag" -f tag_sha="$sha" -f release_run_id="$build" -f windows_sig_ref="$win_input" -f route=prerelease
-    stop 11 "it needs the approval of the second account, for commit $sha. Its list: docs/release/STABLE-SIGNING.md, \"What the approver checks\""
+    stop 11 "it needs the approval of the owner, for commit $sha. Its list: docs/release/STABLE-SIGNING.md, \"What the approver checks\""
   fi
   [[ "$title" == *" for a pre-release, build $build, Windows signature "* ]] ||
     stop 1 "the signing run is for another build than $build: $(url "$signed"). Reject it if it still waits. To sign this build: --again sign"
@@ -356,7 +356,7 @@ if [[ -z "$release" ]]; then
     say "the signing run names another Windows signature than the expected $expected_win. To use that one, the run must have ended: --again sign"
   if [[ "$status" == waiting ]]; then
     require_no_hold
-    stop 11 "the signing run waits for the approval of the second account, for commit $sha: $(url "$signed")"
+    stop 11 "the signing run waits for the approval of the owner, for commit $sha: $(url "$signed")"
   elif [[ "$status" != completed ]]; then
     stop 10 "waiting for the signing run: $(url "$signed")"
   elif [[ "$conclusion" != success ]]; then

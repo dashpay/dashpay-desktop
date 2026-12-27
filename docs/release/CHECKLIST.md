@@ -234,7 +234,7 @@ Rollout steps before 1.0 (full commands in [`SIGNING.md`](SIGNING.md)):
   not the placeholders.
 - **Before 2028-08-16:** extend the backup key's expiry, re-pin it, and ship a release built from the refreshed
   export ([`STABLE-UPDATES.md`](STABLE-UPDATES.md#the-keys)).
-- **Required reviewers.** The secret-less `release` environment has none; the second account approves a stable release
+- **Required reviewers.** The secret-less `release` environment has none; the owner approves a stable release
   in `stable-signing` ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)). The detached signatures need no setup: they go to this repository's branch
   `detached-sigs/<tag>` (`ci/release/push-detached-sigs.sh`).
 - **Release candidates:** an ordinary `-rc.N` tag (rc.6 on) ships a Developer ID signed, notarized and stapled

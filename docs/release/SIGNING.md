@@ -202,7 +202,7 @@ Written for the earlier model. [`STABLE-SIGNING.md`](STABLE-SIGNING.md) says wha
    `docs/release/windows-chain.pem`, and an RFC 3161 TSA (`http://timestamp.digicert.com`; Dash Core 24.0.3 used
    `http://timestamp.sectigo.com`). Single-pass signing of the NSIS installer, as in Dash Core.
 5. **GitHub `release` environment (zero secrets, no required reviewer):** restricted to `v*` tags. Agents publish when
-   the gates pass; the second account decides before, when it approves the signing run in `stable-signing`
+   the gates pass; the owner decides before, by approving the signing run in `stable-signing`
    ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)). It must hold **zero secrets** ([Repository settings](#repository-settings)).
 6. **No stable minisign key:** `ED322B963B527B21` signs nothing, and no stable release carries `latest.json`.
    `plugins.updater.pubkey` in `tauri.conf.json` is empty, and `tauri-build.sh` refuses a stable build with any
@@ -248,7 +248,7 @@ The release path relies on these GitHub settings, which only the owner can chang
 |---|---|
 | `release` environment | `v*` tags only; no secret; no required reviewer, because the decision to release is the approval in `stable-signing` |
 | `release-signing` environment | `v*` tags only; required reviewers as the owner decides ([`CI-SIGNING.md`](CI-SIGNING.md)) |
-| `stable-signing` environment | branch `main` only; `thepastaclaw` as required reviewer; self-review prevented; no admin bypass ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)) |
+| `stable-signing` environment | branch `main` only; `PastaPastaPasta` as required reviewer; self-review allowed; no admin bypass ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)) |
 | `release-tags` ruleset | creation, update and deletion of tags (every tag, or at least `v*`) for the owner only; release creation restricted (#1929, M1) |
 | Immutable releases | on (#1929, M1). The candidate feed is a file on the branch `update-feed`, so no published release has to change |
 | `update-feed` branch | exists; serves `candidate/latest.json`; no deletion and no force-push |

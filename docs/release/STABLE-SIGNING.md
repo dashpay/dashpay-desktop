@@ -20,10 +20,11 @@ update manifest with the backup key, for a release that pins a new release key (
 
 - The `stable-signing` environment takes **`main` only**. The signing workflow and its scripts are therefore the
   reviewed ones on `main`, and a pushed tag or branch with a changed workflow cannot reach the key.
-- It needs an approval from `thepastaclaw`, which cannot be the account that started the run. Administrators cannot
-  skip it.
+- It needs the owner's approval, from the account `PastaPastaPasta`, which may also have started the run. Administrators
+  cannot skip the approval. **Agents never approve it**: they ask the owner, with the run's address and what the list
+  below asks for.
 - `main` changes only through a pull request, and a change to the signing, updater or build files needs the approval of
-  the same second account ([`CODEOWNERS`](../../.github/CODEOWNERS)).
+  a second account, `thepastaclaw` ([`CODEOWNERS`](../../.github/CODEOWNERS)).
 - `ci/release/stable-gate.sh` must pass in a step before the key is imported. It needs green CI and Nightly runs on the
   commit, the green Release run of the tag, and no open issue labelled `release-blocker` or `release-hold`. On the way
   through a candidate it also needs a published candidate of the same commit that has been out for 48 hours, and then it
@@ -43,16 +44,17 @@ daily candidate").
 
 ## What the approver checks
 
-The approver works from its own checkout and its own account, and it is not the agent that cut the release. It approves
-only when all of these hold, and otherwise rejects the run and says why:
+The owner approves, in person. The agent that cut the release checks this list first and gives the owner the result with the
+run's address. Right before the approval, `ship.sh` is called again: none of the app tests may have failed. If one of these
+does not hold, the run is rejected, with the reason:
 
 1. The run is `release-sign-stable.yml` on `main`, and its commit is on `main`.
-2. The signing files have changed since the last stable release only through pull requests it can account for:
+2. The signing files have changed since the last stable release only through pull requests that are accounted for:
    `git log <last stable tag>..<the run's commit> -- .github/workflows ci/release ci/github scripts docs/release/*.asc
    docs/release/signing-identities.json`.
 3. The tag, the commit and, if there is one, the candidate are the ones that were announced, and `stable-gate.sh` passes
-   from its own checkout. A run called "Sign vX.Y.Z at <commit> for a pre-release, …" has no summary before the approval, only
-   its title:
+   from an up-to-date checkout of `main`. A run called "Sign vX.Y.Z at <commit> for a pre-release, …" has no summary before
+   the approval, only its title:
    - The title's commit is the announced one and the one the tag names (`git fetch --force origin tag vX.Y.Z`, then
      `git rev-parse "vX.Y.Z^{commit}"`). The job signs no other, even if the tag moves later. Run the gate with
      `--route prerelease --sha <that commit>`.
@@ -62,7 +64,7 @@ only when all of these hold, and otherwise rejects the run and says why:
      name the build. Look right before you approve, because they may still run or wait for a machine: `ship.sh` names those
      still open, and Latest needs all three green. If one has failed, reject the run.
    - They test the build's files, unsigned on Windows. Nobody has started the signed Windows
-     installer yet, nor updated to this version. This is the last decision of the second account. After it, the gate for
+     installer yet, nor updated to this version. This is the owner's last decision. After it, the gate for
      Latest decides by those tests, by the ones of the signed files, and by the test plan if a stored format changed. So if
      something about the version should wait, reject the run or open a `release-hold` now.
 4. The tag is annotated and signed by a known key: `git fetch --force origin tag vX.Y.Z`, then `git verify-tag vX.Y.Z`.
@@ -90,7 +92,7 @@ ci/release/ship.sh vX.Y.Z --repo dashpay/dashpay-desktop --commit <full SHA on m
 
 Each call reads the state from GitHub, does every step that is ready, and says what it waits for. It keeps no notes of
 its own, so it can be stopped at any time and continued from another machine. `--wait` goes on by itself until a person
-is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the second account. Before enrollment, it stops
+is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the owner. Before enrollment, it stops
 for the Windows signature and prints the YubiKey command. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
 cancelled, is for a person to look at. `--again <step>` then starts the signing, the publication, an app test or the
 update tests anew; the build, CI and Nightly are re-run on GitHub. The signing run and the

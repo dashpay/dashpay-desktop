@@ -44,10 +44,10 @@
         "custom_branch_policies": true,
         "protected_branches": false
       },
-      "prevent_self_review": true,
+      "prevent_self_review": false,
       "required_reviewers": [
         {
-          "name": "thepastaclaw",
+          "name": "PastaPastaPasta",
           "type": "User"
         }
       ],

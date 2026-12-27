@@ -159,7 +159,7 @@ way() {
   check "it signs nothing while Nightly runs" 'says 10 "nightly.yml" && [[ $(count release-sign-stable.yml) == 0 ]]'
   ended nightly.yml success; ship
   check "the signing run starts, for this commit, build and signature, and it stops for the approval" \
-    'says 11 "approval of the second account, for commit $new" && [[ "$(last release-sign-stable.yml .display_title)" == "Sign v1.0.1 at $new for a pre-release, build 50, Windows signature $(printf "c%.0s" $(seq 40))" && $(last release-sign-stable.yml .inputs.route) == prerelease ]]'
+    'says 11 "approval of the owner, for commit $new" && [[ "$(last release-sign-stable.yml .display_title)" == "Sign v1.0.1 at $new for a pre-release, build 50, Windows signature $(printf "c%.0s" $(seq 40))" && $(last release-sign-stable.yml .inputs.route) == prerelease ]]'
   set_state '(.runs["release-sign-stable.yml"] | last).status = "waiting"'; ship
   check "while nobody has approved, it says so and starts nothing" 'says 11 "waits for the approval" && [[ $(count release-sign-stable.yml) == 1 ]]'
   signed; ship; sign=$(last release-sign-stable.yml .id)
@@ -193,7 +193,7 @@ before_signing() {
   check "--again windows runs only that one anew, on the build" 'says 11 "started the Windows app test of the build" && [[ $(count rc-smoke.yml) == 2 && $(count macos-qa.yml) == 1 && $(count linux-smoke.yml) == 1 && "$(last rc-smoke.yml .display_title)" == "Windows app test of v1.0.1, build 50, files $(build_sum)" ]]'
   to_built; windows; ship
   check "the signing run does not wait for the app tests, and those still open are named" \
-    'says 11 "approval of the second account" && grep -q "none of the app tests has failed. Still open, and needed before v1.0.1 is Latest: the macOS app test of the build; the Windows app test of the build; the Linux app test of the build; Call this again right before the signing is approved" "$work/out" && [[ $(count release-sign-stable.yml) == 1 ]]'
+    'says 11 "approval of the owner" && grep -q "none of the app tests has failed. Still open, and needed before v1.0.1 is Latest: the macOS app test of the build; the Windows app test of the build; the Linux app test of the build; Call this again right before the signing is approved" "$work/out" && [[ $(count release-sign-stable.yml) == 1 ]]'
   set_state '(.runs["release-sign-stable.yml"] | last).status = "waiting" | (.runs["macos-qa.yml"] | last).status = "in_progress"'; tests success "Windows"; ship
   check "they are named again while the approval waits, without the green one" 'says 11 "waits for the approval" && grep -q "Still open.*: the macOS app test of the build: .*; the Linux app test of the build: " "$work/out" && ! grep -q "Windows app test" "$work/out"'
   tests failure "Linux"; ship; sign=$(last release-sign-stable.yml .id)
@@ -320,7 +320,7 @@ late() {
 azure_way() {
   to_windows; windows; ship --azure
   check "--azure starts the signing run without a detached Windows signature" \
-    'says 11 "approval of the second account" && [[ $(last release-sign-stable.yml .inputs.windows_sig_ref) == "" ]] && [[ "$(last release-sign-stable.yml .display_title)" == *"Windows signature Azure Artifact Signing" ]]'
+    'says 11 "approval of the owner" && [[ $(last release-sign-stable.yml .inputs.windows_sig_ref) == "" ]] && [[ "$(last release-sign-stable.yml .display_title)" == *"Windows signature Azure Artifact Signing" ]]'
   signed; ship --azure
   check "a completed Azure signing run goes on to publication" \
     'says 10 "waiting for the publication" && [[ $(last release-publish-signed.yml .inputs.sign_run_id) == $(last release-sign-stable.yml .id) ]]'
@@ -331,7 +331,7 @@ jq '(.runs["ci.yml"] | last).status = "completed" | (.runs["ci.yml"] | last).con
 SH
   MEANWHILE_CALL=8 DW_POLL_SECONDS=0 ship --azure --wait
   check "--azure survives --wait's next call" \
-    'says 11 "approval of the second account" && [[ $(last release-sign-stable.yml .inputs.windows_sig_ref) == "" ]]'
+    'says 11 "the approval of the owner" && [[ $(last release-sign-stable.yml .inputs.windows_sig_ref) == "" ]]'
 }
 
 test_plan() {
@@ -400,9 +400,9 @@ before_release() {
   to_sign; set_state '(.runs["release-sign-stable.yml"] | last).status = "waiting" | (.runs["release.yml"] | last).id = 60'; cp -R "$FAKE/artifacts/50" "$FAKE/artifacts/60"; ship; tests success; ship
   check "a request for another build of the same commit is not brought up for approval" 'says 1 "is for another build than 60" && [[ $(count release-sign-stable.yml) == 1 ]]'
   to_sign; set_state '(.runs["release-sign-stable.yml"] | last).status = "waiting"'; windows_again
-  check "nor does it put a second request beside one that waits" 'says 11 "waits for the approval" && [[ $(count release-sign-stable.yml) == 1 ]]'
+  check "nor does it put a second request beside one that waits" 'says 11 "waits for the approval of the owner" && [[ $(count release-sign-stable.yml) == 1 ]]'
   ship --again sign
-  check "not even with --again sign" 'says 11 "waits for the approval" && [[ $(count release-sign-stable.yml) == 1 ]]'
+  check "not even with --again sign" 'says 11 "waits for the approval of the owner" && [[ $(count release-sign-stable.yml) == 1 ]]'
   set_state '.issues["release-hold"] = [{number: 7}]'; ship
   check "and with a hold open, the one that waits is not brought up for approval" 'says 1 "release-hold issues: 7"'
   to_sign; signed; ship; ended release-publish-signed.yml failure; windows_again
