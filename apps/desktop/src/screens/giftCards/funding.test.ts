@@ -926,6 +926,41 @@ describe("a payment whose app closed while its Dash moved", () => {
     expect(a.shieldedMove).toHaveBeenCalledOnce();
   });
 
+  it("asks for a new review at once where one of the moves the review counted on was refused since, with a memo and without", async () => {
+    const FEE = 19_200;
+    const swap = { ...spec(), memo: "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq:20000" };
+    /** Two parts were on their way at the review, for a card or for a swap; by Send only the first, of `left`, is. */
+    const oneLeft = async (of: DraftSpec, left: number, unread = false) => {
+      const { a, kept } = engine();
+      vi.mocked(a.utxos).mockResolvedValue(coins(1, 1_000));
+      const refusal = appError("send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 1_000 });
+      const purchase = of.memo ? { ...JOINT, duffs: INVOICE } : ORDER;
+      kept.push(aMove(purchase, left, true), aMove(purchase, INVOICE, true));
+      const shown = (await estimateWithShielded(a, WALLET_A, vi.fn().mockRejectedValue(refusal), of, purchase)).fundedBy!;
+      expect(shown.credits).toBeNull();
+      kept.pop();
+      if (unread) vi.mocked(a.utxos).mockRejectedValue(new Error("unread"));
+      const wait = vi.fn(async () => void (kept[0].arriving = false));
+      const estimate = vi.fn(async () => {
+        if (kept[0].arriving) throw refusal;
+        return paid;
+      });
+      const ran = await runFunding(a, WALLET_A, estimate, of, shown, null, soon(), said, wait, undefined, purchase).then(() => "paid", (e: PayFundingRefused) => e.text);
+      expect([a.shieldedMove, a.stopPurchaseMoves].map((f) => vi.mocked(f).mock.calls.length)).toEqual([0, 0]);
+      return [ran, wait.mock.calls.length];
+    };
+    const again = ["The payment changed. Review it again.", 0];
+    const pays = ["paid", 1];
+    expect(await oneLeft(spec(), 10_000_000)).toEqual(again);
+    expect(await oneLeft(spec(), INVOICE + FEE - 1)).toEqual(again);
+    expect(await oneLeft(spec(), INVOICE + FEE)).toEqual(pays);
+    expect(await oneLeft(swap, INVOICE + FEE)).toEqual(again);
+    expect(await oneLeft(swap, INVOICE + FEE + memoFee(swap.memo) - 1)).toEqual(again);
+    expect(await oneLeft(swap, INVOICE + FEE + memoFee(swap.memo))).toEqual(pays);
+    // Whether the wallet's coins pay beside it is not known: it waits, as before.
+    expect(await oneLeft(spec(), INVOICE, true)).toEqual(pays);
+  });
+
   it("moves nothing while the engine's moves can't be read", async () => {
     const a = api({ purchaseMoves: vi.fn().mockRejectedValue(new Error("offline")) });
     expect(await review(a, noCoins, ORDER)).toBeNull();

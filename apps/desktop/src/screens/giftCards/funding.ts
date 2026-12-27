@@ -448,20 +448,22 @@ export async function runFunding(
   const { available } = answer.short;
   // As the review counted it: each part still to land is a coin of the payment, and so are those the wallet holds.
   const parts = made.filter((m) => m.arriving).map((m) => m.brings);
-  const held = plan.credits !== null && holds(answer.short, parts.length) ? await spendableCoins(api, walletId, !!spec.memo).catch(() => null) : [];
-  if (held === null) throw new PayFundingRefused(t("pay.error.changed"));
+  const held = holds(answer.short, parts.length) ? await spendableCoins(api, walletId, !!spec.memo).catch(() => null) : [];
+  if (held === null && plan.credits !== null) throw new PayFundingRefused(t("pay.error.changed"));
   const outputs = 1 + spec.more.length;
-  const short = shortWith(answer.short, amount, outputs, held, parts.length);
+  const short = shortWith(answer.short, amount, outputs, held ?? [], parts.length);
   // An order's own moves are the engine's to count: one an earlier payment made goes on, one refused since does not.
   const own = coming(made);
   // Whether a move went, the engine's list leaves open: known only of one this session saw through.
   const seen = onTheWay.get(who);
   onTheWay.delete(who);
   if (own > 0) sent(who, own, available, !seen || seen.unknown || own > seen.duffs);
-  // The Dash the review counted on is not coming any more: Platform refused its move since.
-  if (plan.credits === null && !onTheWay.has(who)) throw new PayFundingRefused(t("pay.error.changed"));
+  /** The payment pays with what is still coming, by the review's own rule (`estimateFunded`). */
+  const covered = comingPays(held, parts, available, amount, outputs, memoFee(spec.memo)) || BigInt(arriving(who, available)) >= lacks(short);
+  // The Dash the review counted on is not all coming any more: Platform refused a move since. Coins that can't be read may still pay.
+  if (plan.credits === null && (!onTheWay.has(who) || (held !== null && !covered))) throw new PayFundingRefused(t("pay.error.changed"));
   let cost = 0;
-  if (plan.credits !== null && grantId !== null && !comingPays(held, parts, available, amount, outputs, memoFee(spec.memo)) && BigInt(arriving(who, available)) < lacks(short)) {
+  if (plan.credits !== null && grantId !== null && !covered) {
     const credits = plan.credits;
     if (!scanned) throw new ShieldedWaits();
     // The Dash wallet can spend less than the review saw, as after a rescan: the reviewed move would not pay.
