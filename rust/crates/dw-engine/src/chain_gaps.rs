@@ -203,7 +203,7 @@ pub(crate) struct SavedHeaders {
 }
 
 /// The last saved header, and those at `heights` that are saved. A file that
-/// does not read says nothing: with the highest one unknown, so is the last. Nor
+/// does not read, or is damaged, says nothing: with the highest one unknown, so is the last. Nor
 /// do the headers dash-spv starts with, before it has fetched any.
 pub(crate) fn saved_headers(data_dir: &Path, heights: &BTreeSet<u32>) -> io::Result<SavedHeaders> {
     let mut saved = SavedHeaders::default();
@@ -225,9 +225,19 @@ pub(crate) fn saved_headers(data_dir: &Path, heights: &BTreeSet<u32>) -> io::Res
         let Some(bytes) = read_file(&folder, &name)? else {
             continue;
         };
-        let Some((places, _)) = header_places(&bytes) else {
+        let Some((places, rest)) = header_places(&bytes) else {
             continue;
         };
+        // dash-spv takes no header of a file with another checksum either. Files of
+        // the app's 0.x releases have none.
+        let data = &bytes[..bytes.len() - rest.len()];
+        if !rest.is_empty() && *rest != blake3::hash(data).as_bytes()[..] {
+            tracing::warn!(
+                name,
+                "a file of saved headers is damaged: its headers are not known"
+            );
+            continue;
+        }
         let stored = (start..).zip(&places).filter(|(_, there)| **there);
         let fetched = several || stored.clone().count() > CHECKPOINT_HEADERS;
         for (height, _) in stored {
@@ -973,6 +983,13 @@ pub(crate) mod tests {
         write_headers(dir.path(), 1, |place| place < 50);
         assert_eq!(last(&[5, 10_049, 10_050]), (Some(10_049), vec![5, 10_049]));
         let file = dir.path().join("spv/block_headers/segment_000001.dat");
+        let whole = std::fs::read(&file).unwrap();
+        let mut damaged = whole.clone();
+        damaged[49 * 112 + 80] ^= 1;
+        std::fs::write(&file, damaged).unwrap();
+        assert_eq!(last(&[5, 10_049]), (None, vec![5]), "a changed hash");
+        std::fs::write(&file, &whole[..whole.len() - CHECKSUM]).unwrap();
+        assert_eq!(last(&[10_049]), (Some(10_049), vec![10_049]), "no checksum");
         std::fs::write(&file, b"another form").unwrap();
         assert_eq!(last(&[5]), (None, vec![5]), "it does not read");
         std::fs::remove_dir_all(dir.path().join("spv/block_headers")).unwrap();
@@ -987,7 +1004,7 @@ pub(crate) mod tests {
     }
 
     fn store(data_dir: &Path, store: &Store, number: u32, mut bytes: Vec<u8>) {
-        bytes.extend([7; CHECKSUM]);
+        bytes.extend(blake3::hash(&bytes).as_bytes());
         let path = path(data_dir, store, number);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();

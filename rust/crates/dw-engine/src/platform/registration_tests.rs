@@ -2338,14 +2338,19 @@ fn a_funding_refused_during_a_replay_waits_for_sync() {
 /// 0.1.x-bal §1: a rescan the user stopped part way holds the funding
 /// until a rescan runs again, which nothing waits for: the step fails
 /// `rescan_interrupted` (retryable), also with held coins, and funds once
-/// the rescan has run.
+/// the rescan has run. So it does with `storage` while a repair of the wallet is
+/// not stored.
 #[test]
 fn a_funding_after_a_cancelled_rescan_fails_until_it_runs_again() {
-    for protected in [0, 1] {
+    let not_stored = PlatformError::Storage {
+        detail: "test".into(),
+    };
+    let refusals = [PlatformError::RescanInterrupted, not_stored];
+    for (refusal, protected) in refusals.iter().flat_map(|r| [(r, 0), (r, 1)]) {
         let f = fixture(false);
         let lib = f.fake();
         let draft = f.insert(core_row(PLAIN));
-        lib.w().replay = Some(PlatformError::RescanInterrupted);
+        lib.w().replay = Some(refusal.clone());
         lib.w().spendable.protected = protected;
         let g = f.grant(COIN, 10 * COIN * 1000, Credential::None);
         let lease = (f.engine)
@@ -2357,7 +2362,7 @@ fn a_funding_after_a_cancelled_rescan_fails_until_it_runs_again() {
         f.drive(&lib, draft, Some(lease), false);
         let status = f.status(&lib, draft);
         assert_eq!(status.waiting, None);
-        assert_eq!(status.failure.unwrap().code, "rescan_interrupted");
+        assert_eq!(status.failure.unwrap().code, refusal.code());
         assert_eq!(lib.w().funds, 0);
         (lib.w().replay, lib.w().spendable.protected) = (None, 0);
         let g = f.grant(COIN, 10 * COIN * 1000, Credential::None);
@@ -3810,6 +3815,16 @@ fn a_replay_outranks_a_held_coin() {
         fence(),
         Err(FundError::Refused(PlatformError::RescanInterrupted))
     );
+    // A wallet whose repair is not stored: the same, whatever its scan says.
+    (f.session.hub).update_wallet_state(f.wallet, |s| s.replay_cancelled = None);
+    let live = f.session.live().unwrap();
+    (live.store.forks.followed).set_not_taken_back(f.wallet, true);
+    assert!(matches!(
+        fence(),
+        Err(FundError::Refused(PlatformError::Storage { .. }))
+    ));
+    (live.store.forks.followed).set_not_taken_back(f.wallet, false);
+    assert_eq!(fence(), Err(FundError::CoinsLocked));
 }
 
 /// R1-07: a user-locked coin is outside the funding balance, and since the

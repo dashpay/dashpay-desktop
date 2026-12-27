@@ -2176,18 +2176,22 @@ fn mg04_evonode_external_signs_over_its_platform_fields() {
         .unwrap()
     );
     let sig = dw_protx::payloads::sign_message_compact(&EXTERNAL_KEY, &ask.message).unwrap();
-    let done = f
-        .engine
-        .block_on(f.mn().submit_external_registration(
-            f.wallet,
-            op.id,
-            {
-                use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD.encode(sig)
-            },
-            f.grant(COIN),
-        ))
-        .unwrap();
+    let submit = || {
+        use base64::Engine as _;
+        let sig = base64::engine::general_purpose::STANDARD.encode(sig);
+        let id = op.id.clone();
+        (f.engine).block_on((f.mn()).submit_external_registration(f.wallet, id, sig, f.grant(COIN)))
+    };
+    // Not while blocks the network replaced could not be taken out of the wallet.
+    let live = f.session.live().unwrap();
+    (live.store.forks.followed).set_not_taken_back(f.wallet, true);
+    let refused = submit().unwrap_err();
+    assert!(matches!(
+        refused.engine(),
+        Some(crate::EngineError::Storage(_))
+    ));
+    (live.store.forks.followed).set_not_taken_back(f.wallet, false);
+    let done = submit().unwrap();
     assert_eq!(done.state, ProTxOperationState::Sent);
     let tx = f.lib.sent().pop().unwrap();
     assert_eq!(payload(&tx).masternode_type as u16, 1);

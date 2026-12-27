@@ -380,10 +380,21 @@ fn a_wallet_that_can_not_be_taken_back_is_loaded_as_it_was() {
         let extras = engine.block_on(session.tx_detail_extras(id, txid)).unwrap();
         assert!(!extras.can_abandon, "{case}: it is in a block");
     };
+    // A wallet beside it, which knows of no replaced block, sends all the time.
+    let (other, beside) = second_wallet(&engine, &session);
+    let paid = (session.hub.history).read_wallet(&id, |h| h.txs[&txid].tx.clone());
+    let sends = |session: &Arc<NetworkSession>, case: &str| {
+        let answers = pays_and_signs(&engine, session, other, &beside);
+        assert_eq!(answers, [Ok(()), Ok(())], "{case}: the other wallet");
+        pays_and_signs(&engine, session, id, &paid)
+    };
+    let refused = [Err("storage"), Err("storage")];
+    assert_eq!(sends(&session, "before"), [Ok(()), Ok(())]);
     let data = session.data_dir().to_path_buf();
     dw_appdb::fault::arm(&data, "off_chain.back", dw_appdb::fault::Stage::After);
     let session = reopen(&engine, session);
     as_it_was(&session, "a start");
+    assert_eq!(sends(&session, "a start"), refused);
 
     engine.block_on(session.unload_wallet(id)).unwrap();
     let replay = Arc::clone(&session.live().unwrap().replay);
@@ -392,11 +403,108 @@ fn a_wallet_that_can_not_be_taken_back_is_loaded_as_it_was() {
     replay.fail_writes.store(false, SeqCst);
     drop(replay);
     as_it_was(&session, "opened later");
+    assert_eq!(sends(&session, "opened later"), refused);
 
-    let session = reopen(&engine, session);
+    // Opened once more, it is taken back, and waits for its scan as always.
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
     assert_eq!(noted(&engine, &session, id), []);
     assert_eq!(reached(&engine, &session, id), Some(BIRTH - 1));
     assert_eq!(balances(&session, id).confirmed, 0);
+    let waits = [Err("rescan_in_progress"), Err("rescan_in_progress")];
+    assert_eq!(sends(&session, "taken back"), waits);
+    let to = fresh_address(&engine, &session, id);
+    let new = funding(9, std::slice::from_ref(&to), COIN);
+    mined(&engine, &session, id, FUNDED_AT, vec![new.clone()]);
+    for height in FUNDED_AT + 1..=TIP + 1 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    super::own_spend_disk_tests::eventually("the scan is back", || {
+        reached(&engine, &session, id).is_none()
+    });
+    let answers = pays_and_signs(&engine, &session, id, &new);
+    assert_eq!(answers, [Ok(()), Ok(())], "scanned again");
+}
+
+/// A load that fails for a wallet that knows of nothing replaced holds nothing. One
+/// that was cut short before does, though nothing is left of what it found.
+#[test]
+fn only_a_wallet_that_knows_a_replaced_block_waits_for_its_repair() {
+    let (_dir, engine, session, id, txid) = left_over();
+    let paid = (session.hub.history).read_wallet(&id, |h| h.txs[&txid].tx.clone());
+    let fails_to_open = |change: &dyn Fn(&dw_appdb::AppDb)| {
+        change(&session.live().unwrap().appdb);
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        let replay = Arc::clone(&session.live().unwrap().replay);
+        replay.fail_writes.store(true, SeqCst);
+        engine.block_on(session.load_wallet(id)).unwrap();
+        replay.fail_writes.store(false, SeqCst);
+        pays_and_signs(&engine, &session, id, &paid)
+    };
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let note = |value: &str| {
+        let (scope, value) = (scope.clone(), value.to_owned());
+        move |db: &dw_appdb::AppDb| {
+            db.set_setting(&scope, crate::off_chain::KEY, Some(&value))
+                .unwrap()
+        }
+    };
+    let empty = r#""replaced":[],"done":[],"compared":null,"awaited":[],"closed":null"#;
+    let nothing = note(&format!(r#"[1,{{{empty},"started":null}}]"#));
+    assert_eq!(fails_to_open(&nothing), [Ok(()), Ok(())]);
+    let began = note(&format!(r#"[1,{{{empty},"started":{BIRTH}}}]"#));
+    assert_eq!(fails_to_open(&began), [Err("storage"), Err("storage")]);
+    // Something of it that is not stored meanwhile, as on a full disk, ends nothing.
+    use platform_wallet::changeset::{PlatformWalletChangeSet, PlatformWalletPersistence};
+    let store = Arc::clone(&session.live().unwrap().store);
+    *store.fail_store.lock().unwrap() = Some(Box::new(|_| true));
+    let changes = PlatformWalletChangeSet {
+        core: Some(platform_wallet::changeset::CoreChangeSet {
+            synced_height: Some(TIP + 1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(store.store(id.0, changes).is_err());
+    *store.fail_store.lock().unwrap() = None;
+    drop(store);
+    let answers = pays_and_signs(&engine, &session, id, &paid);
+    assert_eq!(answers, [Err("storage"), Err("storage")], "still held");
+
+    // Removed, nothing of it is left for a wallet of the same phrase.
+    let wipe = session.vault().authorize(
+        dw_vault::GrantPurpose::Wipe,
+        Some(&id.0),
+        dw_vault::Credential::None,
+    );
+    let removed = session.remove_wallet(id, wipe.unwrap().id);
+    engine.block_on(removed).unwrap();
+    let live = session.live().unwrap();
+    assert!(!live.store.forks.followed.not_taken_back(id));
+}
+
+/// What an earlier session noted holds the wallet, too, where its load fails before
+/// it could compare that; without anything noted it does not.
+#[test]
+fn a_load_that_fails_before_it_compares_holds_what_was_noted() {
+    let (_dir, engine, session, id, _) = left_over();
+    let live = session.live().unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    let loads = |wallet: WalletId| {
+        let closed = crate::off_chain::Closed {
+            appdb: &live.appdb,
+            persister: &live.persister,
+            replay: &live.replay,
+            forks: &live.store.forks,
+            // No wallet store to read there.
+            data_dir: nowhere.path(),
+            synced: None,
+        };
+        engine.block_on(closed.take_back_or_log(wallet));
+        live.store.forks.followed.not_taken_back(wallet)
+    };
+    assert!(loads(id));
+    assert!(!loads(WalletId([9; 32])));
 }
 
 /// The network's chain ends below the height the wallet was taken back from:
@@ -1165,6 +1273,38 @@ fn a_wallet_above_the_tip_goes_back_to_it_when_it_is_opened() {
     header_chain(&session, &[(TIP, hash(SAVED))]);
     engine.block_on(session.load_wallet(id)).unwrap();
     assert_eq!(reached(&engine, &session, id), Some(TIP));
+    headers(&session, SyncState::Synced);
+    engine.block_on(session.write_scanned_blocks());
+    assert!(!session.rescan_running(), "it is at the tip already");
+}
+
+/// As above, with a rescan of the wallet under way from below: that ends at the
+/// shorter chain's tip too.
+#[test]
+fn a_rescan_under_way_ends_at_the_tip_of_a_chain_that_got_shorter() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let above = TIP + 3;
+    mined(&engine, &session, id, above, vec![foreign()]);
+    header_chain(&session, &[(above, hash(1))]);
+    headers(&session, SyncState::Synced);
+    assert_eq!(stored(&engine, &session, id), only(block(above, 1)));
+    let replay = Arc::clone(&session.live().unwrap().replay);
+    engine
+        .block_on(replay.note_rewind(id, TIP - 2, above, 0))
+        .unwrap();
+    drop(replay);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    header_chain(&session, &[(TIP, hash(SAVED))]);
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(reached(&engine, &session, id), Some(TIP - 2));
+    for height in TIP - 1..=TIP {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    headers(&session, SyncState::Synced);
+    engine.block_on(session.write_scanned_blocks());
+    let state = session.hub.wallet_state(&id).unwrap();
+    assert!(!state.replaying_at(state.synced_height), "it sends again");
+    assert!(!session.rescan_running());
 }
 
 /// A wallet at a height whose block is not stored, with saved headers beyond it,
@@ -1285,6 +1425,47 @@ fn sign(
     let signed = engine.block_on(session.sign_psbt(id, psbt, grant.unwrap().id))?;
     assert!(!signed.inputs[0].partial_sigs.is_empty(), "it is signed");
     Ok(())
+}
+
+/// Prepares a payment from the first output of `paid` and signs a PSBT that spends
+/// it: the code of each refusal.
+fn pays_and_signs(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    paid: &dashcore::Transaction,
+) -> [Result<(), &'static str>; 2] {
+    use super::own_spend_disk_tests::{Accept, prepare};
+    let coin = dashcore::OutPoint::new(paid.txid(), 0);
+    let source = crate::send::CoinSource::Outpoints(vec![coin]);
+    let accept = Arc::new(Accept::default());
+    let sent = prepare(engine, session, id, source, COIN / 2, false, &accept).1;
+    let answers = [sent.map(drop), sign(engine, session, id, paid)];
+    answers.map(|answer| answer.map_err(|e| e.code()))
+}
+
+/// Another wallet of the session, with one coin in a block, and what paid it.
+fn second_wallet(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+) -> (WalletId, dashcore::Transaction) {
+    let phrase = b"zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong".to_vec();
+    let id = engine
+        .block_on(session.import_wallet(
+            zeroize::Zeroizing::new(phrase),
+            zeroize::Zeroizing::new(Vec::new()),
+            crate::ImportOptions {
+                birth_height: Some(BIRTH),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let to = fresh_address(engine, session, id);
+    let paid = funding(8, std::slice::from_ref(&to), COIN);
+    mined(engine, session, id, FUNDED_AT, vec![paid.clone()]);
+    mined(engine, session, id, TIP, vec![foreign()]);
+    wait_stored(session, id, &[paid.txid()]);
+    (id, paid)
 }
 
 /// A wallet without a scanned block is opened without a network. It shows its
@@ -1791,15 +1972,7 @@ impl Replaced {
     /// The app is killed now: its data as the next start finds it.
     fn killed(&self) -> tempfile::TempDir {
         let copy = tempfile::tempdir().unwrap();
-        let from = self.dir.path().join("data");
-        let copied = std::process::Command::new("cp")
-            .args([
-                std::ffi::OsStr::new("-Rp"),
-                from.as_os_str(),
-                copy.path().as_os_str(),
-            ])
-            .status();
-        assert!(copied.unwrap().success());
+        dw_testutil::copy_dir(&self.dir.path().join("data"), &copy.path().join("data"));
         copy
     }
 }

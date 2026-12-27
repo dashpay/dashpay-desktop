@@ -557,6 +557,7 @@ impl NetworkSession {
             // delete left, or is refused (`AppDb::readmit_wallet`).
             live.tap.forget(&id);
             live.replay.forget(id).await;
+            (live.store.forks.followed).set_not_taken_back(id, false);
             deleted??;
             this.sink.emit(EngineEvent::WalletRemoved {
                 network: this.network.clone(),

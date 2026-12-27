@@ -292,6 +292,8 @@ impl NetworkSession {
             (self.hub).update_wallet_state(wallet, |s| s.scan_target = s.scan_target.min(scanned));
             if let Some(rescan) = self.hub.rescan().as_mut() {
                 rescan.truncate(&wallet, scanned);
+                // No event tells of a height it went back to and stayed at.
+                rescan.note_height(&wallet, scanned);
             }
             self.hub.pump.mark_sync();
         }

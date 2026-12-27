@@ -1145,11 +1145,9 @@ fn a_payment_above_the_last_saved_header_is_found() {
     f.start_spv();
     f.wait_scanned(id, 295);
     let saved = dir.path().join("saved");
-    let copy = |from: &Path, to: &Path| {
-        let copied = Command::new("cp").arg("-a").arg(from).arg(to).status();
-        assert!(copied.unwrap().success());
-    };
-    f.reopen_after(&node, |data| copy(&data.join("spv"), &saved));
+    f.reopen_after(&node, |data| {
+        dw_testutil::copy_dir(&data.join("spv"), &saved)
+    });
     f.start_spv();
     node.mine(5);
     f.wait_scanned(id, 300);
@@ -1157,7 +1155,7 @@ fn a_payment_above_the_last_saved_header_is_found() {
     let mut paid = String::new();
     f.reopen_after(&node, |data| {
         std::fs::remove_dir_all(data.join("spv")).unwrap();
-        copy(&saved, &data.join("spv"));
+        dw_testutil::copy_dir(&saved, &data.join("spv"));
         // The payment is in 299, and the saved headers end at 295.
         paid = node.replace_blocks(297, 305, &[&first_receive_address(HISTORY_PHRASE)]);
         let hash = node.cli(&["getblockhash", "299"]);

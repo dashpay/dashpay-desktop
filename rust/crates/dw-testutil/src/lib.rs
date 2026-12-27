@@ -32,6 +32,21 @@ pub fn private_dir(path: &std::path::Path) {
     builder.create(path).expect("private dir");
 }
 
+/// Copies the directory `from` with all it holds to `to`, which must not exist,
+/// each directory owner-only ([`private_dir`]).
+pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    private_dir(to);
+    for entry in std::fs::read_dir(from).expect("a directory to copy") {
+        let entry = entry.expect("its entry");
+        let to = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).expect("a copied file");
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
