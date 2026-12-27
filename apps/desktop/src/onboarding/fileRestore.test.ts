@@ -41,10 +41,10 @@ class FakeFiles implements ImportApi {
     return this.emptyRestore ? [] : [WALLET_A, WALLET_B];
   };
   importDumpWallet = async (): Promise<CoreImportReport> =>
-    ({ walletId: WALLET_B, labelsImported: 3, labelsNotImported: 0, keysNotImported: 2, scriptsNotImported: 0 }) as CoreImportReport;
+    ({ walletId: WALLET_B, labelsImported: 3, labelsNotImported: 0, keysNotImported: 2, scriptsNotImported: 0, p2pkOmission: null }) as CoreImportReport;
   importWalletDat = async (path: string, passphrase: string | null, options: ImportOptions): Promise<CoreImportReport> => {
     this.dats.push({ path, passphrase, options });
-    return { walletId: WALLET_B, labelsImported: 1, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0 } as CoreImportReport;
+    return { walletId: WALLET_B, labelsImported: 1, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, p2pkOmission: null } as CoreImportReport;
   };
 }
 

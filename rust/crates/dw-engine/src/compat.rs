@@ -22,6 +22,7 @@ use std::sync::Arc;
 use dw_appdb::BookPurpose;
 use dw_compat::descriptor::{ImportRequest, PkhDescriptor, import_descriptors_json};
 use dw_compat::dump::{self, DumpFile, DumpHeader, HdAccount, KeyEntry, KeyRole};
+pub use dw_compat::walletdat::P2pkOmission;
 use dw_compat::walletdat::{self, Container, WalletDatError};
 use dw_uri::keyio;
 use dw_vault::{GrantKind, SeedDerivation, WalletSecret, mnemonic};
@@ -173,6 +174,7 @@ pub struct ImportReport {
     pub labels_not_imported: u32,
     pub keys_not_imported: u32,
     pub scripts_not_imported: u32,
+    pub p2pk_omission: Option<P2pkOmission>,
     /// The seed was derived with Dash Core's BIP39 rules.
     pub core_compat_seed: bool,
 }
@@ -489,6 +491,7 @@ impl NetworkSession {
             labels_not_imported: 0,
             keys_not_imported: 0,
             scripts_not_imported: 0,
+            p2pk_omission: None,
             core_compat_seed,
         })
     }
@@ -613,24 +616,16 @@ impl NetworkSession {
             loose_keys,
             scripts,
             labels_not_imported,
+            p2pk_omission,
             state,
         } = self
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || -> Result<WalletDatImport, EngineError> {
-                    let wallet = match walletdat::sniff_container(&head(&path)?) {
-                        Some(Container::Sqlite) => {
-                            walletdat::read_sqlite(&path).map_err(walletdat_failure)?
-                        }
-                        Some(Container::BerkeleyDb) => {
-                            walletdat::read_bdb(&path).map_err(walletdat_failure)?
-                        }
-                        None => {
-                            return Err(CompatFailure::UnsupportedFormat(
-                                "not a wallet.dat".into(),
-                            )
-                            .into());
-                        }
-                    };
+                    let container = walletdat::sniff_container(&head(&path)?).ok_or_else(|| {
+                        CompatFailure::UnsupportedFormat("not a wallet.dat".into())
+                    })?;
+                    let wallet =
+                        walletdat::read_for_import(&path, container).map_err(walletdat_failure)?;
                     let root = wallet
                         .hd_root(wallet_passphrase.as_deref().map(|p| &p[..]))
                         .map_err(walletdat_failure)?;
@@ -664,6 +659,7 @@ impl NetworkSession {
                             (e.address.clone(), e.label.clone(), purpose)
                         })
                         .collect();
+                    let p2pk_omission = wallet.p2pk_omission(&root);
                     let (phrase, seed) = match (root.mnemonic, root.hd_seed) {
                         (Some(phrase), _) => (Some(phrase), None),
                         (None, Some(seed)) => {
@@ -704,6 +700,7 @@ impl NetworkSession {
                         },
                         loose_keys: wallet.loose_keys,
                         scripts: wallet.scripts,
+                        p2pk_omission,
                         labels_not_imported: wallet.address_book_skipped,
                         state: ImportedState {
                             issued,
@@ -721,6 +718,7 @@ impl NetworkSession {
             labels_not_imported,
             keys_not_imported: loose_keys,
             scripts_not_imported: scripts,
+            p2pk_omission,
             ..report
         })
     }
@@ -1038,6 +1036,7 @@ struct WalletDatImport {
     loose_keys: u32,
     scripts: u32,
     labels_not_imported: u32,
+    p2pk_omission: Option<P2pkOmission>,
     state: ImportedState,
 }
 

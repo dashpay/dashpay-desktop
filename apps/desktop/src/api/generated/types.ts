@@ -1239,7 +1239,7 @@ export type CoreExportWarningName = "mnemonicNotCoreCompatible" | "coinJoinAccou
 /**
  * The wallet an import registered.
  */
-export type CoreImportReport = { walletId: string, labelsImported: number, labelsNotImported: number, keysNotImported: number, scriptsNotImported: number,
+export type CoreImportReport = { walletId: string, labelsImported: number, labelsNotImported: number, keysNotImported: number, scriptsNotImported: number, p2pkOmission: CoreP2pkOmission | null,
 /**
  * The seed was derived with Dash Core's BIP39 rules.
  */
@@ -1255,6 +1255,8 @@ export type CoreMax = { inputs: number, leftDuffs: number, arrivingDuffs: number
  * Whether Dash Core can rebuild the wallet from its phrase.
  */
 export type CoreMnemonicCheck = { coreCompatible: boolean, warnings: Array<CoreExportWarningName>, };
+
+export type CoreP2pkOmission = { "kind": "amount", duffs: number, } | { "kind": "unknownAmount" };
 
 /**
  * Credit costs of the DashPay actions at the network's protocol version,

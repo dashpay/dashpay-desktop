@@ -6430,6 +6430,8 @@
   "settings.backups.files.keepTitle": "자동 백업을 더 적게 보관할까요?",
   "settings.backups.files.keysNotImported": {"other":"HD 지갑에 속하지 않은 키 {count}개를 가져오지 않았습니다. Dash Core에서 해당 코인을 이 지갑으로 옮기세요."},
   "settings.backups.files.labelsNotImported": {"other":"주소록 라벨 {count}개를 가져오지 않았습니다."},
+  "settings.backups.files.p2pkAmount": "저장된 파일에는 공개 키로 직접 지급된 미사용 코인이 {amount} 있는 것으로 나옵니다. 이 코인은 이 지갑에 표시되지 않습니다. Dash Core에서 사용할 수 있게 되면 이 지갑의 “받기” 화면에 있는 주소로 보내세요.",
+  "settings.backups.files.p2pkUnknownAmount": "저장된 파일에는 공개 키로 직접 지급되었으며 이 지갑에 표시되지 않는 코인이 있습니다. 그중 얼마가 미사용 상태인지는 이 파일로 알 수 없습니다. Dash Core에서 사용할 수 있는 코인을 이 지갑의 “받기” 화면에 있는 주소로 보내세요.",
   "settings.backups.files.psbtFile": "일부만 서명된 거래입니다. 도구 ▸ PSBT에서 여세요.",
   "settings.backups.files.restored": {"other":"지갑 {count}개를 복원했습니다."},
   "settings.backups.files.scriptsNotImported": {"other":"스크립트 {count}개(다중 서명 주소 등)를 가져오지 않았습니다. 해당 코인은 Dash Core에서 이 지갑으로 옮기세요."},

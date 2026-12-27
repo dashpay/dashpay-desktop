@@ -6430,6 +6430,8 @@
   "settings.backups.files.keepTitle": "3290961583",
   "settings.backups.files.keysNotImported": "4105dcdcad",
   "settings.backups.files.labelsNotImported": "8250438c1d",
+  "settings.backups.files.p2pkAmount": "1b925c1eb9",
+  "settings.backups.files.p2pkUnknownAmount": "af841118f5",
   "settings.backups.files.psbtFile": "40228b8d99",
   "settings.backups.files.restored": "5eafc59404",
   "settings.backups.files.scriptsNotImported": "6e659a2334",

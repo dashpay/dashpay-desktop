@@ -10,9 +10,9 @@ import { hasCode } from "../api/backend";
 import { dismissBackupReminder } from "../app/backupReminder";
 import { noteBip39Restore } from "../app/bip39Restore";
 import { forgetCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
-import type { LockStateName, NetworkInfo, PhraseCheck, TrezorAccount } from "../api/generated/types";
+import type { CoreP2pkOmission, LockStateName, NetworkInfo, PhraseCheck, TrezorAccount } from "../api/generated/types";
 import { t } from "../i18n";
-import { ImportFileModel, type ImportApi } from "../settings/files";
+import { ImportFileModel, p2pkOmissionLine, type ImportApi } from "../settings/files";
 import { AnswerNotKept, downloadFailureText, LARGE_DOWNLOAD, type Download } from "../app/downloadAnswer";
 import { birthHeightFor, scanDownload } from "./birthHeight";
 import { LockModel } from "./lock";
@@ -141,6 +141,11 @@ export class OnboardingModel extends Model {
   restoredIds: string[] = [];
   /** What a Dash Core file's import left out: keys outside its HD wallet, and scripts. */
   restoredSkipped: { keys: number; scripts: number } | null = null;
+  private restoredP2pk: CoreP2pkOmission | null = null;
+
+  get restoredP2pkLine(): string | null {
+    return this.restoredP2pk ? p2pkOmissionLine(this.restoredP2pk, this.network) : null;
+  }
   failure: string | null = null;
 
   /** Restore from a file: `null` when the app gave no file commands. */
@@ -851,6 +856,7 @@ export class OnboardingModel extends Model {
       this.#clear();
       this.walletId = ids[0];
       this.restoredIds = ids;
+      this.restoredP2pk = report?.p2pkOmission ?? null;
       this.restoredSkipped = report && (report.keysNotImported > 0 || report.scriptsNotImported > 0) ? { keys: report.keysNotImported, scripts: report.scriptsNotImported } : null;
       this.#go("done");
     } else if (file.step === "done") {
@@ -997,6 +1003,7 @@ export class OnboardingModel extends Model {
     this.#fileInputs = null;
     this.restoredIds = [];
     this.restoredSkipped = null;
+    this.restoredP2pk = null;
     this.download = null;
     this.#downloadAnswer = null;
     this.file?.reset();
