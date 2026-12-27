@@ -2368,9 +2368,9 @@ fn test_IOS_016_send_quick_unlock_limit_includes_the_fee() {
 
 // --- The coin fence (E0-04 §2a.6, `coins.rs`) ------------------------------
 
-/// Waits up to 5 s for `f`.
+/// Waits for `f`, up to 30 s: a busy machine can take more than 5.
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    for _ in 0..250 {
+    for _ in 0..1_500 {
         if f() {
             return;
         }

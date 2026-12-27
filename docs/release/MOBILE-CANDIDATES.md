@@ -189,20 +189,47 @@ attempt is left, enter the right PIN once: the wallet then asks for the passphra
 attempt is reached it can't be told apart from a destroyed PIN wallet, and later builds do not repair it: restore it
 with its recovery phrase.
 
-## Signed iOS builds (later: TestFlight)
+## TestFlight
 
-Not implemented, and off by default. The path, when the owner has an App Store Connect app record, an Apple
-Distribution certificate and a provisioning profile for `org.dash.wallet.mobile`:
+`.github/workflows/ios-testflight.yml` runs on manual dispatch only, and `dry_run` is on by default. It has two jobs:
 
-1. `ios` keeps building the unsigned archive with no secret, and also uploads the `.xcarchive`.
-2. A new `ios-sign` job, in `release-signing` and gated on a new decide output (for example `sign_ios`, from a
-   repository variable `DW_RC_IOS_TESTFLIGHT=1`), builds nothing. It imports the distribution certificate and profile
-   (as `ci/release/ci-signing-keys.sh apple` does for the Developer ID), runs `xcodebuild -exportArchive` with an
-   `app-store-connect` export method, and uploads to TestFlight with the App Store Connect API key the notarization
-   already uses.
-3. The release keeps its unsigned IPA. TestFlight testers install from TestFlight.
+1. `build` has no environment and no secret. It builds the unsigned archive with `ci/github/ios-release-build.sh`, as
+   `release.yml` does.
+2. `sign` builds nothing and is the only job in the `testflight` environment. From a temporary keychain it signs that
+   archive (`ci/github/ios-sign-archive.sh`), exports the `.ipa`, runs the gates (`ci/github/ios-signing-gate.sh`) and
+   reads the App Store Connect records. With `dry_run` off it then uploads, waits for processing, and puts the build in
+   the internal group `DashPay Desktop Internal`, which it creates if missing.
 
-Until then, nothing in `release.yml` reads an iOS signing secret.
+The gates check the organization, team, bundle id, version, build number, App Store profile, entitlements and the
+`Apple Distribution` authority. A failed gate stops the run before the upload. The release's unsigned IPA is unaffected.
+
+**Which ref.** An upload runs from a release tag, `vX.Y.Z` or `vX.Y.Z-rc.N`: `mobile-version.sh` makes the tag's number
+the build number, and App Store Connect refuses a number twice. Every build from `main` has the same number, so `main`
+takes dry runs only. The tag must contain the workflow.
+
+**Export compliance.** The app declares `ITSAppUsesNonExemptEncryption = NO`: standard algorithms, no documentation
+needed, with France left out of the App Store territories. Declaring YES without a documentation code is refused at
+upload (ITMS-90592). Before adding France, file the French encryption declaration and configure its code.
+
+An upload starts as soon as it is dispatched: no reviewer approves it. The secrets of the `testflight` environment:
+
+| Secret | Value |
+| --- | --- |
+| `APP_STORE_CONNECT_API_KEY_ID` | App Store Connect API key id (App Manager role) |
+| `APP_STORE_CONNECT_API_ISSUER_ID` | App Store Connect issuer id |
+| `APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64` | base64 of the API `.p8` private key |
+| `APPLE_DISTRIBUTION_CERTIFICATE_BASE64` | base64 of the Apple Distribution `.p12` |
+| `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD` | password for that `.p12` |
+| `IOS_APPSTORE_PROFILE_BASE64` | base64 of the App Store provisioning profile for `org.dash.wallet.mobile` |
+| `SIGNING_NAME_DENYLIST` | optional comma-separated names that must never appear in signing metadata |
+
+Creating the environment changes the repository settings, so record it in `ci/github/settings-baseline.json` as well.
+
+If the upload succeeded and a later step failed, do not run it again: Apple refuses the same build number. In App Store
+Connect, TestFlight, open the build, answer compliance if asked, and add it to `DashPay Desktop Internal`.
+
+Internal testers must be users of the App Store Connect team. Anyone else needs an external group, whose first build
+goes through Beta App Review.
 
 ## Cost
 

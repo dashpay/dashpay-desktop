@@ -191,7 +191,7 @@ xcrun simctl launch $udid org.dash.wallet.mobile
   `Externals/<arch>/<configuration>/libapp.a`.
 - `dw-app_iOS/Info.plist` comes from `project.yml`. On each build the CLI
   merges `dw-app/Info.plist` (the desktop's) and then `dw-app/Info.ios.plist`
-  into it. `Info.ios.plist` sets the name "DashPay", the camera and Face ID
+  into it. `Info.ios.plist` sets the name "DashPay Desktop on iOS", the camera and Face ID
   wording, the quick actions and 120 Hz. Commit the merged file.
 - The app is portrait-only on an iPhone. An iPad gets all four orientations.
 - The app icon is `dw-app/icons/ios-app-icon.svg`: the Dash mark on a full

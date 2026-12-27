@@ -8,7 +8,9 @@
 	<key>CFBundleName</key>
 	<string>DashPay</string>
 	<key>CFBundleDisplayName</key>
-	<string>DashPay</string>
+	<string>DashPay Desktop on iOS</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- ProMotion iPhones may draw the web view at 120 Hz. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
