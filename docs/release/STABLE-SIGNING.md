@@ -134,13 +134,16 @@ What it does, step by step, for when one has to be done by hand:
 latest release". A draft continues by dispatching step 4 again. A version that somebody made Latest by hand never passed
 its gate; `promote.sh` says so, and the way out is to take it back.
 
-**A day's wait when the wallet's data changed.** If a stored format changed since the Latest version, or since one that
-was taken back after it and may still be installed, the gate wants 24 hours as a pre-release, because users may not be
-able to go back. `ci/release/stored-formats.sh` decides, by the migrations, version constants and stored types listed in
-`ci/release/stored-formats.txt`, in both versions and on `main`. Where these lists disagree, the strictest entry counts,
-and the script prints which one. The Rust lint job fails when a version constant, or a type inside a listed one, is
-missing from the list. It does not see a type that is stored without being listed, a changed encoding whose version
-nobody raised, nor changes to `shielded.sqlite`, whose tables the pinned library changes without a version.
+**No waiting time: a test plan.** A version stays a pre-release only until its tests have passed. Before you promote it,
+go through "Before a stable release becomes Latest" in [`CHECKLIST.md`](CHECKLIST.md) section 7. If a stored format
+changed since the Latest version, or since one that was taken back after it and may still be installed, users may not be
+able to go back, so the update of existing wallets in that plan matters most. The gate names the changed formats, and
+the record on the release page keeps them. `ci/release/stored-formats.sh` decides, by the migrations, version constants
+and stored types listed in `ci/release/stored-formats.txt`, in both versions and on `main`. Where these lists disagree,
+the strictest entry counts, and the script prints which one. The Rust lint job fails when a version constant, or a type
+inside a listed one, is missing from the list. It does not see a type that is stored without being listed, a changed
+encoding whose version nobody raised, nor changes to `shielded.sqlite`, whose tables the pinned library changes without
+a version.
 
 **A version that fails its tests** is never promoted, and its number is used up: ship the fix as the next one. Say so on
 its page with the command below.

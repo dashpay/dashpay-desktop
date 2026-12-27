@@ -292,8 +292,6 @@ if [[ "$latest" != "$tag" || "$page" != promoted ]]; then
   rc=0
   answer=$("$here/promote.sh" "$tag" --repo "$repo" 2>&1) || rc=$?
   echo "$answer"
-  # The day's wait after a changed format is the one refusal that time cures.
-  [[ $rc -eq 0 || "$answer" != *"needs 24 hours as a pre-release"* ]] || stop 10 "waiting for the 24 hours to pass"
   ((rc == 0)) || stop 1 "the promotion of $tag did not finish; the reason is above"
 fi
 

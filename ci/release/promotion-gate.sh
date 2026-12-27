@@ -13,9 +13,11 @@
 #   4. the installed-app tests on macOS, Windows and Linux are green for exactly these files: for each, the newest run on
 #      main whose title names the tag and the SHA-256 of its SHA256SUMS. GitHub sets the title from the run's inputs, and
 #      the run fails when the release's SHA256SUMS has another checksum, so no run of other files counts;
-#   5. no open issue is labelled release-blocker or release-hold;
-#   6. it has been out for 24 hours if a stored format of the wallet changed (stored-formats.sh) since Latest or since a
-#      version that was taken back after Latest: copies of those stay installed, and update to this one.
+#   5. no open issue is labelled release-blocker or release-hold.
+#
+# It asks for no waiting time. It names the stored formats of the wallet that changed (stored-formats.sh) since Latest or since
+# a version that was taken back after Latest, because copies of those stay installed and update to this one: that update is
+# tested by the plan in docs/release/CHECKLIST.md, section 7.
 #
 # --record writes the answer with the runs it relied on, as Markdown for the release page.
 set -euo pipefail
@@ -105,7 +107,6 @@ for test in "${app_tests[@]}"; do
   app_test "$workflow" "$name" "gh workflow run $workflow --ref main"
 done
 
-age=$(jq '((now - (.published_at | fromdate)) / 3600) | floor' "$work/release.json")
 taken_back_since "$latest" "$tag"
 compared=
 formats=
@@ -115,11 +116,9 @@ for old in $latest $back; do
   compared+="${compared:+, }$old$([[ "$old" == "$latest" ]] || echo " (taken back)")"
   [[ -z "$changed" ]] || formats+="${formats:+; }since $old: $(paste -sd ';' - <<< "$changed" | sed 's/;/; /g')"
 done
-[[ -z "$formats" ]] || ((age >= 24)) ||
-  die "a stored format of the wallet changed ($formats), so $tag needs 24 hours as a pre-release; it has been out for $age h"
 if [[ -z "$compared" ]]; then formats="nothing to compare with"; else formats="${formats:-no} (compared with $compared)"; fi
 
-echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, out for $age h"
+echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, stored formats changed: $formats"
 if [[ -n "$record" ]]; then
   run_link() { echo "[$1](https://github.com/$repo/actions/runs/$1)"; }
   {
@@ -138,7 +137,6 @@ if [[ -n "$record" ]]; then
     for app in "${apps[@]}"; do echo "| ${app%%|*} | $(run_link "${app##*|}") |"; done
     echo "| Version before | ${latest:-none} |"
     echo "| Stored wallet formats changed | $formats |"
-    echo "| Time as a pre-release | $age h |"
     echo
     echo "</details>"
     echo "<!-- /promotion-record -->"

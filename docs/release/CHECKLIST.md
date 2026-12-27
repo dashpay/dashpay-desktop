@@ -288,6 +288,30 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       `curl -sL https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json | jq .version`.
 - [ ] The previous stable release (1.0 or later), installed as an AppImage, finds the update in Settings ▸ About ▸
       Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows, by hand).
+### Before a stable release becomes Latest
+
+The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
+wallet. Run it with the final files, on testnet, with wallets made by the Latest version. It ends when every step has
+passed, not after a set time, and it can start as soon as the tag's build is done: the Linux files don't change
+afterwards. Write down the build, the system, the date and the result of each step.
+
+- [ ] 1. In the Latest version, make a wallet with a payment received and one sent, a DashPay username and a Shielded
+      balance, and a second wallet with a payment. Note the balances and the Activity rows, and make a backup.
+- [ ] 2. Open the same data with the new version. It unlocks with the same passphrase, says it is up to date, and shows
+      the same balances and Activity rows.
+- [ ] 3. Quit and start again while it syncs, right after it has caught up, and once more after ending it with
+      `kill -9` during the sync. Balances and Activity stay the same each time.
+- [ ] 4. Close the second wallet and open it again. Its balance and Activity stay the same.
+- [ ] 5. Send a payment and receive one. Both show in Activity and are confirmed.
+- [ ] 6. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
+- [ ] 7. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
+      show.
+
+A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
+one.
+
+### Once it is Latest
+
 - [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
 
 ## 8. Rollback

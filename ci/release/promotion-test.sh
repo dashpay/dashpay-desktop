@@ -115,7 +115,6 @@ published_whole() { [[ "$(rel "$1" '"\(.draft) \(.prerelease) \(.assets | length
 good() {
   export FAKE=$work/gh
   rm -rf "$FAKE" && cp -R "$base/published-${1:-1.0.1}" "$FAKE"
-  [[ -z "${2:-}" ]] || set_state "(.releases[0].published_at) = (now - $2 * 3600 | floor | todate)"
 }
 
 bad="It loses the draft of a payment."
@@ -216,25 +215,19 @@ promotion_gate_rules() {
   check "gate: a version that is not published is refused" 'refused "no published release"'
   gate v1.0.0
   check "gate: the Latest release itself is refused" 'refused "is the Latest release already"'
-  good 1.1.0 0; gate v1.1.0
-  check "gate: a changed stored format needs 24 hours, and is named" 'refused "since v1.0.0: rust/crates/dw-vault/src/file.rs FORMAT), so v1.1.0 needs 24 hours as a pre-release; it has been out for 0 h"'
-  good 1.1.0 25; gate v1.1.0
-  check "gate: after 24 hours it passes, and the record says what changed" '[[ $rc -eq 0 ]] && grep -qF "Stored wallet formats changed | since v1.0.0: rust/crates/dw-vault/src/file.rs FORMAT (compared with v1.0.0)" "$work/record.md"'
-  good 1.0.1 0; gate v1.0.1
-  check "gate: without one there is no waiting time" '[[ $rc -eq 0 ]] && grep -qF "changed | no (compared with v1.0.0)" "$work/record.md"'
+  good 1.1.0; gate v1.1.0
+  check "gate: a changed stored format asks for no waiting time, and the record names it" '[[ $rc -eq 0 ]] && grep -qF "Stored wallet formats changed | since v1.0.0: rust/crates/dw-vault/src/file.rs FORMAT (compared with v1.0.0)" "$work/record.md"'
+  good 1.0.1; gate v1.0.1
+  check "gate: without one the record says so" '[[ $rc -eq 0 ]] && grep -qF "changed | no (compared with v1.0.0)" "$work/record.md"'
   # Copies of a version that was taken back stay installed.
-  good 1.1.0 0; promote --take-back v1.0.0 --reason "It loses the draft of a payment."; gate v1.1.0
-  check "gate: with nothing Latest, a changed format counts from the version that was taken back" 'refused "since v1.0.0: rust" && grep -q "needs 24 hours" "$work/out"'
-  good 1.1.0 25; promote --take-back v1.0.0 --reason "It loses the draft of a payment."; gate v1.1.0
-  check "gate: and the record names it" '[[ $rc -eq 0 ]] && grep -qF "(compared with v1.0.0 (taken back))" "$work/record.md"'
-  good 1.1.0 0; promote --take-back v1.0.0 --reason "It loses the draft of a payment."; set_state '(.releases[] | select(.tag_name == "v1.0.0") | .body) |= "A line by hand.\n\n" + .'; gate v1.1.0
-  check "gate: also when somebody wrote a line above its warning" 'refused "since v1.0.0: rust"'
-  good 1.1.0 0; git tag v1.0.5 v1.1.0; git push -q origin v1.0.5
+  good 1.1.0; promote --take-back v1.0.0 --reason "It loses the draft of a payment."; gate v1.1.0
+  check "gate: with nothing Latest, a changed format counts from the version that was taken back" '[[ $rc -eq 0 ]] && grep -qF "changed | since v1.0.0: rust" "$work/record.md" && grep -qF "(compared with v1.0.0 (taken back))" "$work/record.md"'
+  good 1.1.0; promote --take-back v1.0.0 --reason "It loses the draft of a payment."; set_state '(.releases[] | select(.tag_name == "v1.0.0") | .body) |= "A line by hand.\n\n" + .'; gate v1.1.0
+  check "gate: also when somebody wrote a line above its warning" '[[ $rc -eq 0 ]] && grep -qF "changed | since v1.0.0: rust" "$work/record.md"'
+  good 1.1.0; git tag v1.0.5 v1.1.0; git push -q origin v1.0.5
   set_state '.releases += [{id: 5, tag_name: "v1.0.5", draft: false, prerelease: true, body: "<!-- taken-back -->\nx\n<!-- /taken-back -->\n", assets: []}]'; gate v1.1.0
-  check "gate: Latest counts beside a newer version that was taken back" 'refused "since v1.0.0: rust"'
-  set_state '.releases[0].published_at = "2026-01-01T00:00:00Z"'; gate v1.1.0
-  check "gate: and the record names both" '[[ $rc -eq 0 ]] && grep -qF "(compared with v1.0.0, v1.0.5 (taken back))" "$work/record.md"'
-  good 1.0.1 0; set_state '.releases |= map(select(.tag_name != "v1.0.0"))'; gate v1.0.1
+  check "gate: Latest counts beside a newer version that was taken back, and the record names both" '[[ $rc -eq 0 ]] && grep -qF "changed | since v1.0.0: rust" "$work/record.md" && grep -qF "(compared with v1.0.0, v1.0.5 (taken back))" "$work/record.md"'
+  good 1.0.1; set_state '.releases |= map(select(.tag_name != "v1.0.0"))'; gate v1.0.1
   check "gate: a first version has nothing to compare with, and the record says so" '[[ $rc -eq 0 ]] && grep -qF "changed | nothing to compare with |" "$work/record.md"'
 
 }
@@ -293,7 +286,7 @@ taking_back() {
   done; done
   good; promote --take-back v1.0.1 --reason "$bad"
   check "take back: a version whose tests failed gets the warning too, and was never Latest" '[[ $rc -eq 0 ]] && never_latest v1.0.1 && rel v1.0.1 .body | grep -q "Do not use" && ! rel v1.0.1 .body | grep -q "under test"'
-  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; set_state "(.releases[0].published_at) = (now - 90000 | floor | todate)"; promote v1.1.0; promote --take-back v1.0.1 --reason "$bad"
+  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; promote v1.1.0; promote --take-back v1.0.1 --reason "$bad"
   check "take back: an old version leaves a newer Latest alone" '[[ $rc -eq 0 && $(latest) == v1.1.0 && $(rel v1.0.1 .prerelease) == true ]]'
   good; set_state '(.releases[] | select(.tag_name == "v1.0.1") | .body) |= . + ("line\n" * 24600)'; promote --take-back v1.0.1 --reason "$(printf 'x@%.0s' $(seq 1000))"
   check "take back: a very long reason on a long page still fits, and leaves no comment open" \
@@ -305,10 +298,10 @@ taking_back() {
     '[[ $rc -eq 0 && $(rel v1.0.0 .prerelease) == true && $(tail -n 1 "$FAKE/history") == none ]] && rel v1.0.0 .body | grep -q "Do not use v1.0.0" && grep -q "nothing is Latest" "$work/out"'
   promote --take-back v1.0.0 --reason "$bad"
   check "take back: and again changes nothing" '[[ $rc -eq 0 && $(state .writes) -eq 1 ]]'
-  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; set_state "(.releases[0].published_at) = (now - 90000 | floor | todate)"; promote v1.1.0; FAIL_READ=releases/latest promote --take-back v1.0.1 --reason "$bad"
+  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; promote v1.1.0; FAIL_READ=releases/latest promote --take-back v1.0.1 --reason "$bad"
   check "take back: a failed read never moves Latest backwards" 'refused "cannot read the Latest release" && [[ $(latest) == v1.1.0 ]]'
   # A full release that never passed its gate counts nowhere.
-  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; set_state "(.releases[0].published_at) = (now - 90000 | floor | todate)"; promote v1.1.0
+  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; promote v1.1.0
   set_state '(.releases[] | select(.tag_name == "v1.0.1") | .body) = "<!-- under-test -->\nx\n<!-- /under-test -->\n"'; promote --take-back v1.1.0 --reason "$bad"
   check "take back: a version before it that somebody released by hand is passed over, and named" \
     '[[ $rc -eq 0 && $(latest) == v1.0.0 ]] && grep -q "v1.0.1 does not count" "$work/out" && rel v1.1.0 .body | grep -q "Use \[v1.0.0\]"'
@@ -320,8 +313,8 @@ taking_back() {
 
 two_at_once() {
   # Two people at once. The other one's work happens right before write N of this one.
-  two() { # v1.0.1 is tested and v1.1.0 is too, more than a day old
-    good; publish 1.1.0; tested 1.1.0; set_state '(.releases[] | select(.tag_name == "v1.1.0") | .published_at) = (now - 90000 | floor | todate)'
+  two() { # v1.0.1 is tested and v1.1.0 is too
+    good; publish 1.1.0; tested 1.1.0
     n=$(state .writes)
   }
   other() { printf '%s\n' "cd '$PWD'" "unset MEANWHILE; ci/release/promote.sh $* --repo o/r > '$FAKE/other.log' 2>&1" > "$FAKE/meanwhile"; }
@@ -426,7 +419,7 @@ old_answers() {
     check "old answers: $old after each write, and a take-back ends right" '[[ $rc -eq 0 && $(latest) == v1.0.0 && $(rel v1.0.1 .prerelease) == true ]]'
   done
   for old in 1 3 5; do
-    good; publish 1.1.0; tested 1.1.0; set_state '(.releases[] | select(.tag_name == "v1.1.0") | .published_at) = (now - 90000 | floor | todate)'
+    good; publish 1.1.0; tested 1.1.0
     n=$(state .writes); printf '%s\n' "cd '$PWD'" "unset MEANWHILE STALE; ci/release/promote.sh v1.1.0 --repo o/r > '$FAKE/other.log' 2>&1" > "$FAKE/meanwhile"
     MEANWHILE=$((n + 1)) STALE=$old promote v1.0.1
     check "old answers: $old of them while a second person promotes a newer version, which ends as Latest" '[[ $rc -eq 0 && -e "$FAKE/meanwhile-done" && $(latest) == v1.1.0 ]]'
@@ -438,7 +431,7 @@ old_answers() {
       '[[ $rc -eq 0 && -e "$FAKE/meanwhile-done" && $(latest) == v1.0.1 && $(state .writes) -eq $n ]]'
   done
   for old in 1 2 3 4; do # from the list of releases on, which is call 5 when another version is Latest
-    good; publish 1.1.0; tested 1.1.0; set_state '(.releases[] | select(.tag_name == "v1.1.0") | .published_at) = (now - 90000 | floor | todate)'
+    good; publish 1.1.0; tested 1.1.0
     promote v1.0.1; STALE=0 promote v1.1.0; echo "echo $old > '$FAKE/stale-reads'" > "$FAKE/meanwhile"; MEANWHILE_CALL=5 STALE=0 promote v1.0.1
     check "old answers: $old of them right after a newer version came out, and calling it for the older one leaves Latest alone" \
       '[[ $rc -eq 0 && -e "$FAKE/meanwhile-done" && $(latest) == v1.1.0 ]]'
@@ -461,7 +454,7 @@ not_released() {
   git revert --no-edit HEAD > /dev/null && git push -q origin main
   check "promote: a hold opened while the gate ran is seen before the write" 'refused "release-hold issues: 6" && [[ $(latest) == v1.0.0 && $(state .writes) -eq 14 ]]'
   # Latest is taken back after the gate compared the formats with it.
-  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; set_state "(.releases[0].published_at) = (now - 90000 | floor | todate)"; n=$(state .writes)
+  good; promote v1.0.1; publish 1.1.0; tested 1.1.0; n=$(state .writes)
   MEANWHILE_CALL=0 run ci/release/promotion-gate.sh --tag v1.1.0 --repo o/r; at=$(($(cat "$FAKE/calls") + 3)); rm -f "$FAKE/calls"
   printf '%s\n' "cd '$PWD'" "unset MEANWHILE_CALL; ci/release/promote.sh --take-back v1.0.1 --reason '$bad' --repo o/r > '$FAKE/other.log' 2>&1" > "$FAKE/meanwhile"
   MEANWHILE_CALL=$((at + 1)) promote v1.1.0
@@ -470,7 +463,7 @@ not_released() {
   promote v1.1.0
   check "promote: run again, it goes through" '[[ $rc -eq 0 && $(latest) == v1.1.0 ]]'
   # A version comes out and is taken back while the gate runs: Latest is the same before and after.
-  good; publish 1.1.0; tested 1.1.0; set_state "(.releases[0].published_at) = (now - 90000 | floor | todate)"
+  good; publish 1.1.0; tested 1.1.0
   printf '%s\n' "cd '$PWD'" "unset MEANWHILE_CALL; { ci/release/promote.sh v1.0.1 --repo o/r && ci/release/promote.sh --take-back v1.0.1 --reason '$bad' --repo o/r; } > '$FAKE/other.log' 2>&1" > "$FAKE/meanwhile"
   MEANWHILE_CALL=8 promote v1.1.0
   check "promote: a version that came out and was taken back meanwhile may be installed, so its formats count" \

@@ -212,7 +212,7 @@ before=$(versions_before)
 # The gate takes a while. What can change by a click is asked once more, right before the write, and the page last of all.
 require_no_hold
 require_newer "$tag"
-# The gate compared the wallet's formats with those versions. Another one can need the day's wait.
+# The gate compared the wallet's formats with those versions. Another one can have others, which the record would not name.
 now=$(baseline_of "$tag")
 [[ "$now" == "$baseline" ]] || die "the versions to compare with changed from '$baseline' to '$now' while the gate ran; run this again"
 release "$tag" > "$work/release.json" || die "cannot read the release $tag"
