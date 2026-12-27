@@ -1265,6 +1265,29 @@ fn purchases_of(rows: Vec<(String, Option<String>)>) -> HashMap<String, MovePurc
         .collect()
 }
 
+/// The scripts the wallet's moves to Core made for a payment pay: each is its
+/// move's alone. A record that does not read names none.
+pub(super) async fn payment_scripts(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<dashcore::ScriptBuf>, ShieldedError> {
+    let rows = scope(wallet);
+    let named = session
+        .appdb_op(move |db| db.settings_with_prefix_lossy(&rows, PURCHASE_PREFIX))
+        .await
+        .map_err(engine)?;
+    if named.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let network = session.vault().network();
+    let all = records(session, wallet).await?;
+    Ok((all.known.iter().map(|s| &s.record))
+        .filter(|r| r.purchase.is_some())
+        .filter_map(|r| pool::core_address(network, &r.address).ok())
+        .map(|a| a.script_pubkey())
+        .collect())
+}
+
 /// The transitions handed to the library of the moves made for the gift card
 /// order hashed `order`. One noted planned again took no notes: a later spend
 /// of them is another's. A record of theirs that does not read fails the call,

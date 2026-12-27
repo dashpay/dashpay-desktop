@@ -1309,6 +1309,73 @@ fn a_moves_unmined_payout_is_the_wallets_own_by_a_wrong_clock() {
     assert_eq!((awaited.at, purpose), (None, &shielded));
 }
 
+/// An older app finished a payment's move and wrote no link, with the clock a
+/// day ahead or right. Home knows the part whose Dash is in by the address the
+/// move's record names, at every read and once that record is gone, and lists
+/// the equal part on its way until that is in too.
+#[test]
+fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
+    use crate::platform::shielded_move::{RECORD_V, plan_tests::write_raw};
+    for ahead in [86_400, 0] {
+        let (_dir, engine, session, id) = engine_wallet();
+        let foreign = super::own_spend_disk_tests::foreign();
+        mined(&engine, &session, id, FUNDED_AT, vec![foreign]);
+        let to = fresh_address(&engine, &session, id);
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let appdb = &session.live().unwrap().appdb;
+        let set = |key: &str, value: Option<&str>| {
+            appdb.set_setting_durable(&scope, key, value).unwrap();
+        };
+        for part in [1, 2] {
+            own_withdrawal(&session, id, part, &to, UNLOCKED);
+        }
+        let rows = (appdb.settings_with_prefix(&scope, "shielded.history_row.")).unwrap();
+        assert_eq!(rows.len(), 2);
+        let at = (crate::events::unix_now() + ahead) * 1_000;
+        for (n, (key, row)) in (0..).zip(rows) {
+            let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+            row["created_at_ms"] = (at + n * 1_000).into();
+            set(&key, Some(&row.to_string()));
+        }
+        let listed = || {
+            let list = engine.block_on(session.dashpay(id).incoming_transfers());
+            (list.unwrap().into_iter().map(|t| t.id)).collect::<Vec<_>>()
+        };
+        let part = |n: u8| hex::encode([n; 32]);
+        let by_clock = match ahead {
+            0 => vec![part(2)],
+            _ => vec![part(1), part(2)],
+        };
+        mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 42));
+        assert_eq!(listed(), by_clock, "nothing but the clock");
+
+        let record = serde_json::json!({
+            "v": RECORD_V,
+            "id": "feed",
+            "to": "core",
+            "address": to.to_string(),
+            "createdAt": 1_796_400_000,
+            "steps": [{"credits": 1, "fee": 1, "notes": [], "noted": {"kind": "done"}}],
+            "tag": "00",
+        });
+        let s = Arc::clone(&session);
+        engine.block_on(async move { write_raw(&s, id, "feed", &record.to_string()).await });
+        assert_eq!(listed(), by_clock, "a move made for no payment");
+        let purchase = "shielded-move-purchase:0a:2000000:feed";
+        set(purchase, Some("1"));
+        for read in 1..=3 {
+            assert_eq!(listed(), [part(2)], "read {read}, {ahead} ahead");
+        }
+        set(purchase, None);
+        set("shielded-move:feed", None);
+        for read in 1..=2 {
+            assert_eq!(listed(), [part(2)], "its record is gone, read {read}");
+        }
+        mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 43));
+        assert!(listed().is_empty(), "both are in");
+    }
+}
+
 /// A removed wallet's moves go with it, also when it is added again.
 #[test]
 fn a_removed_wallets_moves_are_forgotten() {

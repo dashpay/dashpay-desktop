@@ -5,8 +5,9 @@
 //!
 //! Built at each read from the engine's own durable records of what this
 //! wallet started; nothing here signs, selects, holds or sends, and all it
-//! writes is a display mark ([`LANDED_PREFIX`]) and, from the dispatch hook,
-//! which payment a withdrawal is made for ([`PURCHASE_PREFIX`]).
+//! writes is display marks ([`LANDED_PREFIX`], [`FOR_PAYMENT_PREFIX`]) and,
+//! from the dispatch hook, which payment a withdrawal is made for
+//! ([`PURCHASE_PREFIX`]).
 //!
 //! **Routes.** Each entry is one record, by the id of the row that record
 //! already gives the screens:
@@ -111,6 +112,10 @@ use crate::{NetworkSession, WalletId};
 /// an unshield's rise. Display only: once landed it is never listed again,
 /// whatever later moves do to that balance or a restart forgets.
 const LANDED_PREFIX: &str = "incoming.landed.";
+
+/// A durable mark, per withdrawal's activity id, that it was made for a
+/// payment though no link says so ([`made_for_payments`]). Display only.
+const FOR_PAYMENT_PREFIX: &str = "incoming.for_payment.";
 
 /// Settings key prefix, in the wallet's local scope, of the
 /// payment a Shielded withdrawal was made for, by the order's hash and the
@@ -1014,6 +1019,32 @@ pub(crate) fn purchase_moves<'a>(
         .collect()
 }
 
+/// [`linked`], and those of `withdrawals` an older app made to finish a
+/// payment's move, which it links to nothing: known by the address, which no
+/// other move pays, while the move's record is kept, and by a mark
+/// ([`FOR_PAYMENT_PREFIX`]) from then on.
+async fn made_for_payments(
+    session: &NetworkSession,
+    wallet: WalletId,
+    withdrawals: &[OwnWithdrawal],
+) -> Result<HashSet<[u8; 32]>, CreditsError> {
+    let mut known = (linked(session, wallet).await).map_err(PlatformError::from)?;
+    let marked = marks(session, wallet, FOR_PAYMENT_PREFIX).await?;
+    known.extend((withdrawals.iter().map(|w| w.id)).filter(|id| marked.contains(&hex::encode(id))));
+    if withdrawals.iter().all(|w| known.contains(&w.id)) {
+        return Ok(known);
+    }
+    let paid = shielded_move::payment_scripts(session, wallet).await?;
+    let found: Vec<[u8; 32]> = (withdrawals.iter())
+        .filter(|w| !known.contains(&w.id) && paid.contains(&w.script))
+        .map(|w| w.id)
+        .collect();
+    let ids = found.iter().map(hex::encode).collect();
+    mark(session, wallet, FOR_PAYMENT_PREFIX, ids).await;
+    known.extend(found);
+    Ok(known)
+}
+
 /// `DashPay::incoming_transfers`: [`incoming`] over the stored records, the
 /// wallet's history, the cached Platform balances and the shielded passes.
 pub(crate) async fn read(
@@ -1039,7 +1070,7 @@ pub(crate) async fn read(
     let withdrawals: Vec<OwnWithdrawal> = (withdrawals.into_iter())
         .filter(|w| owned.contains(&w.script))
         .collect();
-    let linked = (linked(session, wallet_id).await).map_err(PlatformError::from)?;
+    let linked = made_for_payments(session, wallet_id, &withdrawals).await?;
     let cache = platform_moves::cached_balances(wallet, network).await;
     let done_shields: Vec<String> = (moves.iter())
         .filter(|m| m.kind == MoveKind::ToShielded && m.state == State::Done)
@@ -1085,35 +1116,46 @@ pub(super) async fn landed_marks(
     session: &NetworkSession,
     wallet: WalletId,
 ) -> Result<HashSet<String>, PlatformError> {
+    marks(session, wallet, LANDED_PREFIX).await
+}
+
+/// The ids marked under `prefix`.
+async fn marks(
+    session: &NetworkSession,
+    wallet: WalletId,
+    prefix: &'static str,
+) -> Result<HashSet<String>, PlatformError> {
     let scope = dw_appdb::local_scope(&wallet.to_string());
-    let marks = (session.appdb_op(move |db| db.settings_with_prefix(&scope, LANDED_PREFIX)))
+    let marks = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, prefix)))
         .await
         .map_err(PlatformError::from)?;
     Ok((marks.into_iter())
-        .filter_map(|(key, _)| Some(key.strip_prefix(LANDED_PREFIX)?.to_owned()))
+        .filter_map(|(key, _)| Some(key.strip_prefix(prefix)?.to_owned()))
         .collect())
 }
 
 /// Marks `ids` landed; one not written is decided again by the next read
 /// (a move to Shielded: after a restart, by a pass again, a brief overlap).
 pub(super) async fn mark_landed(session: &NetworkSession, wallet: WalletId, ids: Vec<String>) {
+    mark(session, wallet, LANDED_PREFIX, ids).await;
+}
+
+/// Marks `ids` under `prefix`; a failed write is only logged.
+async fn mark(session: &NetworkSession, wallet: WalletId, prefix: &'static str, ids: Vec<String>) {
     if ids.is_empty() {
         return;
     }
     let scope = dw_appdb::local_scope(&wallet.to_string());
     let written = session
         .appdb_op(move |db| {
-            let keys: Vec<String> = ids
-                .iter()
-                .map(|id| format!("{LANDED_PREFIX}{id}"))
-                .collect();
+            let keys: Vec<String> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
             let writes: Vec<(&str, Option<&str>)> =
                 keys.iter().map(|k| (k.as_str(), Some("1"))).collect();
             db.set_settings_durable(&scope, &writes)
         })
         .await;
     if let Err(e) = written {
-        tracing::warn!(wallet_id = %wallet, error = %e, "an incoming transfer's landed mark was not kept");
+        tracing::warn!(wallet_id = %wallet, error = %e, prefix, "an incoming transfer's mark was not kept");
     }
 }
 
