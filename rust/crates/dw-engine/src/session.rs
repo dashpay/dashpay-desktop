@@ -984,6 +984,7 @@ impl NetworkSession {
         // is swept when it is opened.
         let dropped_holds = {
             let (persister, appdb) = (Arc::clone(&persister), Arc::clone(&appdb));
+            let dir = data_dir.to_path_buf();
             let db_path = data_dir.join(WALLET_DB_FILE);
             let closed = unloaded.clone();
             tokio::task::spawn_blocking(move || {
@@ -993,6 +994,9 @@ impl NetworkSession {
                     .filter(|id| !closed.contains(id))
                     .map(WalletId)
                     .collect();
+                for wallet in &wallets {
+                    crate::mined_records::put_back_or_log(&persister, &appdb, &dir, *wallet);
+                }
                 crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &wallets)
             })
             .await??

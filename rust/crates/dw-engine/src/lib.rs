@@ -62,6 +62,7 @@ pub mod masternode_keys;
 pub mod masternodes;
 #[cfg(test)]
 mod mempool_sync_tests;
+mod mined_records;
 mod multiwallet;
 mod network;
 pub mod network_choice;

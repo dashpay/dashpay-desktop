@@ -19,10 +19,12 @@
 //! no headers at all ([`only_filters_are_left`]). They all go too.
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dashcore::BlockHash;
 use dw_fs::held_dir::{EntryKind, HeldDir};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use tokio::sync::watch;
@@ -189,6 +191,41 @@ fn only_filters_are_left(data_dir: &Path) -> io::Result<bool> {
         })
     };
     Ok(stored(&FILTERS)? && !stored(&HEADERS)?)
+}
+
+/// The headers saved at `heights`, each as its block's hash and time.
+pub(crate) fn saved_headers_at(
+    data_dir: &Path,
+    heights: &BTreeSet<u32>,
+) -> io::Result<BTreeMap<u32, (BlockHash, u32)>> {
+    let mut saved = BTreeMap::new();
+    let Some(folder) = hold(&data_dir.join(SPV_DIR).join(HEADERS.folder))? else {
+        return Ok(saved);
+    };
+    let wanted: BTreeSet<u32> = heights.iter().map(|h| h / HEADERS.per_file).collect();
+    for (number, name) in files(&folder)? {
+        let Some((start, last)) =
+            self::heights(&HEADERS, number).filter(|_| wanted.contains(&number))
+        else {
+            continue;
+        };
+        let Some(bytes) = read_file(&folder, &name)? else {
+            continue;
+        };
+        let Some((places, _)) = header_places(&bytes) else {
+            continue;
+        };
+        for &height in heights.range(start..=last) {
+            let place = (height - start) as usize;
+            if places[place] {
+                let header = &bytes[place * 112..][..112];
+                let time = u32::from_le_bytes(header[68..72].try_into().expect("4 bytes"));
+                let hash = BlockHash::from_slice(&header[80..]).expect("32 bytes");
+                saved.insert(height, (hash, time));
+            }
+        }
+    }
+    Ok(saved)
 }
 
 /// The first and the last height a file of `store` holds.
@@ -895,6 +932,23 @@ pub(crate) mod tests {
                 false => bytes
                     .extend([[0xff, 0xff, 0xff, 0x7f].as_slice(), &[0xff; 76], &[9; 32]].concat()),
             }
+        }
+        store(data_dir, &HEADERS, number, bytes);
+    }
+
+    /// The header file with the headers of `blocks`, each by its height, hash
+    /// and time, and no others.
+    pub(crate) fn write_headers_of(data_dir: &Path, blocks: &[(u32, BlockHash, u32)]) {
+        let number = blocks[0].0 / HEADERS.per_file;
+        let mut bytes = [[0xff, 0xff, 0xff, 0x7f].as_slice(), &[0xff; 76], &[9; 32]]
+            .concat()
+            .repeat(HEADERS.per_file as usize);
+        for (height, hash, time) in blocks {
+            assert_eq!(height / HEADERS.per_file, number);
+            let header = &mut bytes[(height % HEADERS.per_file) as usize * 112..][..112];
+            header.fill(0);
+            header[68..72].copy_from_slice(&time.to_le_bytes());
+            header[80..].copy_from_slice(hash.as_ref());
         }
         store(data_dir, &HEADERS, number, bytes);
     }
