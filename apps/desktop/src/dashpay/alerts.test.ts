@@ -53,6 +53,17 @@ describe("a registration's alert", () => {
     });
   });
 
+  it("names the armed username's own vote among several, and waits where only others are out for a vote", () => {
+    const status: DashPayStatus = { kind: "contestPending", identity: "id", label: "alice", endsAt: 5, votePollMs: null, others: [{ label: "wonder", endsAt: 6 }] };
+    expect(registrationAlert("wonder", status, undefined)?.body).toBe("The network is now voting on @wonder.");
+    expect(registrationAlert("alice", status, undefined)?.body).toBe("The network is now voting on @alice.");
+    expect(registrationAlert("satoshi", status, undefined)).toBeUndefined();
+    expect(registrationAlert("satoshi", status, ["bob"])).toBeUndefined();
+    // It still ends: with its own result while the others run on, or once no vote is open.
+    expect(registrationAlert("satoshi", status, ["satoshi"])?.title).toBe("Your username is ready");
+    expect(registrationAlert("satoshi", ready, ["bob"])?.title).toBe("Your username wasn't created");
+  });
+
   it("says the name was not created when the identity is ready without it, or none came", () => {
     const failed = { title: "Your username wasn't created", body: "@satoshi42 couldn't be registered. Open DashPay to see why and try again." };
     expect(registrationAlert("satoshi42", ready, [])).toEqual(failed);

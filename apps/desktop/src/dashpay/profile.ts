@@ -354,9 +354,9 @@ export function requestModel(
   switch (read?.state.kind) {
     case "won": {
       // The engine's proved result (a won state), never the tally; the instant name stays owned.
-      // A main name the user picked stays the main one.
-      const instantName = instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
-      const kept = instantName && (!fromMain || homographSafe(fromMain) === homographSafe(instantName)) ? instantName : null;
+      // A name the user picked stays the main one, so the switch is said only once the engine names the winner.
+      const switched = !main.namesUpdating && main.mainName !== null && homographSafe(main.mainName) === homographSafe(label);
+      const kept = switched && instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
       return { ...closed, state: "won", title: C.won.title(label), lines: [kept ? VOTE_COPY.wonMain(label, kept) : C.won.text], tally: tallyRows(read) };
     }
     case "lost":

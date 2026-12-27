@@ -293,7 +293,7 @@ describe("the request card (IOS-068, AND-071)", () => {
     const none = alice({ mainName: null, names: [] });
     const card = (instant: InstantInputs) =>
       homeCard(statusInputs({ status: { kind: "contestPending", identity: "AliceId", label: "al", endsAt: 5, votePollMs: null, others: [] }, main: none, instant }));
-    const won = (instant: InstantInputs) => requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice({ mainName: "al2", names: ["al2"] }), date, instant).lines;
+    const won = (instant: InstantInputs) => requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice({ mainName: "al", names: ["al", "al2"] }), date, instant).lines;
 
     expect(requestModel("al", 5, undefined, false, none, date, ON).instant).toBe(true);
     expect(card(ON)).toMatchObject({ action: { kind: "instantName" }, secondary: { kind: "votingInfo" } });
@@ -305,18 +305,19 @@ describe("the request card (IOS-068, AND-071)", () => {
   });
 
   it("vote won: the main name switches, said only on the engine's proved result, never a tally", () => {
-    const al2 = alice({ mainName: "al2", names: ["al2"] });
-    const won = requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, al2, date, ON);
-    // Another main name was picked: it stays the main one.
-    expect(requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice(), date, ON).lines).toEqual([PROFILE_COPY.request.won.text]);
-    expect(won.lines).toEqual(["“al” is now your main username. Your instant username “al2” stays yours too."]);
+    const wonWith = (main: Partial<IdentitySummary>) =>
+      requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice({ names: ["al", "al2"], ...main }), date, ON).lines;
+    expect(wonWith({ mainName: "al" })).toEqual(["“al” is now your main username. Your instant username “al2” stays yours too."]);
+    // The user picked the instant name or another one: it stays the main one.
+    for (const mainName of ["al2", "alice", null]) expect(wonWith({ mainName })).toEqual([PROFILE_COPY.request.won.text]);
+    expect(wonWith({ mainName: "al", namesUpdating: true })).toEqual([PROFILE_COPY.request.won.text]);
     // An open contest whose tally leads says nothing of winning.
     const leading = requestModel("al", 5, contest({ temporaryName: "al2", contenders: [{ identity: "AliceId", votes: 99, isSelf: true }] }), false, alice(), date, ON);
     expect(leading.state).toBe("open");
     expect(leading.lines.join(" ")).not.toContain("now your main username");
     // Without a temporary name, or where registration is not offered, the plain line.
-    expect(requestModel("al", 5, contest({ state: { kind: "won" } }), false, alice(), date, ON).lines).toEqual([PROFILE_COPY.request.won.text]);
-    expect(requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice(), date, OFF).lines).toEqual([
+    expect(requestModel("al", 5, contest({ state: { kind: "won" } }), false, alice({ mainName: "al" }), date, ON).lines).toEqual([PROFILE_COPY.request.won.text]);
+    expect(requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice({ mainName: "al" }), date, OFF).lines).toEqual([
       PROFILE_COPY.request.won.text,
     ]);
     // Lost: the instant name stays main; no prompt and no won line.
@@ -328,7 +329,7 @@ describe("the request card (IOS-068, AND-071)", () => {
     const main = alice({ mainName: "al2", names: ["al2"] });
     const open = requestModel("al", 5, contest({ temporaryName: "al2" }), false, main, date, instant);
     expect(open.temporary).toBeNull();
-    const won = requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, main, date, instant);
+    const won = requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, { ...main, mainName: "al" }, date, instant);
     expect(won.lines).toEqual([PROFILE_COPY.request.won.text]);
   });
 

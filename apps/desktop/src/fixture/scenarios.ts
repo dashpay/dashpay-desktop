@@ -3053,8 +3053,18 @@ const SCENARIOS = {
   "dashpay-instant-ok": (t) => withInstant(base(t), true),
   "dashpay-instant-transferred": (t) => withInstant(base(t), true, IDENTITY.mallory),
   "dashpay-instant-failed": (t) => withInstant(base(t), false),
-  /** The vote on "alice" won (the main name switches, "alice2" kept) or lost ("alice2" stays main). */
-  "dashpay-instant-won": (t) => withContest(withInstant(base(t), true), { kind: "won" }, "alice2"),
+  /** The vote on "alice" won (the main name switches, "alice2" kept; or the user picked "alice2",
+   * which stays main) or lost ("alice2" stays main). */
+  "dashpay-instant-won": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice" }));
+    return w;
+  },
+  "dashpay-instant-won-picked": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice2" }));
+    return w;
+  },
   "dashpay-instant-lost": (t) => withContest(withInstant(base(t), true), { kind: "lost", winner: IDENTITY.mallory }, "alice2"),
   /** The contest read before the status moved on: won (R3), lost to another user (R4), blocked (R5). */
   "dashpay-contest-won": (t) => withContest(contestPending(base(t), 1_900_000_000), { kind: "won" }),
