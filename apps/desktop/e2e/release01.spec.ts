@@ -4,7 +4,7 @@ import { seriousAxeViolations } from "./axe";
 import { contrast } from "./contrast";
 import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, moveFromPlatform, openTransfer, platformMoveWhy, selectWallet, THEMES, trackPageErrors, type Theme } from "./helpers";
 
-// The 0.1 release's renderer pieces on the fixture backend: the first-run notice, the network
+// The 0.1 release's renderer pieces on the fixture backend: Welcome, the network
 // choice, Export CSV, Show Masternodes, the Experimental label and Home's three-pool balance.
 // The rules are unit-tested (network/choice, format/homeBalance, history/exportCsv); here the
 // screens drive them. DW_SHOTS=<dir> also writes a screenshot of each state.
@@ -229,52 +229,24 @@ test.describe("balances", () => {
   }
 });
 
-test.describe("first-run notice", () => {
-  for (const theme of FUNCTIONAL_THEMES) {
-    test(`is shown once, then stays dismissed (${theme})`, async ({ page }) => {
-      const errors = await open(page, "pre-release-notice", theme);
-      const notice = page.getByTestId("pre-release-notice");
-      await expect(notice).toBeVisible();
-      await expect(notice).toContainText("DashPay Desktop is an early release");
-      await expect(notice).toContainText("No third-party security audit has been done. Use small amounts only.");
-      await expect(page.getByTestId("pre-release-dismiss")).toBeFocused();
-      expect(await seriousAxeViolations(page)).toEqual([]);
-      await shot(page, `${theme}-pre-release-notice`);
-      await page.getByTestId("pre-release-dismiss").click();
-      await expect(notice).toBeHidden();
-      await expect.poll(() => world(page, (w) => w.settings.ui.preReleaseNoticeDismissed)).toBe(true);
-      await expect(page.getByTestId("hero")).toBeVisible();
-      expect(errors).toEqual([]);
-    });
-  }
-
-  test("covers the Welcome screen: it keeps focus, and Welcome is inert until dismissed", async ({ page }) => {
-    await open(page, "no-wallet-first-run");
-    await expect(page.getByTestId("pre-release-notice")).toBeVisible();
-    await expect(page.getByTestId("pre-release-dismiss")).toBeFocused();
-    await expect(page.getByTestId("onboarding")).toHaveAttribute("inert", "");
-    await page.getByTestId("pre-release-dismiss").click();
-    await expect(page.getByTestId("onboarding")).not.toHaveAttribute("inert", "");
+test.describe("first run", () => {
+  test("opens Welcome with its title focused", async ({ page }) => {
+    const errors = await open(page, "no-wallet-mainnet");
+    const welcome = page.getByTestId("onboarding-welcome");
+    await expect(welcome).toBeVisible();
+    await expect(welcome.getByRole("heading", { level: 1 })).toBeFocused();
+    await expect(page.getByTestId("pre-release-notice")).toHaveCount(0);
     await expect(page.getByTestId("onboarding-create")).toBeEnabled();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
-  test("focuses the passphrase after the notice is dismissed", async ({ page }) => {
-    await open(page, "locked-first-run");
-    await expect(page.getByTestId("pre-release-notice")).toBeVisible();
-    await expect(page.getByTestId("lock-screen")).toHaveAttribute("inert", "");
-    await expect(page.getByTestId("lock-field")).not.toBeFocused();
-    await expect(page.getByTestId("pre-release-dismiss")).toBeFocused();
-    await page.keyboard.press("Enter");
+  test("focuses the passphrase when opening a locked wallet", async ({ page }) => {
+    await open(page, "locked");
     await expect(page.getByTestId("lock-field")).toBeFocused();
     await page.keyboard.type(FIXTURE_PASSPHRASE);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("lock-screen")).toHaveCount(0);
-  });
-
-  test("is not shown once it was dismissed", async ({ page }) => {
-    await open(page, "funded");
-    await expect(page.getByTestId("hero")).toBeVisible();
-    await expect(page.getByTestId("pre-release-notice")).toHaveCount(0);
   });
 });
 

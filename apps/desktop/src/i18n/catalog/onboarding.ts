@@ -390,11 +390,6 @@ export const onboarding = {
     bip39: "This wallet also uses a BIP39 passphrase. You need it with the recovery phrase to restore the wallet.",
     "bip39@mobile": "This wallet also needs your extra word. You need it with your recovery phrase to restore the wallet.",
   },
-  preRelease: {
-    title: "DashPay Desktop is an early release",
-    body: "No third-party security audit has been done. Use small amounts only.",
-    dismiss: "I understand",
-  },
   error: {
     generic: "Something went wrong.",
     withCode: "Something went wrong ({code}).",

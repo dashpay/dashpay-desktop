@@ -28,8 +28,7 @@ Per-build `main` releases and the rolling `continuous` release are not release a
 built: ad-hoc signed on macOS and unsigned on Windows, with attestations only. A pull-request build is only a
 CI artifact on its Actions run. It is not signed, not notarized and never published.
 
-An attestation proves **where and from what the file was built**. **No third-party security audit has been done.
-Use small amounts only.**
+An attestation proves **where and from what the file was built**.
 
 ## Check a file
 

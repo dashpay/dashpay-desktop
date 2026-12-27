@@ -1175,27 +1175,6 @@ const SCENARIOS = {
     for (const wallet of w.wallets) wallet.rows = wallet.rows.filter((r) => r.category !== "coinJoin");
     return w;
   },
-  /** The first run: the pre-release notice is up (the other scenarios start past it). */
-  "pre-release-notice": (t) => {
-    const w = base(t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run on a new install: no wallet, and the notice is up. */
-  "no-wallet-first-run": (t) => {
-    const w = base(t);
-    w.wallets = [];
-    w.phrases = {};
-    w.lock = { ...unlocked([]), state: "noVault", encrypted: false };
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run after the vault exists but settings.json does not: locked, the notice is up. */
-  "locked-first-run": (t) => {
-    const w = buildWorld("locked", t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
   /** A window started with `--network regtest` and a wallet: the choice only saves for the next start (row 74). */
   "network-pinned": (t) => {
     const w = base(t);
@@ -1203,7 +1182,7 @@ const SCENARIOS = {
     w.pending.networkChoice = { chosen: "mainnet", saved: true };
     return w;
   },
-  /** The first run on a new install, past the notice: no choice saved, so the window is on mainnet (row 74). */
+  /** The first run on a new install: no choice saved, so the window is on mainnet (row 74). */
   "no-wallet-mainnet": (t) => {
     const w = base(t);
     w.wallets = [];

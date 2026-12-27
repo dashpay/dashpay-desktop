@@ -19,8 +19,6 @@ Send Dash, pay contacts by username, and manage your wallets on macOS, Windows a
 
 DashPay Desktop brings the DashPay wallet from iOS and Android to the desktop. One recovery phrase holds your Dash wallet, your DashPay identity and contacts, your Shielded balance and your Platform addresses. On first run, the app asks which network to use (mainnet or testnet) before syncing anything. Dash Core (`dash-qt`) remains the power-user tool for running a node and advanced workflows; DashPay Desktop complements it with a wallet-first experience.
 
-> **No third-party security audit has been done. Use small amounts only.** Read the [1.0 release notes](docs/release/1.0.0-notes.md) for current limitations and features gated to test networks.
-
 ## Download
 
 Get the installer for your operating system from the [latest release](https://github.com/dashpay/dashpay-desktop/releases/latest), or browse [all releases](https://github.com/dashpay/dashpay-desktop/releases) for release candidates.
@@ -98,7 +96,7 @@ Keep separate wallets in one app, switch between them from the toolbar and choos
 - **Quick unlock:** With a passphrase-protected wallet, turn on Touch ID on a supported Mac or Windows Hello on a supported PC in **Settings → Security → Unlocking**. Each device approval covers one payment, including fees. Set the spending limit to 0 to use quick unlock only for opening the wallet.
 - **Encrypted backups:** Make an encrypted `.dwbackup` in **Settings → Backups** before upgrades. Automatic backups are on by default and keep the last 10 for each wallet; change how many to keep in **Settings → Backups → Automatic backups**. You can also import a Dash Core wallet here.
 - **Dash Core export:** **Settings → Advanced → Export for Dash Core** writes an unencrypted file (`wallet.dat`, `dumpwallet`, or `importdescriptors` JSON) containing private keys.
-- **Security status:** No third-party security audit has been done yet. Use small amounts only, and check the [1.0 release notes](docs/release/1.0.0-notes.md#off-on-mainnet-in-10) for features that stay off on mainnet.
+- **Mainnet limitations:** See [Off on mainnet in 1.0](docs/release/1.0.0-notes.md#off-on-mainnet-in-10) for features available on test networks.
 - **Verify downloads:** Every release file and `SHA256SUMS` carries a GitHub build attestation proving where and from what commit it was built (not that the code is safe). Verify both before installing:
 
 ```sh
