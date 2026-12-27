@@ -123,11 +123,11 @@ for (const theme of THEMES) {
 }
 
 for (const pool of ["platform", "shielded"] as const) {
-  test(`${pool}: save, reopen and remove a request for the selected address`, async ({ page }) => {
+  test(`${pool}: save, reopen and remove a request for the selected balance`, async ({ page }) => {
     await open(page, "light");
     await page.getByTestId("request-label").fill("Draft rent");
     await pick(page, pool);
-    const address = (await page.getByTestId(`${pool}-receive-address`).textContent())!.trim();
+    const shown = (await page.getByTestId(`${pool}-receive-address`).textContent())!.trim();
     if (pool === "platform") await expect(page.getByTestId("platform-receive-warning")).toContainText("cannot pay this address");
     else await expect(page.getByTestId("request-include-username")).toHaveCount(0);
     expect(await seriousAxeViolations(page)).toEqual([]);
@@ -136,6 +136,10 @@ for (const pool of ["platform", "shielded"] as const) {
     await page.getByTestId("request-message").fill("May");
     await expect(page.getByTestId("request-create")).toBeEnabled();
     await page.getByTestId("request-create").click();
+    // A Shielded request takes an address of its own, as a Dash one does; Platform has one address.
+    const address = (await page.getByTestId("request-address").locator(".copy-value").innerText()).trim();
+    expect(address === shown).toBe(pool === "platform");
+    expect(address).toMatch(/^tdash1/);
     const uri = `dash:${address}?amount=0.25&label=Draft%20rent&message=May`;
     await expect(page.getByTestId("request-uri")).toContainText(uri);
     await expect(page.getByTestId("request-qr")).toBeVisible();
@@ -191,6 +195,54 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(errors).toEqual([]);
   });
 }
+
+// The Shielded card is Dash's card with another address (Pasta, 2026-12-27): a title, the code, the address and the
+// same three buttons, with nothing about tokens or balances around them.
+test("the Shielded card is Dash's card: the same buttons in the same places, and no other text", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-receive").click();
+  await expect(page.getByTestId("receive-qr")).toBeVisible();
+  const card = (id: string) =>
+    page.getByTestId(id).evaluate((el) => ({
+      text: [...el.children].filter((c) => !c.querySelector("svg, canvas, img") && !c.matches("svg, canvas, img, [data-testid$=address], .card-title")).map((c) => (c as HTMLElement).innerText),
+      buttons: [...el.querySelectorAll("button")].map((b) => ({ name: b.textContent, x: Math.round(b.getBoundingClientRect().x), height: b.getBoundingClientRect().height })),
+      parts: [...el.children].length,
+    }));
+  const dash = await card("receive-card");
+  await page.getByTestId("shielded-receive-open").click();
+  await expect(page.getByTestId("shielded-receive-copy-uri")).toBeEnabled();
+  const shielded = await card("shielded-receive-section");
+  expect(shielded).toEqual(dash);
+  expect(shielded.buttons.map((b) => b.name)).toEqual(["Copy address", "Copy link", "New address"]);
+});
+
+test("Shielded's New address changes the code, the address and the link; a refusal says so and keeps them", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void ((window as unknown as { __copied: string }).__copied = t) } });
+  });
+  const copied = () => page.evaluate(() => (window as unknown as { __copied: string }).__copied);
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-receive").click();
+  await page.getByTestId("shielded-receive-open").click();
+  const address = page.getByTestId("shielded-receive-address");
+  const own = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.address);
+  await expect(address).toHaveText(own);
+  await page.getByTestId("shielded-receive-new-address").click();
+  await expect(address).not.toHaveText(own);
+  const fresh = (await address.textContent())!;
+  await expect(page.getByTestId("shielded-receive-qr")).toHaveAccessibleName(new RegExp(fresh));
+  await page.getByTestId("shielded-receive-copy").click();
+  await expect.poll(copied).toBe(fresh);
+  await page.getByTestId("shielded-receive-copy-uri").click();
+  await expect.poll(copied).toBe(`dash:${fresh}`);
+  await page.getByTestId("receive-select-dash").click();
+  await page.getByTestId("shielded-receive-open").click();
+  await expect(address).toHaveText(fresh);
+  await page.evaluate(() => window.__dwFixture!.fail("shielded_new_address", "none"));
+  await page.getByTestId("shielded-receive-new-address").click();
+  await expect(page.getByTestId("shielded-receive-section").getByRole("alert")).toBeVisible();
+  await expect(address).toHaveText(fresh);
+});
 
 // Receive in Shielded while the first scan runs shows the address with the scan's progress; while the
 // viewing key waits for a full unlock it says so with no address, and its Unlock binds the key.

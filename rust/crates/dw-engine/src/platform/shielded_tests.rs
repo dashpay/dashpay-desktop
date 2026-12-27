@@ -7407,6 +7407,39 @@ fn the_facade_shows_the_mobile_wallets_address_for_the_abandon_wallet() {
     assert_eq!(address.account, 0);
 }
 
+#[test]
+fn a_new_address_is_another_one_of_the_same_account() {
+    use super::journal_tests::{ABANDON_12, Recorder, engine};
+    use super::topup_tests::options;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), Arc::new(Recorder::default()));
+    let s = engine
+        .block_on(engine.open_network(DashNetwork::Mainnet, options()))
+        .unwrap();
+    engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+    let wallet = engine
+        .block_on(s.import_wallet(
+            Zeroizing::new(ABANDON_12.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    let dp = s.dashpay(wallet);
+    let fresh = [(); 2].map(|()| engine.block_on(dp.shielded_new_address()).unwrap());
+    assert_ne!(fresh[0].address, fresh[1].address);
+    for new in &fresh {
+        assert_ne!(new.address, ABANDON_MAINNET);
+        assert_eq!(new.account, 0);
+        assert!(new.address.starts_with("dash1z"));
+        let parsed = dpp::address_funds::OrchardAddress::from_bech32m_string(&new.address);
+        let raw = parsed.unwrap().to_raw_bytes().to_vec();
+        let owned = engine.block_on(pool::owns_shielded_address(&s, wallet, &[], raw));
+        assert_eq!(owned.unwrap(), Some(true));
+    }
+    let default = engine.block_on(dp.shielded_receive_address()).unwrap();
+    assert_eq!(default.address, ABANDON_MAINNET);
+}
+
 /// The shipped switch is on for mainnet and testnet. Devnet and regtest stay
 /// off because they are not release networks.
 #[test]

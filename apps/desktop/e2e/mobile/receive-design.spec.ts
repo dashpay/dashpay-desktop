@@ -127,6 +127,17 @@ test("New address shows another address at once", async ({ page }) => {
   await expect.poll(() => address(page)).not.toBe(before);
 });
 
+test("New address on Shielded shows another address at once", async ({ page }) => {
+  await openReceive(page);
+  await page.getByTestId("shielded-receive-open").tap();
+  const shown = page.getByTestId("shielded-receive-address-text");
+  await expect(shown).toBeVisible();
+  const before = (await shown.textContent())!;
+  await page.getByTestId("shielded-receive-new-address").tap();
+  await expect(shown).not.toHaveText(before);
+  expect(await horizontalOverflow(page)).toEqual([]);
+});
+
 test("a request is a row that opens its code, Share and Remove; both state its amount to the duff", async ({ page }) => {
   await openReceive(page);
   await page.getByTestId("request-fold").tap();

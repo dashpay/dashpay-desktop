@@ -82,6 +82,8 @@ export interface ShieldedWorld {
   /** `false`: this build cannot spend from Shielded, so a send or unshield refuses `platform.unavailable`. Unset: it can. */
   spendsAvailable?: boolean;
   address: string;
+  /** How many times New address was asked for one. */
+  newAddresses?: number;
   pendingShields: PendingShield[];
   activity: ShieldedActivity[];
   next: SpendResult;
@@ -141,6 +143,12 @@ export interface ShieldedWorld {
   purchases?: (PurchaseIntent & { activity: string; address: string; at: number; brings: number; arrived?: boolean; maybePaid?: boolean })[];
   /** Every quote of a move out of the pool is refused so, as the engine refuses one (its code and data). */
   quoteRefusal?: { code: string; data?: unknown };
+}
+
+/** Another address of the wallet's Shielded balance, a different one each time. */
+export function newShieldedAddress(s: ShieldedWorld): string {
+  s.newAddresses = (s.newAddresses ?? 0) + 1;
+  return s.address.slice(0, -1) + "qpzry9x8gftvdw0"[s.newAddresses % 15];
 }
 
 /** A move of several transitions as the fixture keeps it. */
@@ -1149,6 +1157,12 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     // The viewing key's address: it reads once bound, before the first scan ends.
     if ((s.account ?? "bound") !== "bound") raise(SHIELDED_CODES.notSynced, "the fixture account's viewing key is not bound");
     return { address: s.address, account: 0 };
+  },
+  shielded_new_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
+    refuseSpendsOff(ctx, walletId, "shielded_new_address");
+    const s = shieldedOf(ctx, walletId, "shielded_new_address");
+    if ((s.account ?? "bound") !== "bound") raise(SHIELDED_CODES.notSynced, "the fixture account's viewing key is not bound");
+    return { address: newShieldedAddress(s), account: 0 };
   },
   // A new move into the pool is the engine's `keyset_closed` refusal where this build cannot spend from it; `resume_shield` is not.
   shield_quote: ({ walletId, amount }: { walletId: string; amount: FundAmount }, ctx: Ctx) => {

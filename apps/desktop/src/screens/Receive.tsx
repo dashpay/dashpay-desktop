@@ -37,7 +37,7 @@ import { showingPaymentsTo, useLookupPending, useReceived } from "../payments/re
 import { receivedText, seenText } from "./notifications/Received";
 import { useSettled } from "../payments/settled";
 import { shortAddress } from "../format/tx";
-import { WalletTokens } from "./dashpay/TokensCard";
+import { shieldedAddressLength } from "../shielded/addressLength";
 import { parseDisplayUnitAmount } from "./pay/externalAmount";
 import { Page } from "./Routes";
 import { useShieldedReceiveContent } from "./ShieldedSheet";
@@ -96,9 +96,9 @@ function Room({ children }: { children: ReactNode }) {
   );
 }
 
-/** Dash's and Platform's room: the address line, the buttons and the note. */
-function AddressRoom({ actions, note, verify = false }: { actions: string[]; note?: string; verify?: boolean }) {
-  const line = <p className="address-full">{"\u00a0"}</p>;
+/** The room of an address to come: its line, the buttons and the note. */
+function AddressRoom({ actions, note, verify = false, address = "\u00a0", children }: { actions: string[]; note?: string; verify?: boolean; address?: string; children?: ReactNode }) {
+  const line = <p className="address-full">{address}</p>;
   return (
     <Room>
       {verify ? <div className="receive-address-line">{line}<span className="receive-verify" /></div> : line}
@@ -106,6 +106,7 @@ function AddressRoom({ actions, note, verify = false }: { actions: string[]; not
         {actions.map((label, i) => <DashButton key={i} variant="tintedBlue" tabIndex={-1}>{label}</DashButton>)}
       </div>
       {note && <p className="receive-note field-hint">{note}</p>}
+      {children}
     </Room>
   );
 }
@@ -349,15 +350,20 @@ function useDashReceiveContent(walletId: string, network: NetworkInfo) {
       )}
     </>,
     /** A phone's row under the card: another address, for a payer who should not see the last one. */
-    rows: shown && (!current.isError || fresh) ? (
-      <button type="button" className="fold-row ph-item ph-row is-new-address" data-testid="receive-new-address" onClick={() => void newAddress()}>
-        <RowIcon name="sync" />
-        <span className="fold-row-text ph-item-title ph-stack">
-          <span className="fold-row-title">{t("receive.dash.newAddress")}</span>
-        </span>
-      </button>
-    ) : null,
+    rows: shown && (!current.isError || fresh) ? <NewAddressRow testId="receive-new-address" onClick={() => void newAddress()} /> : null,
   };
+}
+
+function NewAddressRow({ testId, onClick }: { testId: string; onClick: () => void }) {
+  const t = useT();
+  return (
+    <button type="button" className="fold-row ph-item ph-row is-new-address" data-testid={testId} onClick={onClick}>
+      <RowIcon name="sync" />
+      <span className="fold-row-text ph-item-title ph-stack">
+        <span className="fold-row-title">{t("receive.dash.newAddress")}</span>
+      </span>
+    </button>
+  );
 }
 
 /** A payment to the code on show, said on the code (a phone): the amount, its value, then the next address.
@@ -1066,50 +1072,55 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
   const platformOff = addressSendsOff(platform.data);
   const platformContent = usePlatformReceiveContent(walletId, network, pool === "platform", platformOff);
   const shieldedContent = useShieldedReceiveContent(walletId, network, pool === "shielded");
-  const shieldedTokens = shieldedContent.ready && (
-    <>
-      <div className="receive-note field-hint" data-testid="shielded-token-hint">{t("receive.shielded.tokenHint")}</div>
-      <WalletTokens walletId={walletId} network={network} receive />
-    </>
-  );
   const shieldedAddress = shieldedContent.address;
   const content = pool === "dash" ? dashContent : pool === "platform" ? platformContent : {
-    ready: shieldedContent.ready,
+    ready: shieldedAddress !== null,
     reading: shieldedContent.loading,
     before: <>
       <h2 id="receive-address-title" className="card-title">{t("receive.shielded.title")}</h2>
       {!compact && shieldedContent.loading ? (
         <>
           <QrPlaceholder size={QR_SIDE} testId="shielded-receive-loading" label={shieldedContent.loadingLabel} showLabel />
-          <Room>
-            {shieldedContent.addressRoom}
-            <div className="receive-note field-hint">{shieldedContent.text}</div>
-            <div className="receive-note field-hint">{t("receive.shielded.tokenHint")}</div>
-            <DashButton variant="tintedBlue" size="small" tabIndex={-1}>{t("tokens.manage")}</DashButton>
-          </Room>
+          <AddressRoom address={"0".repeat(shieldedAddressLength(network.kind))} actions={[t("receive.copyAddress"), t("receive.dash.copyLink"), ...(device.info.capabilities.share ? [t("receive.share")] : []), t("receive.dash.newAddress")]}>
+            {shieldedContent.scanRoom}
+          </AddressRoom>
         </>
       ) : shieldedContent.before}
     </>,
-    after: compact && shieldedAddress ? (
-      // A phone draws the Shielded address as Dash's: whole, a tap copies it, Share under it.
+    after: shieldedAddress && (
       <>
-        <AddressCopy address={shieldedAddress} testId="shielded-receive-copy" addressTestId="shielded-receive-address-text" />
-        <StatusSlot />
-        <div className="receive-primary">
-          <ShareButton
-            testId="shielded-receive-share"
-            title={t("receive.shielded.title")}
-            text={shieldedAddress}
-            primary
-          />
-        </div>
-        <div className="receive-shielded-rest">{shieldedContent.after}</div>
-      </>
-    ) : (
-      <>
-        {shieldedContent.after}
-        {shieldedContent.ready && <div className="receive-note field-hint">{shieldedContent.text}</div>}
-        {shieldedTokens}
+        {compact ? (
+          // A phone draws the Shielded address as Dash's: whole, a tap copies it, Share under it.
+          <>
+            <AddressCopy address={shieldedAddress} testId="shielded-receive-copy" addressTestId="shielded-receive-address-text" />
+            <StatusSlot />
+            <div className="receive-primary">
+              <ShareButton testId="shielded-receive-share" title={t("receive.shielded.title")} text={shieldedAddress} primary />
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="address-full" data-testid="shielded-receive-address">{shieldedAddress}</p>
+            <div className="card-actions">
+              <CopyDashButton variant="tintedBlue" data-testid="shielded-receive-copy" text={shieldedAddress}>
+                {t("receive.copyAddress")}
+              </CopyDashButton>
+              <CopyDashButton variant="tintedBlue" data-testid="shielded-receive-copy-uri" disabled={!shieldedContent.link} why={t("receive.dash.linkNotReady")} text={shieldedContent.link ?? null}>
+                {t("receive.dash.copyLink")}
+              </CopyDashButton>
+              <ShareButton testId="shielded-receive-share" title={t("receive.shielded.title")} text={shieldedContent.link ?? shieldedAddress} />
+              <DashButton variant="tintedBlue" data-testid="shielded-receive-new-address" onClick={() => void shieldedContent.newAddress()}>
+                {t("receive.dash.newAddress")}
+              </DashButton>
+            </div>
+          </>
+        )}
+        {shieldedContent.problem && (
+          <p className="form-problem" role="alert">
+            {shieldedContent.problem}
+          </p>
+        )}
+        {shieldedContent.scan}
       </>
     ),
   };
@@ -1139,6 +1150,7 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
             )}
           </FoldOnPhone>
           {pool === "dash" && <CompactOnly>{dashContent.rows}</CompactOnly>}
+          {pool === "shielded" && shieldedAddress && <CompactOnly><NewAddressRow testId="shielded-receive-new-address" onClick={() => void shieldedContent.newAddress()} /></CompactOnly>}
           </InsetGroup>
         </div>
       </div>

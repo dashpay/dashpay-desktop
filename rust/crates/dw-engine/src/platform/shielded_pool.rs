@@ -1348,7 +1348,8 @@ pub(crate) async fn history(
         None
     };
     if sends {
-        mark_sends_to_self(&mut entries, lib.address().await, notes.as_deref());
+        let own = own_payees(lib, &entries).await;
+        mark_sends_to_self(&mut entries, &own, notes.as_deref());
     }
     let recorded: HashSet<[u8; 32]> = (entries.iter())
         .filter(|e| !scanned(e))
@@ -1427,20 +1428,40 @@ async fn with_kept_rows(
     rows
 }
 
+/// The addresses `entries` were sent to that are the wallet's own, at any
+/// diversifier.
+async fn own_payees(
+    lib: &impl ShieldedLib,
+    entries: &[ShieldedActivityEntry],
+) -> HashSet<[u8; 43]> {
+    let payees: HashSet<[u8; 43]> = (entries.iter())
+        .filter(|e| e.kind == Kind::Sent)
+        .filter_map(|e| e.counterparty.as_deref()?.try_into().ok())
+        .collect();
+    let mut own = HashSet::new();
+    for payee in payees {
+        if lib.owns_address(payee).await == Some(true) {
+            own.insert(payee);
+        }
+    }
+    own
+}
+
 /// Marks each send to the wallet's own shielded address a self-transfer:
-/// one to its default `address`, or one whose outputs are all notes of the
-/// wallet (`notes`; a diversified address of its own). Only the fee left
-/// the balance. Display only.
+/// one to an address of `own_payees`, or one whose outputs are all notes of
+/// the wallet (`notes`). Only the fee left the balance. Display only.
 pub(super) fn mark_sends_to_self(
     entries: &mut [ShieldedActivityEntry],
-    address: Option<[u8; 43]>,
+    own_payees: &HashSet<[u8; 43]>,
     notes: Option<&[ShieldedNote]>,
 ) {
     let own: HashSet<[u8; 32]> = notes.unwrap_or_default().iter().map(|n| n.cmx).collect();
     for e in entries.iter_mut().filter(|e| e.kind == Kind::Sent) {
-        let to_default = address.is_some_and(|a| e.counterparty.as_deref() == Some(&a[..]));
+        let to_own = (e.counterparty.as_deref())
+            .and_then(|to| to.try_into().ok())
+            .is_some_and(|to: [u8; 43]| own_payees.contains(&to));
         let all_own = !e.note_cmxs.is_empty() && e.note_cmxs.iter().all(|c| own.contains(c));
-        if to_default || all_own {
+        if to_own || all_own {
             e.direction = Direction::SelfTransfer;
         }
     }
@@ -6048,8 +6069,22 @@ pub(crate) async fn bound_address(pw: &PwLib) -> Option<ShieldedAddress> {
         return None;
     }
     let raw = pw.wallet.shielded_default_address(SHIELDED_ACCOUNT).await?;
-    let address = OrchardAddress::from_raw_bytes(&raw).ok()?;
-    Some(ShieldedAddress {
+    shown_address(pw, &raw).ok()
+}
+
+/// A fresh address of the bound account, at a random diversifier.
+pub(crate) async fn new_address(pw: &PwLib) -> Result<ShieldedAddress, ShieldedError> {
+    let raw = (pw.wallet.shielded_fresh_address(SHIELDED_ACCOUNT).await)
+        .map_err(PlatformError::from)?
+        .ok_or_else(|| ShieldedError::not_synced(Wait::Account))?;
+    shown_address(pw, &raw)
+}
+
+fn shown_address(pw: &PwLib, raw: &[u8; 43]) -> Result<ShieldedAddress, ShieldedError> {
+    let address = OrchardAddress::from_raw_bytes(raw).map_err(|e| PlatformError::Internal {
+        detail: e.to_string(),
+    })?;
+    Ok(ShieldedAddress {
         address: address.to_bech32m_string(pw.session.vault.network()),
         account: SHIELDED_ACCOUNT,
     })

@@ -789,6 +789,19 @@ impl DashPay {
         .await
     }
 
+    /// Another address of the same shielded account, new on every call, for
+    /// a payer who should not see the last one. A scan finds what is paid to
+    /// it as it does the default address, a restore's from the phrase alone
+    /// included, so nothing is stored. The refusals of
+    /// [`Self::shielded_receive_address`].
+    pub async fn shielded_new_address(&self) -> Result<ShieldedAddress, ShieldedError> {
+        self.shielded_receive_address().await?;
+        pool::on_wallet(&self.session, self.wallet_id, |_, pw| async move {
+            pool::new_address(&pw).await
+        })
+        .await
+    }
+
     /// What moving `amount` of the Core balance into the pool costs and
     /// buys, with the refusals of [`Self::shield_from_core`].
     pub async fn shield_quote(&self, amount: FundAmount) -> Result<ShieldQuote, ShieldedError> {
