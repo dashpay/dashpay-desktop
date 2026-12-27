@@ -288,6 +288,52 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       `curl -sL https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json | jq .version`.
 - [ ] The previous stable release (1.0 or later), installed as an AppImage, finds the update in Settings ▸ About ▸
       Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows, by hand).
+### Before a stable release becomes Latest
+
+The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
+wallet. `ci/release/promotion-gate.sh` asks for its result when a stored format of the wallet changed, and names the
+versions to start from: Latest, and versions that were taken back after it, because copies of those stay installed.
+Go through the plan once for each of them. If no format changed, or no version is out yet, the gate doesn't ask.
+
+Run it on testnet with the final files. It ends when every step has passed, not after a set time. It can start as soon
+as the tag's build is done, because the Linux files don't change afterwards.
+
+- [ ] 1. In the old version, make a wallet with a payment received and one sent, a DashPay username, a contact and a
+      Shielded balance, and a second wallet with a payment. Lock a coin, label an address, make a payment request and
+      change a setting. Note all of it with the balances and the Activity rows, and make a backup. Keep a copy of the
+      data folder.
+- [ ] 2. Open the same data with the new version. It unlocks with the same passphrase, says it is up to date, and shows
+      the same balances (Dash, Platform and Shielded), Activity rows, username, contact, locked coin, label, payment
+      request and setting.
+- [ ] 3. Quit and start again during the first start after the update, while it syncs and right after it has caught up,
+      and once more after ending it with `kill -9` during the sync. Balances and Activity stay the same each time.
+- [ ] 4. Close the second wallet and open it again. Its balance and Activity stay the same.
+- [ ] 5. Send a payment and receive one. Both show in Activity and are confirmed.
+- [ ] 6. Send a payment in the old version, quit before it is in a block, and update. It shows once and is confirmed.
+- [ ] 7. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
+- [ ] 8. Copy a data folder that the new version has used, and open the copy with the old version. Write down what
+      happens. It doesn't have to work, but the release notes say so if it doesn't.
+- [ ] 9. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
+      show.
+
+A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
+one.
+
+When every step has passed and the version is published, check that the files you tested have the checksums in its
+`SHA256SUMS`. Then write the result in an issue or a comment of this repository, with an account that can write to it:
+the systems, the date, what step 8 showed, and which steps did not run on which system. It is public, so leave out
+addresses and anything about your own wallets. Add this line for each version you started from; the gate prints it with
+the checksum filled in:
+
+```text
+Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <SHA-256 of SHA256SUMS>
+```
+
+Give its address to `ci/release/ship.sh` or `ci/release/promote.sh` as `--plan-result URL`. The gate checks the line, the
+checksum and the author's access, and the release page links the result.
+
+### Once it is Latest
+
 - [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
 
 ## 8. Rollback

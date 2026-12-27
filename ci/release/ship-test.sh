@@ -166,6 +166,29 @@ SH
     'says 11 "approval of the second account" && [[ $(last release-sign-stable.yml .inputs.windows_sig_ref) == "" ]]'
 }
 
+test_plan() {
+  echo 'const FORMAT: u32 = 2;' > rust/crates/dw-app/format.rs
+  git add rust && git commit -q -m "another stored format" && git push -q origin main
+  new=$(git rev-parse HEAD)
+  local url=https://github.com/o/r/pull/9#issuecomment-500
+  to_apps; ended macos-qa.yml success; ended rc-smoke.yml success; ended linux-smoke.yml success; ship
+  check "with a changed stored format it stops for the test plan, and says what to write" \
+    'says 11 "v1.0.1 needs the result of its test plan" && grep -qF "Test plan passed: v1.0.0 to v1.0.1, SHA256SUMS $(sha256sum < "$FAKE/SHA256SUMS" | cut -d" " -f1)" "$work/out" && [[ $(latest) == v1.0.0 ]]'
+  ship --wait
+  check "so does --wait" 'says 11 "v1.0.1 needs the result of its test plan" && [[ $(latest) == v1.0.0 ]]'
+  ship --plan-result "$url"
+  check "a result that cannot be read is no result" 'says 11 "cannot read --plan-result" && [[ $(latest) == v1.0.0 ]]'
+  set_state ".people = {tester: \"write\"} | .texts[\"500\"] = {user: {login: \"tester\"}, body: \"Test plan passed: v1.0.0 to v1.0.1, SHA256SUMS $(sha256sum < "$FAKE/SHA256SUMS" | cut -d' ' -f1)\"}"
+  set_state '.issues["release-hold"] = [{number: 7}]'; ship --plan-result "$url"
+  check "a hold is a hold, with a result too" 'says 1 "release-hold issues: 7" && [[ $(latest) == v1.0.0 ]]'
+  set_state '.issues = {} | (.runs["linux-smoke.yml"] | last).status = "in_progress" | (.runs["linux-smoke.yml"] | last).conclusion = ""'
+  mkdir "$work/tools" # between two calls of --wait, every run ends
+  printf '%s\n' '#!/usr/bin/env bash' 'jq ".runs |= map_values(map(if .status == \"completed\" then . else .status = \"completed\" | .conclusion = \"success\" end))" "$FAKE/state.json" > "$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"' > "$work/tools/sleep"
+  chmod +x "$work/tools/sleep"
+  PATH="$work/tools:$PATH" ship --wait --plan-result "$url"
+  check "--plan-result survives --wait's next call, and the version comes out" 'says 0 "v1.0.1 is released, and v1.0.0 updates to it" && [[ $(latest) == v1.0.1 ]]'
+}
+
 # --- what goes wrong
 before_release() {
   fresh; ship --commit "$new"; build completed '"failure"'; ship
@@ -441,7 +464,7 @@ group() { # group NAME
   exit "$fail"
 }
 pids=()
-groups=(way azure_way before_release after_publishing others one_bad_answer one_bad_answer_later no_answer somebody_else two_at_once feed signature_step)
+groups=(way azure_way test_plan before_release after_publishing others one_bad_answer one_bad_answer_later no_answer somebody_else two_at_once feed signature_step)
 for g in "${groups[@]}"; do
   (group "$g") > "$base/$g.out" 2>&1 &
   pids+=($!)
