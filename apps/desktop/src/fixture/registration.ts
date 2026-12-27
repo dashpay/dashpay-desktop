@@ -33,6 +33,7 @@ import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
 import { FIXTURE_NOW, secs } from "./wallet";
+import { openVotes, voteOn } from "../dashpay/status";
 
 /** names.rs `MIN_LENGTH` and `MAX_LENGTH` (DP1-03's cap below DPNS's 63). */
 const MIN_LENGTH = 3;
@@ -191,8 +192,8 @@ function validLabel(label: string): UsernameCheck {
 function availability(dp: DashPayWorld, label: string, network: NetworkKind = "testnet"): NameAvailability {
   const check = checkUsername(label);
   if (!check.valid) return { kind: "invalid", rules: check.rules.filter((r) => !r.passed).map((r) => r.rule) };
-  const own = dp.status;
-  if (own.kind === "contestPending" && homographSafe(own.label) === check.normalized) return { kind: "contestOpen", endsAt: own.endsAt, contenders: 1, joinable: true };
+  const own = voteOn(dp.status, label);
+  if (own) return { kind: "contestOpen", endsAt: own.endsAt, contenders: 1, joinable: true };
   if (dp.blockedNames?.includes(check.normalized)) return { kind: "locked" };
   if (dp.closedVotes?.includes(check.normalized)) return { kind: "contestOpen", endsAt: null, contenders: 1, joinable: false };
   const closes = dp.openVotes?.[check.normalized];
@@ -967,8 +968,8 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       if (known.kind === "locked") throw fail("name.locked", "name locked");
       checkVoteOpen(dp, label, ctx.world.launch.network.kind);
       // names.rs `registration_step`: a contest the identity is in is answered, at no charge.
-      if (dp.status.kind === "contestPending" && dp.status.identity === identity && homographSafe(dp.status.label) === check.normalized)
-        return { kind: "contestStarted", endsAt: dp.status.endsAt };
+      const running = dp.status.kind === "contestPending" && dp.status.identity === identity ? voteOn(dp.status, label) : undefined;
+      if (running) return { kind: "contestStarted", endsAt: running.endsAt };
       const me = dp.identities.find((i) => i.identity === identity)!;
       const cost = registerNameCredits(label);
       if (BigInt(me.balance ?? "0") < cost)
@@ -979,7 +980,8 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       if (check.contested) {
         const endsAt = secs(FIXTURE_NOW) + CONTEST_SECS;
         dp.identities = dp.identities.map((i) => (i.identity === identity ? { ...i, balance: nextBalance } : i));
-        if (me.isMain) dp.status = { kind: "contestPending", identity, label, endsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 };
+        if (me.isMain && dp.status.kind === "contestPending") dp.status = { ...dp.status, others: [...dp.status.others, { label, endsAt }] };
+        else if (me.isMain) dp.status = { kind: "contestPending", identity, label, endsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] };
         ctx.emit({ kind: "platform", network, walletId, change: { domain: "names" } });
         ctx.emit({ kind: "platform", network, walletId, change: { domain: "identities" } });
         return { kind: "contestStarted", endsAt };
@@ -1170,7 +1172,7 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
       // BL-153 D6: an open contest of the main identity is pending beside the names it owns.
       if (!existing || (row.contestEndsAt !== null && dp.identities.some((i) => i.identity === row.identity && i.isMain)))
         dp.status = row.contestEndsAt !== null
-          ? { kind: "contestPending", identity: row.identity!, label: row.label, endsAt: row.contestEndsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 }
+          ? { kind: "contestPending", identity: row.identity!, label: row.label, endsAt: row.contestEndsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: openVotes(dp.status).filter((v) => v.label !== row.label) }
           : { kind: "ready", main: row.identity! };
       break;
     default:

@@ -11,12 +11,16 @@ import { CHECK_STUCK_SECS, ENGINE_STALL_SECS } from "../api/generated/commands";
 import type { ScanStatus, SyncPhaseStatus, SyncStatus } from "../api/generated/types";
 import { useBackend, useSyncStatus } from "../api/queries";
 import { useSyncItems } from "../api/syncItems";
+import { DashButton } from "../components/basics";
 import { DetailRow } from "../components/detail";
 import { Sheet } from "../components/sheet";
 import { detailDate } from "../format/tx";
 import { isSyncing, wholePercent, wholePercentText } from "../format/sync";
 import { barSync, itemText } from "../format/syncItems";
 import { useT } from "../i18n";
+import { useModel } from "../onboarding/model";
+import { historyGapModel, HistoryGapText, STUCK_SHEET, type HistoryGapModel } from "../tools/historyGap";
+import { ResetConfirm, useSyncedEnds } from "./HistoryGapNotice";
 
 /** A stall the sheet calls out: no progress for this long while not caught up. */
 export const STALL_SECS = 60;
@@ -86,6 +90,31 @@ function useSecondsSince(reading: unknown): number {
   return since.reading === reading ? Math.floor((Date.now() - since.at) / 1000) : 0;
 }
 
+/** What Home's notice says and offers, also after its "Not now". */
+function StuckSync({ model }: { model: HistoryGapModel }) {
+  const t = useT();
+  const { state } = model;
+  useEffect(() => () => model.leave(STUCK_SHEET), [model]);
+  return (
+    <>
+      <p className="sheet-warning" role="note" data-testid="sync-sheet-stuck">
+        {t("home.syncStuck.text")}
+      </p>
+      {state.kind === "failed" && model.asks(STUCK_SHEET) && (
+        <p className="field-error" role="alert" data-testid="sync-sheet-stuck-error">
+          {state.text}
+        </p>
+      )}
+      <div className="sheet-actions">
+        <DashButton variant="tintedBlue" size="large" data-testid="sync-sheet-stuck-reset" disabled={state.kind === "working"} onClick={() => model.ask(STUCK_SHEET)}>
+          {HistoryGapText.reset}
+        </DashButton>
+      </div>
+      {state.kind === "confirming" && model.asks(STUCK_SHEET) && <ResetConfirm model={model} testId="sync-sheet-stuck" />}
+    </>
+  );
+}
+
 /** Sync progress for the open wallet (`walletId`): the syncs it waits on, then the network's phases. */
 export function SyncSheet({ walletId, onClose }: { walletId: string | null; onClose: () => void }) {
   const t = useT();
@@ -101,6 +130,8 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
   // A phone (not a narrow window): Tools ▸ Information there carries the phases.
   const phone = device.info.mobile;
   const awake = useScreenAwake();
+  const model = useModel(historyGapModel(useBackend()));
+  useSyncedEnds(model, sync?.caughtUp ?? false);
   return (
     <Sheet title={t("shell.status.syncProgress")} width="small" testId="sync-sheet" slideOut onClose={onClose}>
       <p className="sheet-text" data-testid="sync-sheet-state">
@@ -146,10 +177,14 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
           {t("shell.sync.processingBlock")}
         </p>
       )}
-      {stalled !== null && (
-        <p className="sheet-warning" role="note" data-testid="sync-sheet-stalled">
-          {t("shell.sync.stalled", { count: stalled })}
-        </p>
+      {sync?.stuck || model.asks(STUCK_SHEET) ? (
+        <StuckSync model={model} />
+      ) : (
+        stalled !== null && (
+          <p className="sheet-warning" role="note" data-testid="sync-sheet-stalled">
+            {t("shell.sync.stalled", { count: stalled })}
+          </p>
+        )
       )}
       {stuck && (
         <p className="sheet-warning" role="note" data-testid="sync-sheet-check-stuck">

@@ -944,13 +944,13 @@ export async function anotherAfterPaying(page: Page, text: string, press: (testI
   expect(await page.evaluate(() => window.__dwFixture!.world.dashpay.identities[0].names)).toEqual(["wilma-78"]);
 }
 
-/** On the name step of an identity already in the vote on "wilma": the line says so, and there is nothing to go on to and
+/** On the name step of an identity already in the votes on "fred" and "wilma": the line says so, and there is nothing to go on to and
  * nothing to pay; a username that needs no vote can be had at once. */
 export async function ownVoteIsAnswered(page: Page, press: Press) {
   await page.evaluate(() => {
     const { dashpay } = window.__dwFixture!.world;
     const { identity } = dashpay.identities.find((i) => i.isMain)!;
-    dashpay.status = { kind: "contestPending", identity, label: "wilma", endsAt: null, votePollMs: 5_400_000 };
+    dashpay.status = { kind: "contestPending", identity, label: "fred", endsAt: null, votePollMs: 5_400_000, others: [{ label: "wilma", endsAt: null }] };
   });
   await namesChanged(page);
   await type(page, "wilma");

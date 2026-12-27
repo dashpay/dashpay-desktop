@@ -75,7 +75,7 @@ describe("the card's state (D2)", () => {
     // The toggle unread reads as the degraded mode, the default (DEC-168).
     expect(dashpayInfo(inputs({ sync: sync({ quorumSource: "trusted" }), trustedOnly: undefined })).headline).toBe(INFO_COPY.degraded.trusted);
     // Every kind of registered identity.
-    for (const status of [READY, { kind: "registering", draft: "d1" }, { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null }] as DashPayStatus[])
+    for (const status of [READY, { kind: "registering", draft: "d1" }, { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] }] as DashPayStatus[])
       expect(stateOf({ status, sync: sync({ quorumSource: "trusted" }) })).toBe("degraded");
   });
 
@@ -244,7 +244,7 @@ describe("the rows (D4, D5)", () => {
 
   it("#1705: a scan that found no identity reads as found once the status names one", () => {
     const row = (startup: StartupStatus, status: DashPayInfoInputs["status"]) => dashpayInfo(inputs({ status, sync: sync({ startup }) })).rows[0];
-    const contest = { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null } as const;
+    const contest: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] };
     for (const startup of ["noIdentity", "partialNoIdentity"] as const) {
       expect(row(startup, READY).value).toBe("Complete: identity found");
       expect(row(startup, contest).value).toBe("Complete: identity found");

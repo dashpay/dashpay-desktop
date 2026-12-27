@@ -3118,6 +3118,8 @@
   "home.sync.unknownNotSynced": "Aún sin sincronizar",
   "home.sync.unknownSyncing": "Sincronizando saldo",
   "home.sync.unreadable": "No se puede comprobar la sincronización",
+  "home.syncStuck.text": "DashPay está conectado, pero la sincronización lleva un rato sin avanzar. Restablece los datos de la cadena y resincroniza para empezar de nuevo. Tus billeteras y claves se conservan. Esto puede tardar y no podrás enviar hasta que termine.",
+  "home.syncStuck.title": "La sincronización está atascada",
   "home.title": "Inicio",
   "home.unfinished.copyTxid": "Copiar ID de la transacción",
   "home.unsentPayment.arrived": "El Dash que se movió desde tu saldo blindado está en tu billetera Dash. Tu próximo pago puede usarlo.",

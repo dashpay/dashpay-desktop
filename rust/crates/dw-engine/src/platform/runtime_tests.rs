@@ -2419,3 +2419,51 @@ fn an_ended_sync_loop_is_restarted() {
     drop(manager);
     engine.block_on(engine.shutdown()).unwrap();
 }
+
+/// A new start of the sync goes on with the count, and nothing counts while a
+/// phone's app is off the screen.
+#[test]
+fn a_standstill_is_counted_on_through_a_start_but_not_off_the_screen() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    // One time that only goes on. The session looks as well, at its own: here every
+    // look is under one lock, after one that ends what was before.
+    let mut now = crate::standstill::Now::read();
+    let mut still_for = |secs: u64| {
+        let mut tracker = session.hub.tracker();
+        let clock = tracker.standstill();
+        clock.look(now, true, true);
+        clock.heard_of_headers();
+        for _ in 0..secs {
+            now.steady += Duration::from_secs(1);
+            now.wall += Duration::from_secs(1);
+            clock.look(now, true, true);
+        }
+        clock.is_stuck()
+    };
+    let on_screen = |window_visible| {
+        let cadence = crate::PlatformCadence {
+            window_visible,
+            ..Default::default()
+        };
+        session.set_platform_cadence(cadence).unwrap();
+    };
+    // Once it runs, it has reported its heights.
+    let runs_and_stops = || {
+        engine.block_on(session.start_spv()).unwrap();
+        wait_until("SPV running", Duration::from_secs(30), || {
+            session.spv_state().unwrap() == SpvState::Running
+        });
+        engine.block_on(session.stop_spv()).unwrap();
+    };
+    runs_and_stops();
+    assert!(!still_for(400));
+    runs_and_stops();
+    on_screen(false);
+    assert!(!still_for(1_000), "off the screen");
+    on_screen(true);
+    assert!(!still_for(190));
+    assert!(still_for(20));
+    engine.block_on(engine.shutdown()).unwrap();
+}

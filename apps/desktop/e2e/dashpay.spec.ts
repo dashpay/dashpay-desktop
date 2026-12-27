@@ -157,6 +157,19 @@ test("IOS-065 the card's lines: a running step, a paused registration's reason, 
   await expect(card(page).getByTestId("dashpay-card-action")).toBeEnabled();
 });
 
+test("several votes: Home has a card for each", async ({ page }) => {
+  await open(page, "dashpay-contests");
+  const cards = page.getByTestId("dashpay-card");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.nth(0)).toContainText("Voting – @alice");
+  await expect(cards.nth(0)).toContainText("Until then you are @looking-glass.");
+  await expect(cards.nth(1)).toContainText("Voting – @wonder");
+  await expect(cards.nth(1)).toContainText("Results on Mar 24, 2030.");
+  await expect(cards.nth(2)).toContainText("Voting – @hatter");
+  await expect(cards.nth(2)).toContainText("We will notify you when voting ends.");
+  await expect(page.getByTestId("dashpay-card-action")).toHaveCount(1);
+});
+
 test("the card's buttons: Join, Continue and Choose a username open Join DashPay; Repair opens Tools ▸ Repair", async ({ page }) => {
   for (const scenario of ["dashpay-no-identity", "dashpay-registering-paused", "dashpay-no-username"]) {
     await open(page, scenario);

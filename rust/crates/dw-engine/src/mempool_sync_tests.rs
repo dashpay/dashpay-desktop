@@ -66,6 +66,8 @@ mod store_repair_tests;
 mod stored_verdict_tests;
 #[path = "stuck_lock_repair_tests.rs"]
 mod stuck_lock_repair_tests;
+#[path = "stuck_sync_event_tests.rs"]
+mod stuck_sync_event_tests;
 #[path = "withheld_coin_tests.rs"]
 mod withheld_coin_tests;
 

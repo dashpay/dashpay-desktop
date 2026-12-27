@@ -13,7 +13,7 @@ const base: SyncStatus = {
   chainlockHeight: null,
   connectedPeers: 0,
   caughtUp: false,
-  secondsSinceProgress: null,
+  secondsSinceProgress: null, stuck: false,
 };
 
 describe("syncPercent", () => {

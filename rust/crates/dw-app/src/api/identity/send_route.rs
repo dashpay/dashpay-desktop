@@ -673,6 +673,7 @@ mod tests {
                 connected_peers,
                 caught_up: false,
                 seconds_since_progress: None,
+                stuck: false,
             },
         };
         let lock = |state| E::VaultLockState {

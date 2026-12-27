@@ -15,7 +15,7 @@ const status = (caughtUp: boolean, behind = 0): SyncStatus => ({
   chainlockHeight: null,
   connectedPeers: 8,
   caughtUp,
-  secondsSinceProgress: null,
+  secondsSinceProgress: null, stuck: false,
 });
 
 beforeEach(() => vi.useFakeTimers());
