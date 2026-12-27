@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "«{word}» ليست في قائمة الكلمات.",
   "onboarding.phrase.wordCount": "تتكون عبارات الاسترداد من 12 أو 15 أو 18 أو 21 أو 24 كلمة.",
   "onboarding.pin.usePin": "استخدام رمز PIN بدلًا من ذلك",
-  "onboarding.preRelease.body": "لم يخضع لمراجعة أمنية؛ استخدم مبالغ صغيرة.",
+  "onboarding.preRelease.body": "لم يُجرَ أي تدقيق أمني من طرف ثالث. استخدم مبالغ صغيرة فقط.",
   "onboarding.preRelease.dismiss": "فهمت",
   "onboarding.preRelease.title": "DashPay Desktop إصدار مبكر",
   "onboarding.progress": "الخطوة {step} من {count}",

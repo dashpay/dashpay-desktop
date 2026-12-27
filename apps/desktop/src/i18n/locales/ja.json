@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "「{word}」は単語リストにありません。",
   "onboarding.phrase.wordCount": "復元フレーズは12、15、18、21、24語のいずれかです。",
   "onboarding.pin.usePin": "代わりにPINを使う",
-  "onboarding.preRelease.body": "セキュリティ監査を受けていません。少額でご利用ください。",
+  "onboarding.preRelease.body": "第三者によるセキュリティ監査は実施されていません。少額のみでご利用ください。",
   "onboarding.preRelease.dismiss": "理解しました",
   "onboarding.preRelease.title": "DashPay Desktopは初期リリースです",
   "onboarding.progress": "ステップ{step}/{count}",

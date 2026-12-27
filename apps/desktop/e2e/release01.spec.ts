@@ -236,7 +236,7 @@ test.describe("first-run notice", () => {
       const notice = page.getByTestId("pre-release-notice");
       await expect(notice).toBeVisible();
       await expect(notice).toContainText("DashPay Desktop is an early release");
-      await expect(notice).toContainText("It has had no security review; use small amounts.");
+      await expect(notice).toContainText("No third-party security audit has been done. Use small amounts only.");
       await expect(page.getByTestId("pre-release-dismiss")).toBeFocused();
       expect(await seriousAxeViolations(page)).toEqual([]);
       await shot(page, `${theme}-pre-release-notice`);

@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "“{word}”不在单词表中。",
   "onboarding.phrase.wordCount": "助记词包含 12、15、18、21 或 24 个单词。",
   "onboarding.pin.usePin": "改用 PIN 码",
-  "onboarding.preRelease.body": "它尚未经过安全审查；请仅使用小额资金。",
+  "onboarding.preRelease.body": "尚未进行过任何第三方安全审计。请仅使用小额资金。",
   "onboarding.preRelease.dismiss": "我明白",
   "onboarding.preRelease.title": "DashPay Desktop 是早期版本",
   "onboarding.progress": "第 {step} 步，共 {count} 步",

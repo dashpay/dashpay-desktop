@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "Слова «{word}» немає в списку слів.",
   "onboarding.phrase.wordCount": "У фразі відновлення 12, 15, 18, 21 або 24 слова.",
   "onboarding.pin.usePin": "Натомість PIN-код",
-  "onboarding.preRelease.body": "Перевірки безпеки ще не було; користуйтеся невеликими сумами.",
+  "onboarding.preRelease.body": "Незалежного аудиту безпеки не було. Користуйтеся лише невеликими сумами.",
   "onboarding.preRelease.dismiss": "Зрозуміло",
   "onboarding.preRelease.title": "DashPay Desktop — рання версія",
   "onboarding.progress": "Крок {step} з {count}",

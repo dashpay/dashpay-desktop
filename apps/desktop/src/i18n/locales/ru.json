@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "Слова «{word}» нет в списке.",
   "onboarding.phrase.wordCount": "Фраза восстановления состоит из 12, 15, 18, 21 или 24 слов.",
   "onboarding.pin.usePin": "Использовать PIN-код",
-  "onboarding.preRelease.body": "Проверка безопасности не проводилась; используйте небольшие суммы.",
+  "onboarding.preRelease.body": "Независимый аудит безопасности не проводился. Используйте только небольшие суммы.",
   "onboarding.preRelease.dismiss": "Понятно",
   "onboarding.preRelease.title": "DashPay Desktop — ранняя версия",
   "onboarding.progress": "Шаг {step} из {count}",

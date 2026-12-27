@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "Słowa „{word}” nie ma na liście.",
   "onboarding.phrase.wordCount": "Frazy odzyskiwania mają 12, 15, 18, 21 lub 24 słowa.",
   "onboarding.pin.usePin": "Użyj PIN-u",
-  "onboarding.preRelease.body": "Nie przeszła przeglądu bezpieczeństwa; używaj małych kwot.",
+  "onboarding.preRelease.body": "Nie przeprowadzono zewnętrznego audytu bezpieczeństwa. Używaj tylko małych kwot.",
   "onboarding.preRelease.dismiss": "Rozumiem",
   "onboarding.preRelease.title": "DashPay Desktop to wczesna wersja",
   "onboarding.progress": "Krok {step} z {count}",

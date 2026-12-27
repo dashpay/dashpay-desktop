@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "„{word}“ steht nicht in der Wortliste.",
   "onboarding.phrase.wordCount": "Wiederherstellungsphrasen haben 12, 15, 18, 21 oder 24 Wörter.",
   "onboarding.pin.usePin": "Stattdessen PIN verwenden",
-  "onboarding.preRelease.body": "Es gab noch keine Sicherheitsprüfung; nutze nur kleine Beträge.",
+  "onboarding.preRelease.body": "Es gab noch keine Sicherheitsprüfung durch unabhängige Dritte. Nutze nur kleine Beträge.",
   "onboarding.preRelease.dismiss": "Ich verstehe",
   "onboarding.preRelease.title": "DashPay Desktop ist eine frühe Version",
   "onboarding.progress": "Schritt {step} von {count}",

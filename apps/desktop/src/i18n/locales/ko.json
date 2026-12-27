@@ -5436,7 +5436,7 @@
   "onboarding.phrase.unknownWord": "“{word}” 단어는 단어 목록에 없습니다.",
   "onboarding.phrase.wordCount": "복원 문구는 12, 15, 18, 21 또는 24개 단어입니다.",
   "onboarding.pin.usePin": "대신 PIN 사용",
-  "onboarding.preRelease.body": "보안 검토를 받지 않았습니다. 소액만 사용하세요.",
+  "onboarding.preRelease.body": "외부 기관의 보안 감사를 받지 않았습니다. 소액만 사용하세요.",
   "onboarding.preRelease.dismiss": "이해했습니다",
   "onboarding.preRelease.title": "DashPay Desktop은 초기 버전입니다",
   "onboarding.progress": "{count}단계 중 {step}단계",

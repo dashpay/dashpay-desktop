@@ -392,7 +392,7 @@ export const onboarding = {
   },
   preRelease: {
     title: "DashPay Desktop is an early release",
-    body: "It has had no security review; use small amounts.",
+    body: "No third-party security audit has been done. Use small amounts only.",
     dismiss: "I understand",
   },
   error: {
