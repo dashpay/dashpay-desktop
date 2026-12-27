@@ -1780,11 +1780,8 @@ impl NetworkSession {
     }
 
     /// The records of `wallet` a load took out of their block for a fork's
-    /// mark (`crate::fork_marks`) whose block the SPV header chain holds
-    /// at its height are on the active chain: each goes back into its
-    /// block, is no longer withheld, and its mark goes. Returns whether
-    /// any did.
-    pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
+    /// mark (`crate::fork_marks`) whose block the stored header chain holds.
+    pub(crate) async fn in_a_stored_block(&self, wallet: WalletId) -> Vec<Txid> {
         let demoted = (self.hub.history).read_wallet(&wallet, |h| h.fork_demoted_blocks());
         let mut held = Vec::new();
         for (txid, height, hash) in demoted {
@@ -1792,6 +1789,16 @@ impl NetworkSession {
                 held.push(txid);
             }
         }
+        held
+    }
+
+    /// The records of `wallet` a load took out of their block for a fork's
+    /// mark (`crate::fork_marks`) whose block the SPV header chain holds
+    /// at its height are on the active chain: each goes back into its
+    /// block, is no longer withheld, and its mark goes. Returns whether
+    /// any did.
+    pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
+        let held = self.in_a_stored_block(wallet).await;
         if held.is_empty() {
             return false;
         }
@@ -1800,6 +1807,7 @@ impl NetworkSession {
                 h.back_in_its_block(txid);
             }
         });
+        self.hub.pump.mark_history(wallet, Some(&held));
         if let Ok(live) = self.live() {
             let appdb = Arc::clone(&live.appdb);
             tokio::task::spawn_blocking(move || crate::fork_marks::clear(&appdb, wallet, &held));
