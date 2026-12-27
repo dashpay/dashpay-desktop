@@ -36,6 +36,8 @@ rust/crates/dw-engine/src/backup.rs FORMAT_VERSION
 rust/crates/dw-engine/src/backup.rs UTF8_TEXT_VERSION
 rust/crates/dw-engine/src/keys.rs MARKER_VERSION
 rust/crates/dw-engine/src/keys.rs NARROW_MARKER_VERSION
+rust/crates/dw-engine/src/off_chain.rs VERSION
+rust/crates/dw-engine/src/scanned_block.rs VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs FUNDING_VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs PROFILE_VERSION
 rust/crates/dw-engine/src/masternodes/aggregate.rs SHARED_PAYLOAD_VERSION

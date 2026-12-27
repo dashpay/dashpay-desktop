@@ -120,6 +120,20 @@ pub(crate) fn load(appdb: &AppDb, wallet: WalletId) -> Result<ForkMarks, dw_appd
         .collect())
 }
 
+/// The settings that mark each of `records`, a record and the block the network
+/// replaced, `locked` those with a verified InstantSend lock.
+pub(crate) fn writes(
+    records: &[(Txid, BlockHash)],
+    locked: &HashSet<Txid>,
+) -> Vec<(String, Option<String>)> {
+    (records.iter())
+        .map(|(txid, block)| {
+            let value = ForkMark::value(block, locked.contains(txid));
+            (key(txid), Some(value))
+        })
+        .collect()
+}
+
 fn key(txid: &Txid) -> String {
     format!("{FORK_MARK_PREFIX}{txid}")
 }
@@ -152,6 +166,14 @@ impl ForkMarker {
             marked: Mutex::default(),
             #[cfg(test)]
             stop_after_marks: Default::default(),
+        }
+    }
+
+    /// Marks of `txids` were stored past [`Self::before_store`].
+    pub(crate) fn note_marked(&self, wallet: [u8; 32], txids: impl Iterator<Item = Txid>) {
+        let mut marked = self.marked.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(set) = marked.get_mut(&wallet) {
+            set.extend(txids);
         }
     }
 

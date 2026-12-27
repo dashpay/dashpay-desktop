@@ -19,10 +19,13 @@
 //! no headers at all ([`only_filters_are_left`]). They all go too.
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
+use dashcore::BlockHash;
 use dw_fs::held_dir::{EntryKind, HeldDir};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use tokio::sync::watch;
@@ -189,6 +192,56 @@ fn only_filters_are_left(data_dir: &Path) -> io::Result<bool> {
         })
     };
     Ok(stored(&FILTERS)? && !stored(&HEADERS)?)
+}
+
+/// The headers dash-spv has saved on the device.
+#[derive(Debug, Default)]
+pub(crate) struct SavedHeaders {
+    /// The highest one's height.
+    pub last: Option<u32>,
+    pub hashes: BTreeMap<u32, BlockHash>,
+}
+
+/// The last saved header, and those at `heights` that are saved. A file that
+/// does not read says nothing: with the highest one unknown, so is the last. Nor
+/// do the headers dash-spv starts with, before it has fetched any.
+pub(crate) fn saved_headers(data_dir: &Path, heights: &BTreeSet<u32>) -> io::Result<SavedHeaders> {
+    let mut saved = SavedHeaders::default();
+    let Some(folder) = hold(&data_dir.join(SPV_DIR).join(HEADERS.folder))? else {
+        return Ok(saved);
+    };
+    let wanted: BTreeSet<u32> = heights.iter().map(|h| h / HEADERS.per_file).collect();
+    let files = files(&folder)?;
+    let several = files.len() > 1;
+    let known = files.into_iter().rev().filter_map(|(number, name)| {
+        let (start, _) = self::heights(&HEADERS, number)?;
+        Some((number, start, name))
+    });
+    for (place, (number, start, name)) in known.enumerate() {
+        let highest = place == 0;
+        if !highest && !wanted.contains(&number) {
+            continue;
+        }
+        let Some(bytes) = read_file(&folder, &name)? else {
+            continue;
+        };
+        let Some((places, _)) = header_places(&bytes) else {
+            continue;
+        };
+        let stored = (start..).zip(&places).filter(|(_, there)| **there);
+        let fetched = several || stored.clone().count() > CHECKPOINT_HEADERS;
+        for (height, _) in stored {
+            if highest && fetched {
+                saved.last = Some(height);
+            }
+            if heights.contains(&height) {
+                let at = (height - start) as usize * 112 + 80;
+                let hash = BlockHash::from_slice(&bytes[at..at + 32]).expect("32 bytes");
+                saved.hashes.insert(height, hash);
+            }
+        }
+    }
+    Ok(saved)
 }
 
 /// The first and the last height a file of `store` holds.
@@ -897,6 +950,34 @@ pub(crate) mod tests {
             }
         }
         store(data_dir, &HEADERS, number, bytes);
+    }
+
+    #[test]
+    fn the_last_saved_header_is_known_only_from_a_highest_file_that_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let last = |heights: &[u32]| {
+            let saved = saved_headers(dir.path(), &heights.iter().copied().collect()).unwrap();
+            let there: Vec<u32> = saved.hashes.keys().copied().collect();
+            (saved.last, there)
+        };
+        assert_eq!(last(&[5]), (None, vec![]), "no folder");
+        for start in [1, CHECKPOINT_HEADERS as u32] {
+            write_headers(dir.path(), 0, |place| (5..5 + start).contains(&place));
+            assert_eq!(
+                last(&[5]),
+                (None, vec![5]),
+                "only the {start} it starts with"
+            );
+        }
+        write_headers(dir.path(), 0, |_| true);
+        write_headers(dir.path(), 1, |place| place < 50);
+        assert_eq!(last(&[5, 10_049, 10_050]), (Some(10_049), vec![5, 10_049]));
+        let file = dir.path().join("spv/block_headers/segment_000001.dat");
+        std::fs::write(&file, b"another form").unwrap();
+        assert_eq!(last(&[5]), (None, vec![5]), "it does not read");
+        std::fs::remove_dir_all(dir.path().join("spv/block_headers")).unwrap();
+        std::fs::create_dir(dir.path().join("spv/block_headers")).unwrap();
+        assert_eq!(last(&[5]), (None, vec![]), "no file");
     }
 
     /// As [`write`], a filter header file.

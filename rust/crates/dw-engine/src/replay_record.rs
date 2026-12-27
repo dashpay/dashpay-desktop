@@ -308,7 +308,7 @@ pub(crate) type SyncHook = Box<dyn Fn() -> std::io::Result<()> + Send>;
 /// `synchronous=NORMAL` SQLite syncs the log only at a checkpoint, and the
 /// database after it, before the log starts over: what is not in the synced
 /// database is in the log. Without a log there is nothing to wait for.
-fn sync_wallet_store(wallet_db: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn sync_wallet_store(wallet_db: &std::path::Path) -> std::io::Result<()> {
     let mut log = wallet_db.as_os_str().to_owned();
     log.push("-wal");
     // Windows syncs only what is open for writing.
@@ -735,6 +735,17 @@ impl ReplayRecords {
         wallet: WalletId,
         record: Option<ReplayRecord>,
     ) -> Result<(), EngineError> {
+        self.write_with(records, wallet, record, Vec::new()).await
+    }
+
+    /// [`Self::write`] with more settings of the wallet, all or none stored.
+    async fn write_with(
+        &self,
+        records: &mut HashMap<WalletId, Option<ReplayRecord>>,
+        wallet: WalletId,
+        record: Option<ReplayRecord>,
+        more: Vec<(String, Option<String>)>,
+    ) -> Result<(), EngineError> {
         let shorter = match (records.get(&wallet), record) {
             (Some(Some(old)), Some(new)) => new.reached > old.reached,
             (Some(None), _) => false,
@@ -750,20 +761,19 @@ impl ReplayRecords {
         }
         let (db, scope) = (Arc::clone(&self.appdb), wallet.to_string());
         let value = record.map(|r| r.encode());
+        let store = move |db: &AppDb| {
+            let more = more.iter().map(|(k, v)| (k.as_str(), v.as_deref()));
+            let writes: Vec<_> = more.chain([(KEY, value.as_deref())]).collect();
+            db.set_settings_durable(&scope, &writes)
+        };
         #[cfg(test)]
         let written = if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
             Err(EngineError::Storage("replay record write failed".into()))
         } else {
-            appdb_job(db, move |db| {
-                db.set_setting_durable(&scope, KEY, value.as_deref())
-            })
-            .await
+            appdb_job(db, store).await
         };
         #[cfg(not(test))]
-        let written = appdb_job(db, move |db| {
-            db.set_setting_durable(&scope, KEY, value.as_deref())
-        })
-        .await;
+        let written = appdb_job(db, store).await;
         match written {
             Ok(()) => {
                 self.cache(records, wallet, record);
@@ -1579,6 +1589,63 @@ impl ReplayRecords {
         if let Err(e) = self.load(&mut records, wallet).await {
             tracing::error!(error = %e, wallet = %wallet, "could not apply the replay record of a fork: a reopen may scan from the old chain's checkpoint");
         }
+    }
+
+    /// `wallet` is scanned to the tip, at `live`. Where the network's chain ends
+    /// below the height the wallet was taken back from ([`Self::go_back`]), its
+    /// replay is done there: every block has been read. Returns whether it was.
+    pub(crate) async fn at_the_tip(
+        &self,
+        wallet: WalletId,
+        live: u32,
+    ) -> Result<bool, EngineError> {
+        let mut records = self.records.lock().await;
+        let record = self.load(&mut records, wallet).await?;
+        let ends_below = |r: &ReplayRecord| {
+            !r.cancelled && r.reached <= live && live < r.target && r.target <= r.forked_from
+        };
+        let Some(record) = record.filter(ends_below) else {
+            return Ok(false);
+        };
+        let done = ReplayRecord {
+            target: live,
+            ..record
+        };
+        self.write(&mut records, wallet, Some(done)).await?;
+        Ok(true)
+    }
+
+    /// Has `wallet`, which is not loaded, scanned again from `height` once it is:
+    /// its store has it at `stored`.
+    /// As after a fork ([`Self::truncate_record`]), merged with its record; the
+    /// settings `more` are stored with it, all or none.
+    pub(crate) async fn go_back(
+        &self,
+        wallet: WalletId,
+        height: u32,
+        stored: u32,
+        more: Vec<(String, Option<String>)>,
+    ) -> Result<(), EngineError> {
+        let mut records = self.records.lock().await;
+        let old = self.load(&mut records, wallet).await?;
+        self.lower_wide_scan(wallet, height).await?;
+        // Done only at the height the wallet was at: spends wait until then.
+        let record = match old {
+            Some(old) => ReplayRecord {
+                target: old.target.max(stored),
+                reached: old.reached.min(height),
+                forked_from: old.forked_from.max(stored),
+                ..old
+            },
+            None => ReplayRecord {
+                target: stored,
+                reached: height,
+                cancelled: false,
+                forked_from: stored,
+            },
+        };
+        self.write_with(&mut records, wallet, Some(record), more)
+            .await
     }
 
     /// Lowers `wallet`'s pending wide-scan marker to a fork's `height` when

@@ -390,6 +390,8 @@ impl NetworkSession {
             };
             // Its next load resumes a rescan from what is stored now.
             live.replay.catch_up(Some(id)).await;
+            // Stored before it closes.
+            this.write_scanned_blocks().await;
             // Buffer locks through removal so one arriving after the
             // last wallet record or sent mark is written can still match it.
             let _lock_replay = this.hub.begin_lock_replay(id);
@@ -472,6 +474,23 @@ impl NetworkSession {
                 })
                 .await??;
                 this.hub.note_dropped_holds(holds);
+            }
+            let synced = this.hub.tracker().headers_synced();
+            let closed = crate::off_chain::Closed {
+                appdb: &live.appdb,
+                persister: &live.persister,
+                replay: &live.replay,
+                forks: &live.store.forks,
+                data_dir: this.data_dir(),
+                synced: synced.then_some(&*this.hub),
+            };
+            // Compared with the headers as they are now.
+            {
+                let _alone = this.scanned_blocks.lock().await;
+                if synced && let Err(e) = this.note_replaced_blocks_held(id).await {
+                    tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+                }
+                closed.take_back_or_log(id, true).await;
             }
             let stored = this.stored_spends(id).await?;
             this.hub.admit(id);
@@ -566,6 +585,12 @@ impl NetworkSession {
             this.drain_deferred_drops(&live.manager).await;
             // As at a start, for the wallets open then.
             this.follow_forks(&live.manager).await;
+            // Compared again now that it is open.
+            if this.hub.tracker().headers_synced()
+                && let Err(e) = this.note_replaced_blocks_of(id).await
+            {
+                tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+            }
             this.refresh_wallet_state(&live.manager, id).await;
             this.load_identity_choices(id).await;
             this.load_payment_locks(id).await;

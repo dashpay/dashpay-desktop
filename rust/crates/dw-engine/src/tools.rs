@@ -1227,7 +1227,11 @@ impl NetworkSession {
             .chain(self.live()?.store.unloaded().into_iter().map(WalletId))
             .collect();
         self.appdb_op(move |db| {
-            (every.iter()).try_for_each(|w| crate::tx_actions::forget_spend_notes(db, *w))
+            (every.iter()).try_for_each(|w| {
+                // Each is scanned again from its birth, on whatever chain comes.
+                db.set_setting(&w.to_string(), crate::scanned_block::KEY, None)?;
+                crate::tx_actions::forget_spend_notes(db, *w)
+            })
         })
         .await
     }

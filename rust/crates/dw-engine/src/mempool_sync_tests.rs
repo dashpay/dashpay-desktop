@@ -52,6 +52,8 @@ mod psbt_sent_mark_tests;
 mod removed_payment_way_out_tests;
 #[path = "restore_holds_tests.rs"]
 mod restore_holds_tests;
+#[path = "scanned_block_tests.rs"]
+mod scanned_block_tests;
 #[path = "signed_coin_pin_tests.rs"]
 mod signed_coin_pin_tests;
 #[path = "spend_unconfirmed_tests.rs"]

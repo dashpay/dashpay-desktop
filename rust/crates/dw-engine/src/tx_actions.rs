@@ -1974,6 +1974,9 @@ struct Facts {
     /// Listed out of a block for a fork's mark, in a block of the stored
     /// chain ([`NetworkSession::in_a_stored_block`]).
     in_a_stored_block: bool,
+    /// Its blocks are being scanned again
+    /// ([`NetworkSession::awaiting_their_scan`]).
+    awaits_its_scan: bool,
     /// [`chainlock_beaten`]: a block under the wallet's ChainLock spends
     /// one of its inputs.
     chainlock_beaten: bool,
@@ -3130,6 +3133,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         instant_locked,
         uncertain_fork: false,
         in_a_stored_block: false,
+        awaits_its_scan: false,
         chainlock_beaten: instant_locked
             && depth == 0
             && !proof.blocked.contains(&entry.tx.txid())
@@ -3212,6 +3216,7 @@ impl Facts {
 pub(crate) enum ActivityRefusal {
     SpvNotRunning,
     NoPeers,
+    AwaitsItsScan,
     Tx(TxActionRefusal),
 }
 
@@ -3220,6 +3225,7 @@ impl From<ActivityRefusal> for EngineError {
         match r {
             ActivityRefusal::SpvNotRunning => EngineError::SpvNotRunning,
             ActivityRefusal::NoPeers => EngineError::NoPeers,
+            ActivityRefusal::AwaitsItsScan => EngineError::RescanInProgress,
             ActivityRefusal::Tx(r) => EngineError::TxActionRefused(r),
         }
     }
@@ -3231,7 +3237,8 @@ fn activity_abandon_refusal(spv_running: bool, f: &Facts) -> Option<ActivityRefu
     if !spv_running {
         return Some(ActivityRefusal::SpvNotRunning);
     }
-    f.abandon_refusal().map(ActivityRefusal::Tx)
+    (f.abandon_refusal().map(ActivityRefusal::Tx))
+        .or(f.awaits_its_scan.then_some(ActivityRefusal::AwaitsItsScan))
 }
 
 /// [`NetworkSession::resend_transaction`]'s refusal, in its order: dash-qt's
@@ -3239,6 +3246,9 @@ fn activity_abandon_refusal(spv_running: bool, f: &Facts) -> Option<ActivityRefu
 fn activity_resend_refusal(f: &Facts, spv_running: bool, peers: u32) -> Option<ActivityRefusal> {
     if let Some(r) = f.resend_refusal() {
         return Some(ActivityRefusal::Tx(r));
+    }
+    if f.awaits_its_scan {
+        return Some(ActivityRefusal::AwaitsItsScan);
     }
     if !spv_running {
         return Some(ActivityRefusal::SpvNotRunning);
@@ -3300,6 +3310,7 @@ impl NetworkSession {
             .history
             .read_wallet(&wallet, |h| h.uncertain_fork_spends.contains_key(&txid));
         f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
+        f.awaits_its_scan = self.awaiting_their_scan(wallet).await?.contains(&txid);
         if offer {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
@@ -3574,8 +3585,8 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: f.abandon_refusal().is_none(),
-                can_resend: (f.resend_refusal().is_none()
+                can_abandon: f.abandon_refusal().is_none() && !f.awaits_its_scan,
+                can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,
                 dust_locked_outputs,
@@ -7071,7 +7082,8 @@ impl NetworkSession {
             let (mut dropped, mut unreadable) = (0u32, None);
             for (id, sent) in marked {
                 let proof = this.chain_proof(&manager, id).await;
-                let in_a_block = this.in_a_stored_block(id).await;
+                let mut in_a_block = this.awaiting_their_scan(id).await?;
+                in_a_block.extend(this.in_a_stored_block(id).await);
                 let candidates: Vec<Txid> = this
                     .with_view(&manager, id, |view| {
                         view.history
@@ -7936,6 +7948,7 @@ mod tests {
             instant_locked: false,
             uncertain_fork: false,
             in_a_stored_block: false,
+            awaits_its_scan: false,
             chainlock_beaten: false,
             settled_descendant: false,
             coinbase: false,
