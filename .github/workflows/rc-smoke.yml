@@ -9,7 +9,7 @@
 #
 # With `build` it tests that Release run's installer before it is signed. After the signing, check=start then tests
 # what only the signed one can show: Windows accepts its Authenticode signature, it installs, and the app reaches its first
-# screen. promotion-gate.sh proves that the published installer is the tested one plus that signature.
+# screen. The app test of a published stable version (`sums`) checks the signature too. promotion-gate.sh proves that the published installer is the tested one plus that signature.
 #
 #   gh workflow run rc-smoke.yml -f tag=v1.0.0-rc.27 -f sha=<commit the tag points at> [-f theme=dark]
 name: RC installed-app smoke
@@ -124,10 +124,10 @@ jobs:
           line=$(grep -E "^[0-9a-f]{64}  $file\$" SHA256SUMS) || { echo "::error::$file is not in SHA256SUMS"; exit 1; }
           echo "$line" | sha256sum -c - | tee "$out/checksum.txt"
           cp SHA256SUMS "$out/"
-          echo "ASSET=$(pwd)/$file" >> "$GITHUB_ENV"
+          { echo "ASSET=$(pwd)/$file"; echo "ASSET_FOR_WINDOWS=$(cygpath -w "$(pwd)/$file")"; } >> "$GITHUB_ENV"
 
       - name: Windows accepts the installer's Authenticode signature
-        if: ${{ inputs.check == 'start' }}
+        if: ${{ inputs.check == 'start' || inputs.sums && !contains(inputs.tag, '-') }}
         shell: pwsh
         run: |
           $s = Get-AuthenticodeSignature -LiteralPath $env:ASSET_FOR_WINDOWS

@@ -18,10 +18,12 @@ person's work, right before write N, and MEANWHILE_CALL=N right before call N of
 
 FAIL_READ=TEXT fails the calls with TEXT in their path or options, all of them or the first FAIL_TIMES since $FAKE/failed was removed,
 and with MEANWHILE_CALL only from call FAIL_FROM on.
+FAIL_START=WORKFLOW refuses to start that one.
 FAIL_AT=N with FAIL=before|after|kill breaks write N: refused, done but answered with an error, or done and the caller
 killed.
 """
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -180,6 +182,8 @@ def main():
         if n < int(os.environ.get("FAIL_TIMES", "1000")) and not early:
             failed.write_text("x" * (n + 1))
             fail("Bad Gateway (HTTP 502)")
+    if args[:2] == ["workflow", "run"] and args[2] == os.environ.get("FAIL_START"):
+        fail("could not create workflow dispatch event (HTTP 500)")
     if args[:2] == ["workflow", "run"]:
         dispatch(args)
         return
@@ -201,8 +205,11 @@ def main():
     if args[:2] == ["release", "download"]:
         release, names = by("tag_name", args[2]), [v for o, v in zip(args, args[1:]) if o == "-p"]
         for a in release["assets"]:
-            if a["name"] in names:
-                shutil.copy(root / f"asset-{a['id']}", pathlib.Path(dict(zip(args, args[1:]))["-D"]) / a["name"])
+            if any(fnmatch.fnmatchcase(a["name"], n) for n in names):
+                shutil.copy(root / f"asset-{a['id']}", pathlib.Path(dict(zip(args, args[1:])).get("-D", ".")) / a["name"])
+        return
+    if args[:2] == ["release", "view"]:
+        print(json.dumps({"isPrerelease": by("tag_name", args[2])["prerelease"]}))
         return
     if args[:2] == ["release", "upload"]:
         r, path = by("tag_name", args[2]), pathlib.Path(args[3])

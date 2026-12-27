@@ -6,10 +6,11 @@
 
 Signing changes four things and nothing else: up to seven zero bytes bring the file's length to a multiple of eight, the
 certificate table follows them, the header names the table, and the header's checksum is computed anew. `strip` refuses a file
-in which anything else could hide: the table must end the file and hold one certificate, that certificate must be one DER
+that differs in anything else: the table must end the file and hold one certificate, that certificate must be one DER
 value but for its zero padding, and the checksum must be right. The unsigned installer's header has no checksum and no table
 (NSIS writes none). How many of the zero bytes are padding cannot be seen, so `strip` prints one checksum for each number that is possible,
-at most eight; the files differ only in zero bytes at their end.
+at most eight; the files differ only in zero bytes at their end. What the certificate says, and whether Windows accepts it, is not
+looked at here: the start test (rc-smoke.yml) asks Windows, and the signing and publishing workflows check the publisher.
 """
 import array
 import base64

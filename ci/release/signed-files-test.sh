@@ -4,7 +4,7 @@
 # fake-github.py and the small build of build-fixture.py. No network, and nothing on this machine is changed. The groups of cases
 # run side by side; name one or more to run only those.
 #
-#   ci/release/signed-files-test.sh [pe | build | build_runs | signed | signed_runs | inputs | stand_in]...
+#   ci/release/signed-files-test.sh [pe | build | build_runs | signed | signed_runs | inputs | downloads | stand_in]...
 # shellcheck disable=SC2016,SC2034,SC2100,SC2329 # check() takes expressions as strings
 set -euo pipefail
 
@@ -366,6 +366,82 @@ inputs() {
   check "inputs: windows, refuses it for a build, whatever the title says" 'refused "tests nothing that is signed, published or updated to"'
 }
 
+# --- the steps of the three workflows that fetch what a run tests: they refuse files with another checksum than the title names
+step() { # step WORKFLOW NAME: runs that step's script, as the runner does, with the variables in `env`. NAME `first` is the job's first script
+  python3 -I - "$WORKFLOWS/$1" "$2" > "$work/step" <<'PY'
+import re, sys, textwrap
+steps = re.split(r"(?m)^      - ", open(sys.argv[1], encoding="utf-8").read().split("\n    steps:\n", 1)[1])[1:]
+scripts = [s for s in steps if re.search(r"(?m)^        run:", s)]
+[found] = scripts[:1] if sys.argv[2] == "first" else [s for s in scripts if s.startswith(f"name: {sys.argv[2]}\n")]
+script = found.split("\n        run:", 1)[1]
+print(textwrap.dedent(script[2:].lstrip("\n")) if script.startswith(" |") else script.strip())
+PY
+  : > "$work/env"
+  rm -rf "$work/temp" && mkdir "$work/temp"
+  run env PATH="$work/tools:$PATH" GNUPGHOME="$work/keys" GITHUB_WORKSPACE="$PWD" GITHUB_ENV="$work/env" RUNNER_TEMP="$work/temp" OUT="$work/temp" REPO=o/r "${env[@]}" bash -eo pipefail "$work/step"
+}
+found() { # found VARIABLE LIST: the step gave the later ones that file, and LIST has its name and checksum
+  local f
+  f=$(sed -n "s/^$1=//p" "$work/env")
+  [[ -s "$f" ]] && grep -qx "$(sum "$f")  ${f##*/}" "$2"
+}
+found_all() { # found_all LIST: every file that the later steps of $system take
+  if [[ $system == linux ]]; then found DEB "$1" && found APPIMAGE "$1"; else found ASSET "$1" && { [[ $system != windows ]] || [[ "$KIND_OF" == build ]] || found ASSET_FOR_WINDOWS "$1"; }; fi
+}
+none_found() { ! grep -q "ASSET\|DEB\|APPIMAGE" "$work/env"; }
+downloads() {
+  local s system workflow name wrong env id f KIND_OF
+  local serve="The signed files of the newer version, as Latest on this machine's github.com"
+  wrong=$(printf '0%.0s' $(seq 64))
+  mkdir -m 700 "$work/keys"; mkdir -p "$work/tools" ci/update-test
+  printf '#!/bin/sh\nfor last; do :; done; echo "$last"\n' > "$work/tools/cygpath"
+  printf '#!/bin/sh\necho macOS\n' > "$work/tools/sw_vers"
+  command -v sha256sum > /dev/null || printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$work/tools/sha256sum"
+  command -v shasum > /dev/null || printf '#!/bin/sh\nshift 2; exec sha256sum "$@"\n' > "$work/tools/shasum"
+  printf '#!/bin/sh\necho "$@" > "%s"\n' "$work/started" > ci/update-test/start.sh
+  cp "$root/ci/update-test/fetched.sh" ci/update-test/
+  chmod +x "$work/tools"/* ci/update-test/*
+  cp docs/release/release-key.asc docs/release/ci-release-key.asc
+  release() { # v1.0.1 is published
+    fresh; id=900
+    for f in "$b/release"/*; do cp "$f" "$FAKE/asset-$id"; id=$((id + 1)); sum "$f"; done >> "$FAKE/attested"
+    (cd "$b/release" && ls) | jq -R . | jq -s '[to_entries[] | {id: (900 + .key), name: .value}]' > "$FAKE/assets"
+    jq --slurpfile a "$FAKE/assets" '.releases = [{id: 2, tag_name: "v1.0.1", draft: false, prerelease: true, assets: $a[0]}]' "$FAKE/state.json" > "$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+  }
+  for s in "macos|macos-qa.yml|Download the dmg and verify it as the release notes describe" "windows|rc-smoke.yml|Download the installer and verify it against SHA256SUMS" \
+    "linux|linux-smoke.yml|Download the .deb and the AppImage and verify them as the release notes describe"; do
+    IFS='|' read -r system workflow name <<< "$s"
+    env=(TAG=v1.0.1 EXPECTED_SHA="$sha" BUILD=50 FILES=x); step "$workflow" first
+    check "downloads: $system, the run's inputs are checked first" 'refused "files must be a SHA-256"'
+    KIND_OF=build
+    env=(KIND=build TAG=v1.0.1 EXPECTED_SHA="$sha" BUILD=50 FILES="$want"); fresh; step "$workflow" "$name"
+    check "downloads: $system, the files of the build go to the later steps" '[[ $rc -eq 0 ]] && found_all "$base/want" && grep -q "NOT CHECKED" "$work/out"'
+    env[4]=FILES=$wrong; fresh; step "$workflow" "$name"
+    check "downloads: $system, refuses a build with another checksum than the title names" 'refused "have the checksum $want, not $wrong" && none_found'
+    KIND_OF=release
+    env=(KIND=release TAG=v1.0.1 EXPECTED_SHA="$sha" EXPECTED_SUMS="$sums"); release; step "$workflow" "$name"
+    check "downloads: $system, the published files go to the later steps" '[[ $rc -eq 0 ]] && found_all "$b/release/SHA256SUMS"'
+    env[3]=EXPECTED_SUMS=$wrong; release; step "$workflow" "$name"
+    check "downloads: $system, refuses a release with another SHA256SUMS than the title names" 'refused "SHA256SUMS is $sums, not $wrong" && none_found'
+    if [[ "$system" == windows ]]; then
+      env=(KIND=signed TAG=v1.0.1 EXPECTED_SHA="$sha" EXPECTED_SUMS="$sums" SIGNING=60); fresh; step "$workflow" "$name"
+      check "downloads: windows, the signed installer goes to the start test and to the check of its signature" '[[ $rc -eq 0 ]] && found_all "$b/release/SHA256SUMS"'
+      env[3]=EXPECTED_SUMS=$wrong; fresh; step "$workflow" "$name"
+      check "downloads: windows, refuses signed files with another SHA256SUMS than the title names" 'refused "SHA256SUMS of v1.0.1 is $sums, not $wrong" && none_found'
+      continue
+    fi
+    env=(TAG=v1.0.0 UPDATE_TO=1.0.1 MANIFEST="$manifest" SIGNING=60); fresh; rm -f "$work/started"; step "$workflow" "$serve"
+    check "downloads: $system, the signed files go to the stand-in" '[[ $rc -eq 0 && "$(cat "$work/started")" == "o/r $work/temp/signed v1.0.1 $work/temp/served.log" ]]'
+    env[2]=MANIFEST=$wrong; fresh; rm -f "$work/started"; step "$workflow" "$serve"
+    check "downloads: $system, refuses another update manifest than the title names" 'refused "stable-update.json of v1.0.1 is $manifest, not $wrong" && [[ ! -e "$work/started" ]]'
+    step "$workflow" "The app took the update from the stand-in"
+    check "downloads: $system, a run whose app took nothing from the stand-in fails" 'refused "the app did not take"'
+  done
+  f="if: \${{ inputs.check == 'start' || inputs.sums && !contains(inputs.tag, '-') }}"
+  check "downloads: windows, the signature is checked in the start test and in the app test of a published stable version" \
+    'grep -A1 -F "name: Windows accepts the installer" "$WORKFLOWS/rc-smoke.yml" | grep -qF -- "$f"'
+}
+
 # --- the stand-in for github.com, on another port and without touching what this machine trusts
 stand_in() {
   local port path server
@@ -431,7 +507,7 @@ group() { # group NAME: its cases in a copy of the repository
   "$1"
   exit "$fail"
 }
-groups=(pe build build_runs signed signed_runs inputs stand_in)
+groups=(pe build build_runs signed signed_runs inputs downloads stand_in)
 ((!$#)) || groups=("$@")
 pids=()
 for g in "${groups[@]}"; do

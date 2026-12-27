@@ -273,6 +273,11 @@ early_tests() {
   check "early: a run of only some steps does not count" 'refused "Linux app test: no green run"'
   tested_early; set_state '.runs["linux-smoke.yml"] |= map(.display_title |= sub("Linux app test of v1.0.1"; "Linux app test of v1.0.1, build 50"))'; gate v1.0.1
   check "early: nor one whose title has more in it" 'refused "Linux app test: no green run"'
+  for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
+    good; without "${w%:*}.yml" "app test"
+    app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 1\\ncompleted success 777 $(git rev-parse main) ${w#*:} app test of v1.0.1, SHA256SUMS $published" failure 54; gate v1.0.1
+    check "early: a line break in the title of a red ${w#*:} run makes no green one" 'refused "${w#*:} app test: no green run for these files (newest: none)"'
+  done
   tested_early; set_state '.runs["macos-qa.yml"] |= map(if .id == 21 then .head_sha = "'"$(git commit-tree -m x 'HEAD^{tree}')"'" else . end)'; gate v1.0.1
   check "early: nor one on a commit that is not on main" 'refused "macOS app test: run 21 did not run on a commit of main"'
 }

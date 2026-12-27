@@ -129,10 +129,11 @@ build_files() {
 }
 
 on_main() { git merge-base --is-ancestor "$2" refs/remotes/origin/main || die "$1 did not run on a commit of main"; }
-# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id commit title".
+# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id commit title". One
+# line each: a title is made from what somebody typed, and a line break in it would add a run that never was.
 runs_of() {
   gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
-    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.head_sha) \(.display_title)\"" ||
+    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.head_sha) \(.display_title | gsub(\"[\\r\\n]\"; \"?\"))\"" ||
     die "cannot list the runs of $1"
 }
 apps=()

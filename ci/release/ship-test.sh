@@ -201,6 +201,8 @@ before_signing() {
   check "the test of another build does not count" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].display_title |= sub("test of"; "test (some steps) of")'; ship
   check "nor does one of some steps" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
+  to_windows; windows; set_state '.runs["linux-smoke.yml"][0].display_title |= ("x\n" + . + "\nx")'; ship
+  check "nor one with that title on a line of its own" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].head_branch = "fix/x"'; ship
   check "nor one that ran on a branch" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"] += [.runs["linux-smoke.yml"][0] | .id = 99 | .conclusion = "failure" | .created_at = "2026-01-06T00:00:00Z"]'; ship
@@ -211,12 +213,16 @@ before_signing() {
 while_publishing() {
   to_sign; ended release-sign-stable.yml success; ship
   check "when the signed files cannot be read, the publication goes on" 'says 10 "waiting for the publication" && grep -q "their tests start once they are published" "$work/out" && [[ $(count rc-smoke.yml) == 1 && $(count macos-qa.yml) == 1 ]]'
+  to_sign; signed; FAIL_START=rc-smoke.yml ship
+  check "when one of their tests cannot be started, the publication goes on too, and the others start" 'says 10 "waiting for the publication; the Windows start test to start; " && grep -q "cannot start the Windows start test; it is tried again once the version is published" "$work/out" && [[ $(count rc-smoke.yml) == 1 && $(count macos-qa.yml) == 2 && $(count release-publish-signed.yml) == 1 ]]'
   published; ship
+  check "and that one starts then" 'says 10 "started the Windows start test" && [[ $(count rc-smoke.yml) == 2 && $(count macos-qa.yml) == 2 ]]'
+  to_sign; ended release-sign-stable.yml success; ship; published; ship
   check "and their tests start on the published ones" 'says 10 "the Windows start test" && [[ "$(last rc-smoke.yml .display_title)" == "Windows start test of v1.0.1, SHA256SUMS $(released_sum)" && "$(last rc-smoke.yml .inputs.signing)" == null && $(count macos-qa.yml) == 2 && $(count linux-smoke.yml) == 2 ]]'
   to_published; tests failure "Windows start"; tests success; ship
   check "a signed installer that does not start keeps the version from Latest" 'says 1 "the Windows start test ended" && grep -q -- "--take-back v1.0.1" "$work/out" && [[ $(latest) == v1.0.0 ]]'
   ship --again windows
-  check "--again windows then runs the whole app test on the published installer" 'says 10 "the Windows app test" && [[ $(count rc-smoke.yml) == 3 && "$(last rc-smoke.yml .display_title)" == "Windows app test of v1.0.1, SHA256SUMS $(released_sum)" ]]'
+  check "--again windows then runs the whole app test on the published installer, which checks its signature too" 'says 10 "the Windows app test" && [[ $(count rc-smoke.yml) == 3 && "$(last rc-smoke.yml .display_title)" == "Windows app test of v1.0.1, SHA256SUMS $(released_sum)" ]]'
   tests success; ship
   check "and that one is enough" 'says 10 "v1.0.1 is released" && [[ $(latest) == v1.0.1 && $(count rc-smoke.yml) == 3 ]]'
   to_published; tests failure "macOS update"; tests success; ship

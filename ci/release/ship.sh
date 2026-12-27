@@ -12,8 +12,8 @@
 #                 re-run once: its downloads fail now and then. Failed tests are for a person to look at, and so is
 #                 whatever somebody cancelled
 #   apps          as soon as the build is done, whatever else is missing: the app tests of its files on macOS, Windows and
-#                 Linux. Only the Windows installer changes afterwards, by its signature. Nothing is signed before all
-#                 three are green. When a stored format of the wallet changed, the test plan (docs/release/CHECKLIST.md,
+#                 Linux. Only the Windows installer changes afterwards, by its signature. The signing run starts only
+#                 when all three are green. When a stored format of the wallet changed, the test plan (docs/release/CHECKLIST.md,
 #                 section 7) can start now too: the line for its result is printed
 #   windows       STOP: the Windows signature, unless --azure selects the approved Azure Artifact Signing path
 #   sign          starts the signing run. STOP: the second account's approval
@@ -99,11 +99,12 @@ newest() {
 # The functions of gate-lib.sh ask again too.
 gate_api() { api "$@"; }
 on_main="event=workflow_dispatch&branch=main"
-waiting=()
+waiting=() later=
 # start WHAT WORKFLOW REF QUERY JQ-CONDITION SEEN [-f k=v ...]: dispatches the workflow and waits until the run is listed, so
 # that the next call sees it and does not start a second one. SEEN is the newest run that the caller knew, or empty: when
 # there is another one now, somebody else was faster, and nothing is started. Two people can still start one each in the same
 # second. Then the newest counts, as everywhere here, and the older one is named so that a person can reject or cancel it.
+# With `later` set, a run that cannot be started is no failure, and `later` says when it is tried again.
 start() {
   local what=$1 workflow=$2 ref=$3 query=$4 condition=$5 seen=$6 before run n twice
   shift 6
@@ -114,7 +115,12 @@ start() {
     waiting+=("$what")
     return
   fi
-  gh workflow run "$workflow" -R "$repo" --ref "$ref" "$@" > /dev/null || die "cannot start $what"
+  if ! gh workflow run "$workflow" -R "$repo" --ref "$ref" "$@" > /dev/null; then
+    [[ -n "$later" ]] || die "cannot start $what"
+    say "cannot start $what; $later"
+    waiting+=("$what to start")
+    return
+  fi
   for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
     run=$(newest "$workflow" "$query" "$condition")
     [[ -z "$run" || "$(cut -d' ' -f3 <<< "$run")" == "$(cut -d' ' -f3 <<< "$before")" ]] || break
@@ -153,7 +159,7 @@ wanted() {
 }
 titled() { echo ".display_title == \"$1\""; }
 # early_run NAME BUILD: the app test of that build's files, whatever checksum its title names: the run itself refuses a wrong one.
-early_run() { echo ".display_title | test(\"^$1 of ${tag//./[.]}, build $2, files [0-9a-f]{64}\$\")"; }
+early_run() { printf '%s\n' ".display_title | test(\"\\\\A$1 of ${tag//./[.]}, build $2, files [0-9a-f]{64}\\\\z\")"; }
 # files_of_build: the checksum over the files of the build goes to `files`. It downloads the build's signing inputs.
 files=
 # shellcheck disable=SC2329 # called through `prepare`
@@ -365,7 +371,7 @@ if [[ -z "$release" ]]; then
   # the publication.
   dir=$(mktemp -d)
   if ci/release/signed-files.sh --tag "$tag" --repo "$repo" --signing "$signed" --out "$dir/files" > "$dir/log" 2>&1; then
-    start_test=1
+    start_test=1 later="it is tried again once the version is published"
     signed_tests "$(sha256 < "$dir/files/SHA256SUMS")" "$(sha256 < "$dir/files/stable-update.json")" "$signed"
   else
     cat "$dir/log"

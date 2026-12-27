@@ -91,7 +91,8 @@ its own, so it can be stopped at any time and continued from another machine. `-
 is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the second account. Before enrollment, it stops
 for the Windows signature and prints the YubiKey command. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
 cancelled, is for a person to look at. `--again <step>` then starts the signing, the publication, an app test or the
-update tests anew; the build, CI and Nightly are re-run on GitHub. A failed app test stops the version before it is signed.
+update tests anew; the build, CI and Nightly are re-run on GitHub. The signing run starts only when the three app tests
+of the build are green, and a failed one stops the version there.
 After the promotion it has the version before update
 to the new one on macOS and Linux. If that fails, it prints the command that takes the version back, and does not run
 it.
@@ -159,12 +160,12 @@ The gate works that checksum out again from the published files:
 |---|---|---|
 | Linux, SBOMs | nothing | the same SHA-256 |
 | macOS | nothing: the build signs, notarizes and staples the app and the disk image already | the same SHA-256 |
-| Windows installer | an Authenticode signature is added | the signature is taken off again (`ci/release/pe-signature.py`), and the rest has the same SHA-256. A file whose layout leaves room for anything else is refused |
+| Windows installer | an Authenticode signature is added | the signature is taken off again (`ci/release/pe-signature.py`), and the rest has the same SHA-256. Only the signature itself and up to seven zero bytes before it can differ; a file with anything else in it is refused. The start test asks Windows about the signature |
 
 The checksum in the title is the SHA-256 of the published `SHA256SUMS`, sorted by name, with the unsigned installer's
-checksum in place of the signed one's. So one different byte in any file makes the run count for nothing. Then the start test of the
-signed installer is needed too. An app test of the published files still counts, by the SHA-256 of `SHA256SUMS` in its title,
-and needs no start test. The newest run of either kind decides, so a failed one is not hidden by an older green one. The update
+checksum in place of the signed one's. So one different byte in any file, but for that signature, makes the run count for
+nothing. Then the start test of the signed installer is needed too. An app test of the published files still counts, by the SHA-256 of `SHA256SUMS` in its title,
+and needs no start test, because it checks the signature itself. The newest run of either kind decides, so a failed one is not hidden by an older green one. The update
 tests before the release name the SHA-256 of `stable-update.json`, which lists the checksum of each file an app can
 update to. The workflows that run a downloaded app hold no secret, no environment and no write permission
 (`ci/github/workflow-lint.py`, rule 7).
