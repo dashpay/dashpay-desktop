@@ -9,9 +9,9 @@ import { hasCode } from "../api/backend";
 import { creditsToDuffsUp } from "../api/pending";
 import type { ContestStatus, CostTable, CreditLevelName, DashPayEventInfo, DashPayEventPage, IdentitySummary, PendingTopUp, StuckTopUpFunding } from "../api/generated/types";
 import { formatLocale, messageTable, t } from "../i18n";
-import { INSTANT_COPY, instantOffer, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
+import { homographSafe, INSTANT_COPY, instantOffer, nameDuringVote, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
 import { REG_COPY } from "./registration";
-import { COPY, homeCard, namesState, temporaryLine, withTable, type CardModel, type NamesState, type StatusInputs } from "./status";
+import { COPY, homeCard, namesState, openVotes, temporaryLine, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
 import { initials } from "../contacts/model";
 
 const pr = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.profile.${prefix}` : "dashpay.profile", keys);
@@ -114,26 +114,20 @@ export const PROFILE_COPY = withTable(
   },
 );
 
-/** The own contest the status reports while one runs. */
-export interface ContestRef {
-  label: string;
-  endsAt: number | null;
-}
-
 /** The page's state (P1–P6); `data-state` on `profile-body`. */
 export type PageModel =
   | { kind: "loading" }
   /** P2, P3: DP1-08's card for the state (D2); `noProfile` says the heading over it. */
   | { kind: "card"; card: CardModel; noProfile: boolean }
-  /** P4–P6: the main identity's page; `contest` is the status's contest while one runs. */
-  | { kind: "ready"; main: IdentitySummary; contest: ContestRef | null };
+  /** P4–P6: the main identity's page; `contests` are the votes that run on its names. */
+  | { kind: "ready"; main: IdentitySummary; contests: ContestRef[] };
 
 export function pageModel(i: StatusInputs): PageModel {
   if (i.statusError) return { kind: "card", card: homeCard(i)!, noProfile: false };
   const s = i.status;
   if (s && (s.kind === "ready" || s.kind === "contestPending")) {
     if (!i.main) return { kind: "loading" };
-    return { kind: "ready", main: i.main, contest: s.kind === "contestPending" ? { label: s.label, endsAt: s.endsAt } : null };
+    return { kind: "ready", main: i.main, contests: openVotes(s) };
   }
   const c = s ? homeCard(i) : null;
   return c ? { kind: "card", card: c, noProfile: s?.kind !== "startupIncomplete" } : { kind: "loading" };
@@ -340,9 +334,9 @@ export function tallyRows(c: ContestStatus): TallyRow[] {
   ];
 }
 
-/** The own contest's card while the status is `contestPending` (R1–R6). The temporary name is
- * the contest's own when it reads one, else the main name when it differs from the label (as
- * the Home card says it, DP1-08). */
+/** The own contest's card while the status is `contestPending` (R1–R6). The name until
+ * then is the main name when it differs from the label (as the Home card says it, DP1-08), else the
+ * temporary one the contest reads; none while its names are being read. */
 export function requestModel(
   label: string,
   endsAt: number | null,
@@ -355,11 +349,14 @@ export function requestModel(
 ): RequestModel {
   const C = PROFILE_COPY.request;
   const read = contest && contest.label === label ? contest : undefined;
+  const fromMain = !main.namesUpdating && main.mainName && main.mainName !== label ? main.mainName : null;
   const closed = { temporary: null, instant: false, short: false, failed: null, readFailed: false };
   switch (read?.state.kind) {
     case "won": {
       // The engine's proved result (a won state), never the tally; the instant name stays owned.
-      const kept = instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
+      // A main name the user picked stays the main one.
+      const instantName = instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
+      const kept = instantName && (!fromMain || homographSafe(fromMain) === homographSafe(instantName)) ? instantName : null;
       return { ...closed, state: "won", title: C.won.title(label), lines: [kept ? VOTE_COPY.wonMain(label, kept) : C.won.text], tally: tallyRows(read) };
     }
     case "lost":
@@ -368,8 +365,7 @@ export function requestModel(
       return { ...closed, state: "locked", title: C.locked.title(label), lines: [C.locked.text], tally: tallyRows(read) };
     default: {
       const end = read?.endsAt ?? endsAt;
-      const fromMain = !main.namesUpdating && main.mainName && main.mainName !== label ? main.mainName : null;
-      const temporary = temporaryForDisplay(read?.temporaryName ?? fromMain, instant);
+      const temporary = nameDuringVote(fromMain, main.namesUpdating ? null : (read?.temporaryName ?? null), instant);
       const lines: string[] = [C.deciding, end === null ? C.notify : C.endsOn(date(end))];
       if (temporary) lines.push(temporaryLine(temporary, label, instant?.asked));
       const offer = instantOffer(main, temporary, instant);

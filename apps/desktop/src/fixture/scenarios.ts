@@ -828,10 +828,17 @@ function contestPending(w: World, endsAt: number | null): World {
   const world = registered();
   w.dashpay = {
     ...world,
-    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 },
+    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] },
     identities: world.identities.map((i) => ({ ...i, names: ["alice007"], mainName: "alice007" })),
   };
   return w;
+}
+
+/** The vote on "alice" with two more beside it. */
+function severalContests(w: World): World {
+  const c = contestPending(w, 1_900_000_000);
+  if (c.dashpay.status.kind === "contestPending") c.dashpay.status.others = [{ label: "wonder", endsAt: 1_900_600_000 }, { label: "hatter", endsAt: null }];
+  return c;
 }
 
 /** The main identity's tokens (tokens.ts `heldTokens`). */
@@ -3016,6 +3023,19 @@ const SCENARIOS = {
   /** The next withdrawal goes unanswered and unlisted, then executes before the one after it,
    * which is refused naming it (D24). */
   "dashpay-withdraw-lost-landed": (t) => withCredits(base(t), { nextWithdraw: "lostLanded" }),
+  /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
+  "dashpay-contests": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice007", "looking-glass"], mainName: "looking-glass" }));
+    w.dashpay.temporaryName = "alice007";
+    return w;
+  },
+  /** The same votes, and no username yet. */
+  "dashpay-contests-no-temporary": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: [], mainName: null }));
+    return w;
+  },
   /** "alice" contested with no temporary name: Create instant username (R1, D13). */
   "dashpay-contest-no-temporary": (t) => {
     const w = contestPending(base(t), 1_900_000_000);

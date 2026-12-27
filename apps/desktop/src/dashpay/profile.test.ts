@@ -69,8 +69,11 @@ describe("the page (IOS-069)", () => {
     expect(pageModel(statusInputs({ status: { kind: "noIdentity", reason: null }, main: undefined }))).toMatchObject({ kind: "card", noProfile: true, card: { state: "join" } });
     expect(pageModel(statusInputs({ status: { kind: "startupIncomplete", startup: "starting" }, main: undefined }))).toMatchObject({ kind: "card", noProfile: false });
     expect(pageModel(statusInputs({ status: { kind: "registering", draft: "reg-1" }, main: undefined }))).toMatchObject({ kind: "card", noProfile: true });
-    expect(pageModel(statusInputs({}))).toMatchObject({ kind: "ready", contest: null });
-    expect(pageModel(statusInputs({ status: { kind: "contestPending", identity: "AliceId", label: "al", endsAt: 9, votePollMs: null } }))).toMatchObject({ kind: "ready", contest: { label: "al", endsAt: 9 } });
+    expect(pageModel(statusInputs({}))).toMatchObject({ kind: "ready", contests: [] });
+    expect(pageModel(statusInputs({ status: { kind: "contestPending", identity: "AliceId", label: "al", endsAt: 9, votePollMs: null, others: [{ label: "bob", endsAt: null }] } }))).toMatchObject({
+      kind: "ready",
+      contests: [{ label: "al", endsAt: 9 }, { label: "bob", endsAt: null }],
+    });
   });
 
   it("D4: the header's display name, @name, message and initials; the names states", () => {
@@ -244,14 +247,20 @@ describe("the request card (IOS-068, AND-071)", () => {
   });
 
   it("R1, R2: open, the end or a notice, and the temporary name or an instant one (D13)", () => {
-    const open = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice(), date, ON);
+    const open = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ mainName: "al2025", names: ["al2025"] }), date, ON);
     expect(open).toMatchObject({ state: "open", title: "Voting – @al", temporary: "al2025", instant: false, readFailed: false });
     expect(open.lines).toEqual([PROFILE_COPY.request.deciding, "Results on day 1900000000.", "Until then you are @al2025."]);
     const noEnd = requestModel("al", null, undefined, false, alice({ mainName: null, names: [] }), date, ON);
     expect(noEnd).toMatchObject({ tally: null, temporary: null, instant: true });
     expect(noEnd.lines).toEqual([PROFILE_COPY.request.deciding, PROFILE_COPY.request.notify]);
-    // The main name stands in for a temporary one the contest did not read.
+    // The contest reads the last temporary name registered, also one from an earlier vote: the main name goes first.
+    const other = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ names: ["al2025", "alice"] }), date, ON);
+    expect(other).toMatchObject({ temporary: "alice", instant: false });
+    expect(other.lines.at(-1)).toBe("Until then you are @alice.");
     expect(requestModel("al", null, undefined, false, alice(), date, ON)).toMatchObject({ temporary: "alice", instant: false });
+    // No main name read: the temporary one; none while the names are being read, as the main one may be another.
+    expect(requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ mainName: null, names: [] }), date, ON)).toMatchObject({ temporary: "al2025" });
+    expect(requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ namesUpdating: true }), date, ON)).toMatchObject({ temporary: null, instant: false });
   });
 
   it("R3–R5: the result read before the status moved", () => {
@@ -283,8 +292,8 @@ describe("the request card (IOS-068, AND-071)", () => {
   it("gate (a): a watch-only wallet hides the offer, the card action and the won line; a keyed mainnet wallet shows them", () => {
     const none = alice({ mainName: null, names: [] });
     const card = (instant: InstantInputs) =>
-      homeCard(statusInputs({ status: { kind: "contestPending", identity: "AliceId", label: "al", endsAt: 5, votePollMs: null }, main: none, instant }));
-    const won = (instant: InstantInputs) => requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice(), date, instant).lines;
+      homeCard(statusInputs({ status: { kind: "contestPending", identity: "AliceId", label: "al", endsAt: 5, votePollMs: null, others: [] }, main: none, instant }));
+    const won = (instant: InstantInputs) => requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice({ mainName: "al2", names: ["al2"] }), date, instant).lines;
 
     expect(requestModel("al", 5, undefined, false, none, date, ON).instant).toBe(true);
     expect(card(ON)).toMatchObject({ action: { kind: "instantName" }, secondary: { kind: "votingInfo" } });
@@ -296,7 +305,10 @@ describe("the request card (IOS-068, AND-071)", () => {
   });
 
   it("vote won: the main name switches, said only on the engine's proved result, never a tally", () => {
-    const won = requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice(), date, ON);
+    const al2 = alice({ mainName: "al2", names: ["al2"] });
+    const won = requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, al2, date, ON);
+    // Another main name was picked: it stays the main one.
+    expect(requestModel("al", 5, contest({ state: { kind: "won" }, temporaryName: "al2" }), false, alice(), date, ON).lines).toEqual([PROFILE_COPY.request.won.text]);
     expect(won.lines).toEqual(["“al” is now your main username. Your instant username “al2” stays yours too."]);
     // An open contest whose tally leads says nothing of winning.
     const leading = requestModel("al", 5, contest({ temporaryName: "al2", contenders: [{ identity: "AliceId", votes: 99, isSelf: true }] }), false, alice(), date, ON);

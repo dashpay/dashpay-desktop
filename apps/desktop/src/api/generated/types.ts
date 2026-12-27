@@ -1475,7 +1475,7 @@ finishedAt: number | null, };
  * The banner state shared by the Home card, the identity chip and the
  * Contacts empty state.
  */
-export type DashPayStatus = { "kind": "noIdentity", reason: NoIdentityReason | null, } | { "kind": "registering", draft: string, } | { "kind": "contestPending", identity: string, label: string, endsAt: number | null, votePollMs: number | null, } | { "kind": "ready", main: string, } | { "kind": "startupIncomplete", startup: StartupStatus, };
+export type DashPayStatus = { "kind": "noIdentity", reason: NoIdentityReason | null, } | { "kind": "registering", draft: string, } | { "kind": "contestPending", identity: string, label: string, endsAt: number | null, votePollMs: number | null, others: Array<OpenContest>, } | { "kind": "ready", main: string, } | { "kind": "startupIncomplete", startup: StartupStatus, };
 
 /**
  * Tools ▸ Information's DashPay card.
@@ -3395,6 +3395,11 @@ export type NotificationPermission = "granted" | "denied" | "prompt";
  * What a pasted private key of another identity can do for its usernames.
  */
 export type OldIdentityCheck = { "kind": "notAKey" } | { "kind": "wrongNetwork" } | { "kind": "noIdentity" } | { "kind": "sameIdentity" } | { "kind": "masterKey", identity: string, } | { "kind": "keyCannotSign", identity: string, } | { "kind": "noUsernames", identity: string, } | { "kind": "ready", identity: string, names: Array<string>, };
+
+/**
+ * A username still being voted on; `endsAt` is `null` while its end is not read.
+ */
+export type OpenContest = { label: string, endsAt: number | null, };
 
 /**
  * What a tapped OS notification is about (`shell::notices`), as the bell

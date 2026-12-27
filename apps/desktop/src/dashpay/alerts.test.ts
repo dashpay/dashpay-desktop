@@ -47,7 +47,7 @@ describe("a registration's alert", () => {
       title: "Your username is ready",
       body: "@satoshi42 is yours. Friends can now find you and pay you by name.",
     });
-    expect(registrationAlert("satoshi", { kind: "contestPending", identity: "id", label: "satoshi", endsAt: null, votePollMs: null }, undefined)).toEqual({
+    expect(registrationAlert("satoshi", { kind: "contestPending", identity: "id", label: "satoshi", endsAt: null, votePollMs: null, others: [] }, undefined)).toEqual({
       title: "Your username request is in",
       body: "The network is now voting on @satoshi.",
     });

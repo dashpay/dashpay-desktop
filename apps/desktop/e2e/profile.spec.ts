@@ -481,6 +481,29 @@ test("IOS-068 R1 / D11: the tally, the deadline and the temporary name; voting i
   await expect(page.getByTestId("voting-info")).toBeVisible();
 });
 
+test("several votes: a card for each, and until then the primary username, not an earlier temporary one", async ({ page }) => {
+  await openProfile(page, "dashpay-contests");
+  await expect(request(page)).toHaveCount(3);
+  for (const [n, label, result] of [
+    [0, "alice", "Results on Mar 17, 2030."],
+    [1, "wonder", "Results on Mar 24, 2030."],
+    [2, "hatter", "We will notify you when voting ends."],
+  ] as const) {
+    const card = request(page).nth(n);
+    await expect(card).toContainText(`Voting – @${label}`);
+    await expect(card).toContainText(result);
+    await expect(card).toContainText("Until then you are @looking-glass.");
+    await expect(card.getByTestId("profile-tally")).toContainText("Votes for you12");
+  }
+});
+
+test("several votes without a username: the instant username is offered once", async ({ page }) => {
+  await openProfile(page, "dashpay-contests-no-temporary");
+  await expect(request(page)).toHaveCount(3);
+  await expect(request(page).nth(0).getByTestId("profile-instant")).toBeVisible();
+  await expect(page.getByTestId("profile-instant")).toHaveCount(1);
+});
+
 test("D13: Create instant username opens the credits path and refuses a contested label", async ({ page }) => {
   await openProfile(page, "dashpay-contest-no-temporary");
   await expect(page.getByTestId("profile-username")).toHaveText("@alice · Pending");

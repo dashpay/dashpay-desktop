@@ -61,7 +61,7 @@ R1, R1 with the instant offer, R3–R5 and the sheet's T1, T2, T4 (D26).
 | P3 | `noIdentity`, `registering`, `startupIncomplete`, watch-only | "You have no DashPay profile yet" + DP1-08's Home card for the state, with its action (D2) | `dashpay-no-identity`, `dashpay-registering` |
 | P4 | `ready`, named identity | header (initials avatar, display name, @name, public message), usernames with the offer to move one here with an old identity's key (DP1-09, #2095), identity id with copy, credits, outcome rows | `dashpay-registered` |
 | P5 | `ready`, no name (`namesState` none / updating / unknown) | header with "No username" + Choose a username (DP1-09 credits path), "Updating…", "Username not loaded" | `dashpay-no-username`, `dashpay-names-updating`, `dashpay-names-unknown` |
-| P6 | `contestPending` | P4 + the request card (R1–R6) above the credits | `dashpay-contest-pending`, `dashpay-contest-no-temporary` |
+| P6 | `contestPending` | P4 + a request card (R1–R6) for each open vote above the credits, the instant offer on the first only | `dashpay-contest-pending`, `dashpay-contest-no-temporary`, `dashpay-contests` |
 
 **Credits block** (`profile-credits`, `data-level`):
 
