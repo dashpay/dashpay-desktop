@@ -20,13 +20,13 @@ import { usePageStack, useSubPageTitle } from "../../app/navigation";
 import { useCompact } from "../../app/layout";
 import { InsetGroup } from "../../components/InsetGroup";
 import { CopyValue, DetailRow } from "../../components/detail";
-import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, type ContestRef, type CreditsModel } from "../../dashpay/profile";
+import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, type CreditsModel } from "../../dashpay/profile";
 import { editProfileFor, type EditProfileModel } from "../../dashpay/editProfile";
 import { profileAvatarKey, useAvatarUploadAvailable, useContactPictures, useContest, useCostTable, useOutcomeEvents, usePendingTopUps, useProfileLimits, useRefreshBalanceOnVisit, useStuckTopUps } from "../../dashpay/profileQueries";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { useStatusInputs } from "../../dashpay/queries";
 import { useMyUserLink } from "../../contacts/queries";
-import type { CardActionKind, CardModel, StatusInputs } from "../../dashpay/status";
+import type { CardActionKind, CardModel, ContestRef, StatusInputs } from "../../dashpay/status";
 import { outcomeText, topUpErrorText, topUpFor, type TopUpFlow } from "../../dashpay/topup";
 import { withdrawFor } from "../../dashpay/withdraw";
 import { wizardFor } from "../../dashpay/wizard";
@@ -617,7 +617,7 @@ function PhoneProfile({
   );
 }
 
-function Ready({ walletId, network, main, contest, inputs }: { walletId: string; network: NetworkInfo; main: IdentitySummary; contest: ContestRef | null; inputs: StatusInputs }) {
+function Ready({ walletId, network, main, contests, inputs }: { walletId: string; network: NetworkInfo; main: IdentitySummary; contests: ContestRef[]; inputs: StatusInputs }) {
   useT();
   const b = useBackend();
   const flow = useModel(topUpFor(b, walletId));
@@ -641,6 +641,10 @@ function Ready({ walletId, network, main, contest, inputs }: { walletId: string;
     keyless: inputs.keyless,
   });
   const rows = new Map((pending.data ?? []).map((p) => [p.txid, p]));
+  const contest = contests[0] ?? null;
+  // An instant username beside the votes is offered once, on the first one's card.
+  const further = { ...inputs, instant: inputs.instant && { ...inputs.instant, offered: false } };
+  const requests = contests.map((c, n) => <RequestCard key={c.label} walletId={walletId} main={main} contest={c} inputs={n === 0 ? inputs : further} />);
   const editor = useEditor(walletId);
   const compact = useCompact();
   const keysFirst = useKeysFirst(walletId);
@@ -672,7 +676,7 @@ function Ready({ walletId, network, main, contest, inputs }: { walletId: string;
     return (
       <>
         <PhoneProfile walletId={walletId} network={network} main={main} contest={contest} model={model} credits={credits} tokens={tokens} onEdit={edit} />
-        {contest && <RequestCard walletId={walletId} main={main} contest={contest} inputs={inputs} />}
+        {requests}
         <Outcomes walletId={walletId} identity={main.identity} date={inputs.date} />
         {sheets}
       </>
@@ -681,7 +685,7 @@ function Ready({ walletId, network, main, contest, inputs }: { walletId: string;
     <>
       <ProfileHeader tips={<TipButton walletId={walletId} identity={main.identity} />} main={main} contest={contest?.label ?? null} walletId={walletId} network={network.dirName} onEdit={edit} />
       <ProfileDetails walletId={walletId} main={main} contest={contest?.label ?? null} />
-      {contest && <RequestCard walletId={walletId} main={main} contest={contest} inputs={inputs} />}
+      {requests}
       {credits}
       <Outcomes walletId={walletId} identity={main.identity} date={inputs.date} />
       {tokens}
@@ -716,7 +720,7 @@ export function MyProfilePage({ walletId, network }: { walletId: string; network
   };
   return (
     <Page route="profile">
-      <div className="profile-body" data-testid="profile-body" data-state={page.kind === "ready" ? (page.contest ? "contest" : "ready") : page.kind === "card" ? (page.noProfile ? "noProfile" : page.card.state) : "loading"}>
+      <div className="profile-body" data-testid="profile-body" data-state={page.kind === "ready" ? (page.contests.length > 0 ? "contest" : "ready") : page.kind === "card" ? (page.noProfile ? "noProfile" : page.card.state) : "loading"}>
         {page.kind === "loading" && (
           <p className="placeholder-note" role="status">
             {PROFILE_COPY.loading}
@@ -728,7 +732,7 @@ export function MyProfilePage({ walletId, network }: { walletId: string; network
             <DashPayCard card={page.card} onAction={onAction} />
           </>
         )}
-        {page.kind === "ready" && <Ready walletId={walletId} network={network} main={page.main} contest={page.contest} inputs={inputs} />}
+        {page.kind === "ready" && <Ready walletId={walletId} network={network} main={page.main} contests={page.contests} inputs={inputs} />}
       </div>
     </Page>
   );

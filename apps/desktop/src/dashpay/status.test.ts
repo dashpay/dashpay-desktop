@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DashPayStatus, IdentitySummary, RegistrationFailure, RegistrationStatus, StartupStatus } from "../api/generated/types";
-import { CLAIM_REFUSAL, COPY, FAQ, failureText, homeCard, homeCardPending, JOIN_COPY, heldWithBoth, joinModel, namesState, QUOTE_LABEL, READINESS_FAILED, SHIELDED_NOT_OFFERED, COIN_FEE_DUFFS, roundedCost, shieldedFunds, shortfallOf, stepOf, VOTING_INFO, WAITS, type DashElsewhere, type Funds, type StatusInputs } from "./status";
+import { CLAIM_REFUSAL, COPY, FAQ, failureText, furtherVoteCards, homeCard, homeCardPending, JOIN_COPY, heldWithBoth, joinModel, namesState, QUOTE_LABEL, READINESS_FAILED, SHIELDED_NOT_OFFERED, COIN_FEE_DUFFS, roundedCost, shieldedFunds, shortfallOf, stepOf, voteOn, VOTING_INFO, WAITS, type DashElsewhere, type Funds, type StatusInputs } from "./status";
 import type { ShieldedCheckName, ShieldedReadiness } from "../api/generated/types";
 import { t } from "../i18n";
 import { INSTANT_COPY, VOTE_COPY, type InstantInputs } from "./instantOffer";
@@ -248,7 +248,7 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
   });
 
   it("S15 / AND-069–070: a contested username's vote, its end or a notice, and the temporary name", () => {
-    const contest = (endsAt: number | null): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt, votePollMs: null });
+    const contest = (endsAt: number | null): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt, votePollMs: null, others: [] });
     expect(homeCard(inputs(contest(1_900_000_000), { main: identity("alice007") }))).toMatchObject({
       state: "voting",
       tone: "pending",
@@ -259,6 +259,21 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     // No end known; the temporary name only from a live read.
     expect(homeCard(inputs(contest(null), { main: identity(null, true) }))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
     expect(homeCard(inputs(contest(null)))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
+  });
+
+  it("several votes: a card of its own for each further one, with when it is decided", () => {
+    const votes = (others: { label: string; endsAt: number | null }[]): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt: 5, votePollMs: null, others });
+    const two = [{ label: "bob", endsAt: 9 }, { label: "carol", endsAt: null }];
+    expect(homeCard(inputs(votes(two)))!.title).toBe("Voting – @alice");
+    expect(furtherVoteCards(inputs(votes(two)))).toMatchObject([
+      { state: "voting", title: "Voting – @bob", lines: ["Results on day 9."], action: null },
+      { state: "voting", title: "Voting – @carol", lines: [COPY.voting.notify], action: null },
+    ]);
+    expect(furtherVoteCards(inputs(votes([])))).toEqual([]);
+    expect(furtherVoteCards(inputs(votes(two), { statusError: true }))).toEqual([]);
+    expect(furtherVoteCards(inputs({ kind: "ready", main: "A" }))).toEqual([]);
+    expect(voteOn(votes(two), "B0B")).toEqual(two[0]);
+    expect(voteOn(votes(two), "dave")).toBeUndefined();
   });
 
   it("S17 (BL-153 D12): an identity without a username is asked to choose one", () => {
@@ -460,7 +475,7 @@ describe("AND-071 / IOS-134 voting info and IOS-129 FAQ", () => {
 });
 
 describe("the voting card's instant username (D4 reversed)", () => {
-  const CONTEST: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: 1_900_000_000, votePollMs: null };
+  const CONTEST: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: 1_900_000_000, votePollMs: null, others: [] };
   const named = (mainName: string | null, balance: string | null = "5000000000") =>
     ({ identity: "A", mainName, names: mainName ? [mainName] : [], namesUpdating: false, namesCheck: null, balance }) as IdentitySummary;
   const on: InstantInputs = { offered: true, nameCredits: "2000000000", asked: null };
@@ -502,6 +517,8 @@ describe("the voting card's instant username (D4 reversed)", () => {
       lines: [...base, INSTANT_COPY.success("alice2", "alice")],
       action: { kind: "votingInfo" },
     });
+    // Another main name picked meanwhile is the one the identity goes by.
+    expect(homeCard(inputs(CONTEST, { main: named("wonderland"), instant: asked("owned") }))!.lines).toEqual([...base, "Until then you are @wonderland."]);
     expect(homeCard(inputs(CONTEST, { main: named(null), instant: asked("failed") }))).toMatchObject({
       tone: "problem",
       lines: [...base, INSTANT_COPY.failure("alice2")],
@@ -569,7 +586,7 @@ describe("Home's DashPay row still being found", () => {
     expect(homeCardPending(inputs(READY, { main: summary({ namesUpdating: true }) }))).toBe(false);
     expect(homeCardPending(inputs(READY, { mainFailed: true }))).toBe(false);
     expect(homeCardPending(inputs({ kind: "registering", draft: "reg-1" }))).toBe(false);
-    expect(homeCardPending(inputs({ kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] }))).toBe(false);
     expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "identityUnsettled" }))).toBe(false);
     expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "waitingForNetwork" }))).toBe(false);
     expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "notRun" }))).toBe(false);
