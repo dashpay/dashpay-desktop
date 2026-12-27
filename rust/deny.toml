@@ -12,6 +12,15 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
     { id = "RUSTSEC-2026-0371", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
+    # zbus before 6.9 stops reading from the bus after a message whose header has a field it does not
+    # know. No zbus 5 release has the fix, and tauri-plugin-single-instance, tauri-plugin-opener and
+    # tauri-plugin-notification still require zbus 5. In the app this can only stop desktop
+    # integration until a restart (starting the app a second time, notifications, showing a file in
+    # its folder, the color scheme and screen capture, all on the user's own session bus) and the
+    # sleep signal on the system bus. The signing window does not depend on that signal: the one-second check in
+    # dw-app's shell/sleep.rs ends it on its own. [bans] below denies the affected zbus 6 versions.
+    # Remove this ignore, and that ban, when the lock has no zbus 5.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 can be cut off from D-Bus; no patched 5.x and the Tauri plugins require zbus 5; the signing window ends without the bus" },
     # chrono and chrono-tz are unmaintained (added 2026-11-17; no safe upgrade).
     # None of our crates uses them. chrono comes in through the platform pin (dpp, dash-sdk,
     # platform-wallet-storage, rs-dapi-client), tenderdash-proto, the rust-dashcore pin (dash-spv,
@@ -43,6 +52,7 @@ multiple-versions = "allow"
 wildcards = "allow"
 deny = [
     { crate = "curve25519-dalek@>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620 is fixed in 5.1.0; the advisory ignore exists only for 4.1.3, which has no patched 4.x" },
+    { crate = "zbus@>=6.0.0, <6.9.0", reason = "RUSTSEC-2026-0724 is fixed in 6.9.0; the advisory ignore exists only for zbus 5, which has no patched release" },
     { crate = "rsa:<0.10.0", wrappers = ["pgp", "dw-bip70"], reason = "RUSTSEC-2023-0071 is accepted only through pgp for public-key manifest verification, and in dw-bip70's tests (a dev-dependency, never shipped)" },
     { crate = "crypto-bigint:<0.7.9", wrappers = ["cx448", "elliptic-curve"], reason = "RUSTSEC-2026-0387 is accepted only through pgp's elliptic-curve stack for public-key manifest verification" },
 ]
