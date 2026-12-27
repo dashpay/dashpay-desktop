@@ -6427,6 +6427,8 @@
   "settings.backups.files.keepTitle": "Conservare meno backup automatici?",
   "settings.backups.files.keysNotImported": {"one":"{count} chiave esterna al portafoglio HD non è stata importata. Sposta le sue monete in questo portafoglio da Dash Core.","other":"{count} chiavi esterne al portafoglio HD non sono state importate. Sposta le loro monete in questo portafoglio da Dash Core."},
   "settings.backups.files.labelsNotImported": {"one":"{count} etichetta della rubrica non è stata importata.","other":"{count} etichette della rubrica non sono state importate."},
+  "settings.backups.files.p2pkAmount": "Il file salvato mostra monete non spese per {amount}, pagate direttamente a una chiave pubblica. Queste monete non sono mostrate in questo portafoglio. Quando saranno disponibili in Dash Core, inviale a un indirizzo della schermata «Ricevi» di questo portafoglio.",
+  "settings.backups.files.p2pkUnknownAmount": "Il file salvato mostra monete pagate direttamente a una chiave pubblica, che questo portafoglio non mostra. Non permette di stabilire quanto non è ancora speso. In Dash Core, invia le monete disponibili a un indirizzo della schermata «Ricevi» di questo portafoglio.",
   "settings.backups.files.psbtFile": "Questa è una transazione firmata parzialmente. Aprila in Strumenti ▸ PSBT.",
   "settings.backups.files.restored": {"one":"Il portafoglio è stato ripristinato.","other":"{count} portafogli sono stati ripristinati."},
   "settings.backups.files.scriptsNotImported": {"one":"{count} script, ad es. un indirizzo multisig, non è stato importato. Sposta le sue monete in questo portafoglio da Dash Core.","other":"{count} script, ad es. indirizzi multisig, non sono stati importati. Sposta le loro monete in questo portafoglio da Dash Core."},

@@ -6427,6 +6427,8 @@
   "settings.backups.files.keepTitle": "¿Conservar menos copias automáticas?",
   "settings.backups.files.keysNotImported": {"one":"No se importó {count} clave externa a la billetera HD. Mueve sus monedas a esta billetera desde Dash Core.","other":"No se importaron {count} claves externas a la billetera HD. Mueve sus monedas a esta billetera desde Dash Core."},
   "settings.backups.files.labelsNotImported": {"one":"No se importó {count} etiqueta de la libreta de direcciones.","other":"No se importaron {count} etiquetas de la libreta de direcciones."},
+  "settings.backups.files.p2pkAmount": "El archivo guardado muestra {amount} en monedas sin gastar pagadas directamente a una clave pública. Estas monedas no aparecen en esta billetera. Cuando estén disponibles en Dash Core, envíalas a una dirección de la pantalla “Recibir” de esta billetera.",
+  "settings.backups.files.p2pkUnknownAmount": "El archivo guardado muestra monedas pagadas directamente a una clave pública que esta billetera no muestra. No permite saber cuánto queda sin gastar. En Dash Core, envía las monedas disponibles a una dirección de la pantalla “Recibir” de esta billetera.",
   "settings.backups.files.psbtFile": "Esta es una transacción firmada parcialmente. Ábrela en Herramientas ▸ PSBT.",
   "settings.backups.files.restored": {"one":"Se restauró la billetera.","other":"Se restauraron {count} billeteras."},
   "settings.backups.files.scriptsNotImported": {"one":"No se importó {count} script, como una dirección multifirma. Pasa sus monedas a esta billetera desde Dash Core.","other":"No se importaron {count} scripts, como direcciones multifirma. Pasa sus monedas a esta billetera desde Dash Core."},

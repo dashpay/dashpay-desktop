@@ -124,7 +124,7 @@ pub use coinjoin::CoinJoinFailure;
 pub use coins::{CoinFence, CoinFilter, CoinInfo, DUST_PROTECTION_MAX};
 pub use compat::{
     CompatFailure, CoreExportFormat, CoreMnemonicCompatibility, ExportReport, ExportWarning,
-    ImportReport, KeyMaterial, WalletFileKind, inspect_wallet_file,
+    ImportReport, KeyMaterial, P2pkOmission, WalletFileKind, inspect_wallet_file,
 };
 pub use dw_appdb::{BookPurpose, NoteImport, TaxCategory, TxNoteRow};
 pub use dw_hw::{

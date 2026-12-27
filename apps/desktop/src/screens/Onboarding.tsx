@@ -369,7 +369,8 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
     if (keepFile && !fromApp) noteKeepFileRead(model.restoredIds);
     void Promise.resolve(onDone(model.walletId)).finally(() => setOpening(false));
   };
-  const goesStraightOn = device.info.mobile && !model.restoredSkipped && keepFile === false;
+  const p2pkLine = model.restoredP2pkLine;
+  const goesStraightOn = device.info.mobile && !model.restoredSkipped && !p2pkLine && keepFile === false;
   const opened = useRef(false);
   useEffect(() => {
     if (!goesStraightOn || !ready || opened.current) return;
@@ -399,6 +400,11 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
           {model.restoredSkipped.keys > 0 && t("onboarding.file.keysSkipped", { count: model.restoredSkipped.keys })}
           {model.restoredSkipped.keys > 0 && model.restoredSkipped.scripts > 0 && " "}
           {model.restoredSkipped.scripts > 0 && t("onboarding.file.scriptsSkipped", { count: model.restoredSkipped.scripts })}
+        </p>
+      )}
+      {p2pkLine && (
+        <p className="onboarding-text" role="status" data-testid="onboarding-file-p2pk">
+          {p2pkLine}
         </p>
       )}
       {keepFile && (

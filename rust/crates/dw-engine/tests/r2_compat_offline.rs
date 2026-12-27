@@ -26,6 +26,32 @@ impl EventSink for Quiet {
     fn emit(&self, _event: EngineEvent) {}
 }
 
+#[test]
+fn imports_dash_cores_p2pk_wallet_snapshots_with_an_omission_only_before_the_spend() {
+    for (kind, amount) in [
+        ("ordinary", None),
+        ("unspent", Some(50_000_000_000)),
+        ("spent", None),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine(dir.path());
+        let session = open(&engine, None);
+        let path = testdata(&format!("compat/walletdat/bdb_core24_p2pk_{kind}.dat"));
+        let report = engine
+            .block_on(session.import_wallet_dat(path, None, ImportOptions::default()))
+            .unwrap();
+        assert_eq!(
+            report.p2pk_omission,
+            amount.map(dw_engine::P2pkOmission::Duffs),
+            "{kind}"
+        );
+        assert_eq!(
+            session.balances(&report.wallet_id).unwrap().unwrap().total,
+            0
+        );
+    }
+}
+
 fn testdata(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testdata")
