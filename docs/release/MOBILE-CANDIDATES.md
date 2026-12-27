@@ -211,7 +211,7 @@ takes dry runs only. The tag must contain the workflow.
 needed, with France left out of the App Store territories. Declaring YES without a documentation code is refused at
 upload (ITMS-90592). Before adding France, file the French encryption declaration and configure its code.
 
-The `testflight` environment requires a reviewer and allows only the branch `main` and the tags `v*`. Its secrets:
+An upload starts as soon as it is dispatched: no reviewer approves it. The secrets of the `testflight` environment:
 
 | Secret | Value |
 | --- | --- |
