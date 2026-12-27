@@ -282,6 +282,13 @@ export const home = {
     dismiss: "Dismiss",
     openFailed: "Could not open the releases page.",
   },
+  /** The app is connected, but the sync has not moved for minutes. In place of `historyGap`, whose
+   * buttons it has. `title` is also a phone's one-line notice; the sheet it opens says `text`. The sync
+   * progress sheet says `text` too. */
+  syncStuck: {
+    title: "Sync is stuck",
+    text: "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.",
+  },
   /** Open wallets whose history starts before the block data this install keeps: their earlier
    * payments are missing until chain data is reset. `wallet` is a wallet's name. */
   historyGap: {

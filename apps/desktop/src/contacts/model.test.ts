@@ -58,7 +58,7 @@ const hit = (n: number, relation: UserHit["relation"] = "stranger"): UserHit => 
 describe("Contacts view model", () => {
   it("IOS-072 shows the main identity's contacts, a contested identity's, and the Join prompt without one", () => {
     expect(contactsOwner({ kind: "ready", main: "M" })).toEqual({ kind: "identity", identity: "M" });
-    expect(contactsOwner({ kind: "contestPending", identity: "C", label: "al", endsAt: null, votePollMs: null })).toEqual({ kind: "identity", identity: "C" });
+    expect(contactsOwner({ kind: "contestPending", identity: "C", label: "al", endsAt: null, votePollMs: null, others: [] })).toEqual({ kind: "identity", identity: "C" });
     expect(contactsOwner({ kind: "noIdentity", reason: "watchOnly" })).toEqual({ kind: "join", reason: "watchOnly" });
     expect(contactsOwner({ kind: "registering", draft: "1" })).toEqual({ kind: "registering" });
     expect(contactsOwner(undefined)).toEqual({ kind: "starting" });

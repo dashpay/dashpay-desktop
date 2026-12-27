@@ -1625,6 +1625,7 @@ impl NetworkSession {
         };
         self.apply_cadence(&manager);
         self.platform.visible.send_replace(cadence.window_visible);
+        self.hub.tracker().on_screen(cadence.window_visible);
         if cadence.window_visible && !before.window_visible {
             self.platform.returns.fetch_add(1, Ordering::SeqCst);
             if self.platform.is_running() {

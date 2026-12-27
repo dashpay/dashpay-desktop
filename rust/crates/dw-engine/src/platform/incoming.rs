@@ -5,8 +5,9 @@
 //!
 //! Built at each read from the engine's own durable records of what this
 //! wallet started; nothing here signs, selects, holds or sends, and all it
-//! writes is a display mark ([`LANDED_PREFIX`]) and, from the dispatch hook,
-//! which payment a withdrawal is made for ([`PURCHASE_PREFIX`]).
+//! writes is display marks ([`LANDED_PREFIX`], [`FOR_PAYMENT_PREFIX`]) and,
+//! from the dispatch hook, which payment a withdrawal is made for
+//! ([`PURCHASE_PREFIX`]).
 //!
 //! **Routes.** Each entry is one record, by the id of the row that record
 //! already gives the screens:
@@ -111,6 +112,10 @@ use crate::{NetworkSession, WalletId};
 /// an unshield's rise. Display only: once landed it is never listed again,
 /// whatever later moves do to that balance or a restart forgets.
 const LANDED_PREFIX: &str = "incoming.landed.";
+
+/// A durable mark, per withdrawal's activity id, that it was made for a
+/// payment though no link says so ([`made_for_payments`]). Display only.
+const FOR_PAYMENT_PREFIX: &str = "incoming.for_payment.";
 
 /// Settings key prefix, in the wallet's local scope, of the
 /// payment a Shielded withdrawal was made for, by the order's hash and the
@@ -262,7 +267,7 @@ pub(crate) struct PurchaseLink {
 
 impl PurchaseLink {
     /// `None` where its script is damaged: no address's.
-    fn withdrawal(&self, id: [u8; 32]) -> Option<OwnWithdrawal> {
+    pub(super) fn withdrawal(&self, id: [u8; 32]) -> Option<OwnWithdrawal> {
         Some(OwnWithdrawal {
             id,
             script: shielded_kept::address_script(&self.script)?,
@@ -527,9 +532,9 @@ fn cache_caught_up(to: &str, cache: &Snapshot, baseline: Option<&Snapshot>) -> b
 }
 
 /// `withdrawals`, the oldest first, and what each awaits. One made for a
-/// payment (`linked`) pays an address issued for it alone, so its payout is
+/// payment (`linked`) pays an address issued for its move, so its payout is
 /// known by that, whatever this device's clock said; of equal parts paying one
-/// address the oldest is paid first.
+/// address the oldest is paid first, and before any other withdrawal to it.
 pub(super) fn oldest_first(
     withdrawals: &[OwnWithdrawal],
     linked: impl Fn(&[u8; 32]) -> bool,
@@ -731,7 +736,7 @@ pub(super) async fn note_purchase(
         .await
 }
 
-type Links = HashMap<[u8; 32], PurchaseLink>;
+pub(super) type Links = HashMap<[u8; 32], PurchaseLink>;
 
 /// The stored links, and the withdrawals of `order` whose link does not
 /// read (`None`: which one it is does not either).
@@ -755,15 +760,23 @@ fn links_of(rows: Vec<(String, Option<String>)>, order: &str) -> (Links, Vec<Opt
     (links, damaged)
 }
 
-/// The withdrawals of `wallet` made for a payment.
-pub(super) async fn linked(
+/// The links of `wallet`'s withdrawals made for a payment, by withdrawal.
+pub(super) async fn links(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<HashSet<[u8; 32]>, crate::EngineError> {
+) -> Result<Links, crate::EngineError> {
     let scope = dw_appdb::local_scope(&wallet.to_string());
     let rows = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)))
         .await?;
-    Ok(links_of(rows, "").0.into_keys().collect())
+    Ok(links_of(rows, "").0)
+}
+
+/// The withdrawals of `wallet` made for a payment.
+async fn linked(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<[u8; 32]>, crate::EngineError> {
+    Ok(links(session, wallet).await?.into_keys().collect())
 }
 
 /// The withdrawals of `order` whose damaged link is all there is to follow
@@ -786,6 +799,20 @@ pub(super) struct HandedStep {
     pub(super) activity: Option<[u8; 32]>,
     /// Its outcome was noted: it went, or may have.
     pub(super) sent: bool,
+}
+
+impl HandedStep {
+    /// The spends of `artifacts` that took exactly its notes.
+    fn spends<'a>(
+        &self,
+        artifacts: &'a [ShieldedArtifact],
+    ) -> impl Iterator<Item = &'a ShieldedArtifact> {
+        artifacts.iter().filter(|a| {
+            let mut took: Vec<[u8; 32]> = a.selected.iter().map(|(n, _)| *n).collect();
+            took.sort_unstable();
+            took == self.notes
+        })
+    }
 }
 
 impl PurchaseLink {
@@ -817,17 +844,13 @@ fn handed_links(
     let mut links = Links::new();
     for step in steps {
         let (mut found, at) = (false, step.link.at);
-        for a in artifacts.unwrap_or_default() {
-            let mut took: Vec<[u8; 32]> = a.selected.iter().map(|(n, _)| *n).collect();
-            took.sort_unstable();
-            if took == step.notes {
-                found = true;
-                let link = PurchaseLink {
-                    at: a.at,
-                    ..step.link.clone()
-                };
-                links.insert(a.activity, link);
-            }
+        for a in step.spends(artifacts.unwrap_or_default()) {
+            found = true;
+            let link = PurchaseLink {
+                at: a.at,
+                ..step.link.clone()
+            };
+            links.insert(a.activity, link);
         }
         if let Some(id) = step.activity {
             found = true;
@@ -1014,6 +1037,52 @@ pub(crate) fn purchase_moves<'a>(
         .collect()
 }
 
+/// [`linked`], and those of `withdrawals` an older app made to finish a
+/// payment's move, which it links to nothing: named by the move's record while
+/// that is kept ([`named_by_records`]), and by a mark ([`FOR_PAYMENT_PREFIX`])
+/// from then on.
+async fn made_for_payments(
+    session: &NetworkSession,
+    wallet: WalletId,
+    withdrawals: &[OwnWithdrawal],
+) -> Result<HashSet<[u8; 32]>, CreditsError> {
+    let mut known = (linked(session, wallet).await).map_err(PlatformError::from)?;
+    let marked = marks(session, wallet, FOR_PAYMENT_PREFIX).await?;
+    known.extend((withdrawals.iter().map(|w| w.id)).filter(|id| marked.contains(&hex::encode(id))));
+    if withdrawals.iter().all(|w| known.contains(&w.id)) {
+        return Ok(known);
+    }
+    let named = named_by_records(session, wallet).await?;
+    let found: Vec<[u8; 32]> = (withdrawals.iter().map(|w| w.id))
+        .filter(|id| !known.contains(id) && named.contains(id))
+        .collect();
+    let ids = found.iter().map(hex::encode).collect();
+    mark(session, wallet, FOR_PAYMENT_PREFIX, ids).await;
+    known.extend(found);
+    Ok(known)
+}
+
+/// The spends that ran the transitions of the moves made for a payment, as the
+/// moves' records name them: by the notes each took or by its activity row
+/// ([`HandedStep::spends`]), never by the address, which another withdrawal may
+/// pay too.
+pub(super) async fn named_by_records(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<HashSet<[u8; 32]>, CreditsError> {
+    let steps = shielded_move::made_for_any(session, wallet).await?;
+    if steps.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let artifacts = shielded_kept::artifacts(session, &wallet.to_string()).await;
+    let artifacts = artifacts.unwrap_or_default();
+    let by_notes = (steps.iter().filter(|s| !s.notes.is_empty()))
+        .flat_map(|s| s.spends(&artifacts).map(|a| a.activity));
+    Ok((steps.iter().filter_map(|s| s.activity))
+        .chain(by_notes)
+        .collect())
+}
+
 /// `DashPay::incoming_transfers`: [`incoming`] over the stored records, the
 /// wallet's history, the cached Platform balances and the shielded passes.
 pub(crate) async fn read(
@@ -1039,7 +1108,7 @@ pub(crate) async fn read(
     let withdrawals: Vec<OwnWithdrawal> = (withdrawals.into_iter())
         .filter(|w| owned.contains(&w.script))
         .collect();
-    let linked = (linked(session, wallet_id).await).map_err(PlatformError::from)?;
+    let linked = made_for_payments(session, wallet_id, &withdrawals).await?;
     let cache = platform_moves::cached_balances(wallet, network).await;
     let done_shields: Vec<String> = (moves.iter())
         .filter(|m| m.kind == MoveKind::ToShielded && m.state == State::Done)
@@ -1085,35 +1154,46 @@ pub(super) async fn landed_marks(
     session: &NetworkSession,
     wallet: WalletId,
 ) -> Result<HashSet<String>, PlatformError> {
+    marks(session, wallet, LANDED_PREFIX).await
+}
+
+/// The ids marked under `prefix`.
+async fn marks(
+    session: &NetworkSession,
+    wallet: WalletId,
+    prefix: &'static str,
+) -> Result<HashSet<String>, PlatformError> {
     let scope = dw_appdb::local_scope(&wallet.to_string());
-    let marks = (session.appdb_op(move |db| db.settings_with_prefix(&scope, LANDED_PREFIX)))
+    let marks = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, prefix)))
         .await
         .map_err(PlatformError::from)?;
     Ok((marks.into_iter())
-        .filter_map(|(key, _)| Some(key.strip_prefix(LANDED_PREFIX)?.to_owned()))
+        .filter_map(|(key, _)| Some(key.strip_prefix(prefix)?.to_owned()))
         .collect())
 }
 
 /// Marks `ids` landed; one not written is decided again by the next read
 /// (a move to Shielded: after a restart, by a pass again, a brief overlap).
 pub(super) async fn mark_landed(session: &NetworkSession, wallet: WalletId, ids: Vec<String>) {
+    mark(session, wallet, LANDED_PREFIX, ids).await;
+}
+
+/// Marks `ids` under `prefix`; a failed write is only logged.
+async fn mark(session: &NetworkSession, wallet: WalletId, prefix: &'static str, ids: Vec<String>) {
     if ids.is_empty() {
         return;
     }
     let scope = dw_appdb::local_scope(&wallet.to_string());
     let written = session
         .appdb_op(move |db| {
-            let keys: Vec<String> = ids
-                .iter()
-                .map(|id| format!("{LANDED_PREFIX}{id}"))
-                .collect();
+            let keys: Vec<String> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
             let writes: Vec<(&str, Option<&str>)> =
                 keys.iter().map(|k| (k.as_str(), Some("1"))).collect();
             db.set_settings_durable(&scope, &writes)
         })
         .await;
     if let Err(e) = written {
-        tracing::warn!(wallet_id = %wallet, error = %e, "an incoming transfer's landed mark was not kept");
+        tracing::warn!(wallet_id = %wallet, error = %e, prefix, "an incoming transfer's mark was not kept");
     }
 }
 

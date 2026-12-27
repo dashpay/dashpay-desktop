@@ -8,16 +8,16 @@
 Send Dash, pay contacts by username, and manage your wallets on macOS, Windows and Linux.</p>
 
 <p align="center">
-  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/dashpay/dashpay-desktop?display_name=tag&sort=semver&label=latest%20release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-1677ff" alt="Platforms: macOS, Windows and Linux">
-  <a href="https://github.com/dashpay/dashpay-desktop/releases"><img src="https://img.shields.io/github/downloads/dashpay/dashpay-desktop/total?label=downloads" alt="GitHub downloads"></a>
+  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
+  <img src="docs/badges/platforms.svg" alt="Platforms: macOS, Windows and Linux">
+  <a href="https://github.com/dashpay/dashpay-desktop/releases"><img src="docs/badges/all-downloads.svg" alt="All downloads"></a>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/readme/home-dark.png" alt="DashPay Desktop Home in the dark theme showing Dash, Shielded and Platform balances, frequent contacts and recent activity" width="900">
 </p>
 
-DashPay Desktop brings the DashPay wallet from iOS and Android to the desktop. One recovery phrase holds your Dash wallet, your DashPay identity and contacts, your Shielded balance and your Platform addresses. On first run, the app asks which network to use (mainnet or testnet) before syncing anything. Dash Core (`dash-qt`) remains the power-user tool for running a node and advanced workflows; DashPay Desktop complements it with a wallet-first experience.
+DashPay Desktop brings the DashPay wallet from iOS and Android to the desktop. One recovery phrase holds your Dash wallet, your DashPay identity and contacts, your Shielded balance and your Platform addresses. A new installation starts on mainnet; to use testnet, choose it under **Advanced options** when you set up the app. Dash Core (`dash-qt`) remains the power-user tool for running a node and advanced workflows; DashPay Desktop complements it with a wallet-first experience.
 
 > **No third-party security audit has been done. Use small amounts only.** Read the [1.0 release notes](docs/release/1.0.0-notes.md) for current limitations and features gated to test networks.
 
@@ -26,62 +26,64 @@ DashPay Desktop brings the DashPay wallet from iOS and Android to the desktop. O
 Get the installer for your operating system from the [latest release](https://github.com/dashpay/dashpay-desktop/releases/latest), or browse [all releases](https://github.com/dashpay/dashpay-desktop/releases) for release candidates.
 
 <p>
-  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="https://img.shields.io/badge/Download-macOS-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
-  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="https://img.shields.io/badge/Download-Windows-111827?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
-  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="https://img.shields.io/badge/Download-Linux%20AppImage-111827?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux AppImage"></a>
+  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="docs/badges/download-macos.svg" alt="Download for macOS"></a>
+  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="docs/badges/download-windows.svg" alt="Download for Windows"></a>
+  <a href="https://github.com/dashpay/dashpay-desktop/releases/latest"><img src="docs/badges/download-linux.svg" alt="Download for Linux"></a>
 </p>
 
-The release page also includes Linux `.deb` and Flatpak bundles when published. The AppImage and `.deb` need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). On current 1.0 release candidates, the macOS app is signed with a Developer ID and notarized by Apple, while the Windows installer is not yet code-signed (Windows shows a first-run SmartScreen warning). See the [release notes](docs/release/1.0.0-notes.md#install) for per-OS install steps.
+For Linux, the release page has an AppImage, a `.deb` and a Flatpak bundle. The AppImage and `.deb` need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later).
+
+The macOS app is signed with a Developer ID and notarized by Apple. The Windows installer of a stable release is signed by Dash Core Group, Inc.; Windows may still show "Windows protected your PC" until many people have downloaded it. The Windows installer of a release candidate is not signed. The [latest release page](https://github.com/dashpay/dashpay-desktop/releases/latest) has the install steps for each system.
 
 ## Feature tour
 
 ### Home and balances
 
-View your Dash wallet, Shielded balance and Platform balance together with sync status, fiat equivalents, frequent contacts and recent activity—in dark or light theme. Platform addresses are active on mainnet for receiving, adding from your Dash wallet, sending to Platform addresses and moving funds back to your Dash wallet.
+View your Dash wallet, Shielded balance and Platform balance together with sync status, fiat equivalents, frequent contacts and recent activity, in dark or light theme. Platform addresses are active on mainnet for receiving, adding from your Dash wallet, sending to Platform addresses and moving funds back to your Dash wallet.
 
 <p><img src="docs/screenshots/readme/home-light.png" alt="Home and balances in the light theme" width="900"></p>
 
 ### Send
 
-Send to a Dash address, a Platform address, a DashPay contact, a `dash:` payment link or a QR code read from an image or your screen. Review fees, InstantSend, change, coin control and multi-recipient payments before signing.
+Send to a username, a DashPay contact, a Dash, Shielded or Platform address, a `dash:` payment link or a QR code read from your camera, your screen or an image. Choose which balance pays. Review fees, InstantSend, change, coin control and multi-recipient payments before signing.
 
 For a Trezor Model One or Model T, see [hardware wallet setup and limitations](docs/hardware-wallets.md). View your Trezor accounts while disconnected. To pay, review the payment in Send and approve it on your Trezor. You can also verify receive addresses and sign messages on the device.
 
-<p><img src="docs/screenshots/readme/pay-dark.png" alt="Send screen in the dark theme" width="900"></p>
+<p><img src="docs/screenshots/readme/send-dark.png" alt="Send screen in the dark theme with recipient, amount and a choice of Dash wallet, Mixed, Shielded and Platform balances" width="900"></p>
 
 ### DashPay contacts and usernames
 
-Register a username, set your profile and avatar, top up or withdraw your identity balance, find contacts and pay people by name. Contact requests, notifications and payment history stay together.
+Register a username, set your profile and avatar, top up or withdraw your DashPay balance, find contacts and pay people by name. Contact requests, notifications and payment history stay together.
 
-<p><img src="docs/screenshots/readme/contacts-dark.png" alt="DashPay contacts and usernames in the dark theme" width="900"></p>
+<p><img src="docs/screenshots/readme/contacts-dark.png" alt="Contacts in the dark theme with contact requests, a contact list and one contact's details" width="900"></p>
 
 ### Shielded
 
-Move Dash between your Dash wallet and the Shielded pool—including Transfer Max across your Dash wallet and DashPay contact coins—receive privately with a shielded address and send shielded payments on mainnet and testnet. Moves between Shielded and Platform addresses work on mainnet and testnet. You can also pay for your DashPay username from Shielded, which keeps it apart from where your funds came from.
+Move Dash between your Dash wallet and the Shielded pool (including Transfer Max across your Dash wallet and DashPay contact coins), receive privately with a shielded address and send shielded payments on mainnet and testnet. Moves between Shielded and Platform addresses work on mainnet and testnet. You can also pay for your DashPay username from Shielded, which keeps it apart from where your funds came from.
 
 <p><img src="docs/screenshots/readme/shielded-dark.png" alt="Shielded receive address and QR code in the dark theme" width="900"></p>
 
 ### Swap
 
-Buy Dash on mainnet through NEAR Intents, or sell it through NEAR Intents or Maya Protocol, in the built-in swap portal: pick the asset and network first, review a live quote and follow the order through settlement.
+Buy Dash on mainnet through NEAR Intents, or sell it through NEAR Intents or Maya Protocol, on the Swap page: pick the asset and network first, review a live quote and follow the order through settlement. The Dash you sell can come from your Dash wallet or your Shielded balance. The app contacts no swap service until you agree.
 
-<p><img src="docs/screenshots/readme/swap-dark.png" alt="Swap flow with asset picker and live quote in the dark theme" width="900"></p>
+<p><img src="docs/screenshots/readme/swap-dark.png" alt="Selling Dash for BTC on the Swap page in the dark theme, with the amount, the balance that pays and an estimate" width="900"></p>
 
-### Gift cards
+### Spend & buy and gift cards
 
-Spend Dash on gift cards through CTX and PiggyCards in a unified catalog that picks the best discount automatically and names the provider on every purchase step. Gift cards are experimental and off by default—enable each provider per network in **Settings → General → Gift cards** (PiggyCards is mainnet-only; CTX works on mainnet and testnet staging).
+**Spend & buy** lists stores and ATMs that take Dash, and gift cards you can buy with Dash from CTX, PiggyCards, Bitrefill and CardsRelay. When several of them sell a card, the app selects the best rate and names the seller; you can choose another. The app contacts no gift card seller until you agree. After that, every seller that works on your network is on, and you can turn each one off in **Settings → General → Gift cards**. PiggyCards and Bitrefill work on mainnet only; CTX and CardsRelay also work on testnet, with their staging services.
 
-<p><img src="docs/screenshots/readme/gift-cards-dark.png" alt="Unified CTX and PiggyCards gift card catalog and quote in the dark theme" width="900"></p>
+<p><img src="docs/screenshots/readme/gift-cards-dark.png" alt="Spend &amp; buy in the dark theme with a list of stores and a gift card offered by CTX and PiggyCards" width="900"></p>
 
 ### CoinJoin
 
-CoinJoin is off by default. Enable it in Settings → CoinJoin to mix Dash with live progress, round targets and amount controls, then spend mixed coins deliberately when you pay. (V24 denomination conversions remain on test networks only in 1.0.)
+CoinJoin is off by default. Enable it in Settings → CoinJoin to mix Dash with live progress, round targets and amount controls, then spend mixed coins deliberately when you pay. V24 denomination conversions are off on mainnet by default.
 
 <p><img src="docs/screenshots/readme/coinjoin-dark.png" alt="CoinJoin mixing progress and controls in the dark theme" width="900"></p>
 
 ### Masternodes and governance
 
-Track masternodes held by your wallet or watched by ProTx hash, inspect payouts and vote on governance proposals and contested usernames with your voting keys. Registration, key-change sends and shared-masternode sends remain on test networks only in 1.0.
+Track masternodes held by your wallet or watched by ProTx hash, inspect payouts and vote on governance proposals and contested usernames with your voting keys. Registration, key-change sends and shared-masternode sends work on test networks and are off on mainnet by default.
 
 <p><img src="docs/screenshots/readme/masternodes-dark.png" alt="Masternodes list and active node details in the dark theme" width="900"></p>
 
@@ -107,7 +109,7 @@ gh attestation verify SHA256SUMS --repo dashpay/dashpay-desktop
 sha256sum -c --ignore-missing SHA256SUMS      # Linux; on macOS: grep <file> SHA256SUMS | shasum -a 256 -c
 ```
 
-Signed stable releases and signed candidates also include a detached PGP signature (`SHA256SUMS.asc`). Follow [`docs/release/verifying.md`](docs/release/verifying.md) and the release notes for full verification instructions.
+Stable releases also include a detached PGP signature (`SHA256SUMS.asc`); release candidates do not. Follow [`docs/release/verifying.md`](docs/release/verifying.md) and the release notes for full verification instructions.
 
 ## Dash Core and developer documentation
 
@@ -115,7 +117,7 @@ DashPay Desktop is the DashPay wallet on desktop, not a replacement for Dash Cor
 
 - [Build and test from source](docs/BUILDING.md)
 - [DashPay product scope](docs/design/DASHPAY.md) · [Roadmap](docs/design/ROADMAP.md)
-- [1.0 release notes](docs/release/1.0.0-notes.md)
+- Release notes: [latest release](https://github.com/dashpay/dashpay-desktop/releases/latest) · [1.0.0](docs/release/1.0.0-notes.md)
 - [Download verification guide](docs/release/verifying.md)
 
 ## License

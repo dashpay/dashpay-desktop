@@ -720,6 +720,8 @@ pub struct SyncStatus {
     pub connected_peers: u32,
     pub caught_up: bool,
     pub seconds_since_progress: Option<u64>,
+    /// Connected, but it has not moved for minutes.
+    pub stuck: bool,
 }
 
 impl From<SyncSnapshot> for SyncStatus {
@@ -736,6 +738,7 @@ impl From<SyncSnapshot> for SyncStatus {
             connected_peers,
             caught_up,
             seconds_since_progress,
+            stuck,
         } = s;
         SyncStatus {
             running,
@@ -753,6 +756,7 @@ impl From<SyncSnapshot> for SyncStatus {
             connected_peers,
             caught_up,
             seconds_since_progress,
+            stuck,
         }
     }
 }

@@ -1265,10 +1265,73 @@ fn purchases_of(rows: Vec<(String, Option<String>)>) -> HashMap<String, MovePurc
         .collect()
 }
 
+/// The transitions handed to the library of every move made for a payment, as
+/// [`made_for`] names those of one. A record that does not read names none.
+pub(super) async fn made_for_any(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<Vec<HandedStep>, ShieldedError> {
+    let scope = scope(wallet);
+    let (mut purchases, rows, forged) = session
+        .appdb_op(move |db| {
+            let purchases = purchases_of(db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)?);
+            if purchases.is_empty() {
+                return Ok(Default::default());
+            }
+            let rows = db.settings_with_prefix_lossy(&scope, MOVE_PREFIX)?;
+            let forged = db.settings_with_prefix_lossy(&scope, FORGED_PREFIX)?;
+            Ok((purchases, rows, forged))
+        })
+        .await
+        .map_err(engine)?;
+    let forged: HashSet<&str> = (forged.iter())
+        .map(|(key, _)| &key[FORGED_PREFIX.len()..])
+        .collect();
+    let network = session.vault().network();
+    Ok((rows.into_iter())
+        .filter_map(|(key, raw)| {
+            let id = &key[MOVE_PREFIX.len()..];
+            let purchase = purchases.remove(id)?;
+            let stored = readable(id, raw?, forged.contains(id)).ok()?;
+            handed_steps(network, &stored.record, &purchase).ok()
+        })
+        .flatten()
+        .collect())
+}
+
+/// `record`'s transitions handed to the library, as made for `purchase`. One
+/// noted planned again took no notes: a later spend of them is another's.
+fn handed_steps(
+    network: dashcore::Network,
+    record: &MoveRecord,
+    purchase: &MovePurchase,
+) -> Result<Vec<HandedStep>, ShieldedError> {
+    let script = pool::core_address(network, &record.address)?.script_pubkey();
+    let sent = |step: &MoveStep| match step.noted {
+        StepNote::Done | StepNote::Pending => Some(true),
+        StepNote::Sending => Some(false),
+        StepNote::Planned | StepNote::Refused { .. } => None,
+    };
+    Ok((record.steps.iter())
+        .filter_map(|step| {
+            Some(HandedStep {
+                sent: sent(step)?,
+                link: PurchaseLink::of_step(
+                    purchase.clone(),
+                    &script,
+                    step.credits,
+                    record.created_at,
+                ),
+                notes: step.notes.iter().filter_map(|n| id_of(n)).collect(),
+                activity: step.activity.as_deref().and_then(id_of),
+            })
+        })
+        .collect())
+}
+
 /// The transitions handed to the library of the moves made for the gift card
-/// order hashed `order`. One noted planned again took no notes: a later spend
-/// of them is another's. A record of theirs that does not read fails the call,
-/// for a day ([`still_stops`]).
+/// order hashed `order` ([`handed_steps`]). A record of theirs that does not
+/// read fails the call, for a day ([`still_stops`]).
 pub(super) async fn made_for(
     session: &NetworkSession,
     wallet: WalletId,
@@ -1292,26 +1355,11 @@ pub(super) async fn made_for(
         }
         .into());
     }
+    let network = session.vault().network();
     let mut out = Vec::new();
     for record in all.known.into_iter().map(|s| s.record) {
-        let Some(purchase) = ids.get(&record.id) else {
-            continue;
-        };
-        let script =
-            pool::core_address(session.vault().network(), &record.address)?.script_pubkey();
-        for step in &record.steps {
-            let sent = match step.noted {
-                StepNote::Done | StepNote::Pending => true,
-                StepNote::Sending => false,
-                StepNote::Planned | StepNote::Refused { .. } => continue,
-            };
-            let at = record.created_at;
-            out.push(HandedStep {
-                link: PurchaseLink::of_step(purchase.clone(), &script, step.credits, at),
-                notes: step.notes.iter().filter_map(|n| id_of(n)).collect(),
-                activity: step.activity.as_deref().and_then(id_of),
-                sent,
-            });
+        if let Some(purchase) = ids.get(&record.id) {
+            out.extend(handed_steps(network, &record, purchase)?);
         }
     }
     Ok(out)

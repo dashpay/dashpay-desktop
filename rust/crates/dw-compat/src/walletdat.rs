@@ -33,6 +33,9 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypter::{self, MasterKeyRecord};
 use crate::descriptor::{HdChain, PkhDescriptor, is_single_key};
 
+mod p2pk;
+pub use p2pk::P2pkOmission;
+
 /// `SQLite format 3\0`.
 pub const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// Berkeley DB btree magic, at byte offset 12 of the first page.
@@ -301,6 +304,7 @@ struct Gather {
     plain_key: bool,
     plain_keys: usize,
     skipped_labels: u32,
+    history: Option<p2pk::History>,
 }
 
 /// The records of a wallet.dat an import uses, not yet decrypted.
@@ -339,6 +343,7 @@ pub struct SqliteWallet {
     /// `Some(true)` when the address book has a mainnet address.
     pub address_mainnet: Option<bool>,
     earliest_key_time: Option<i64>,
+    history: Option<p2pk::History>,
 }
 
 impl std::fmt::Debug for SqliteWallet {
@@ -388,14 +393,29 @@ impl SqliteWallet {
     pub fn from_records<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         records: impl IntoIterator<Item = Result<(K, V), WalletDatError>>,
     ) -> Result<Self, WalletDatError> {
+        Self::read_records(records, true)
+    }
+
+    fn read_records<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+        records: impl IntoIterator<Item = Result<(K, V), WalletDatError>>,
+        include_history: bool,
+    ) -> Result<Self, WalletDatError> {
         let mut wallet = empty_wallet();
-        let mut gather = Gather::default();
+        let mut gather = Gather {
+            history: include_history.then(p2pk::History::default),
+            ..Gather::default()
+        };
         for record in records {
             let (key, value) = record?;
             parse_record(key.as_ref(), value.as_ref(), &mut wallet, &mut gather)?;
         }
         finish(&mut wallet, gather)?;
         Ok(wallet)
+    }
+
+    /// P2PK outputs attributed to this wallet that the file does not show spent.
+    pub fn p2pk_omission(&self, root: &HdRoot) -> Option<P2pkOmission> {
+        self.history.as_ref()?.report(self, root)
     }
 
     /// The key derivation rounds a passphrase costs here: every `mkey`
@@ -944,6 +964,18 @@ fn lengths(path: &Path) -> Option<(u64, u64)> {
 /// says. One that SQLite's own check fails is `Corrupt`, as Dash Core
 /// refuses it at every start: rows on a lost page would only be missing.
 pub fn read_sqlite(path: &Path) -> Result<SqliteWallet, WalletDatError> {
+    read_sqlite_records(path, false)
+}
+
+/// Reads a wallet's keys and the transaction history needed for an import report.
+pub fn read_for_import(path: &Path, container: Container) -> Result<SqliteWallet, WalletDatError> {
+    match container {
+        Container::Sqlite => read_sqlite_records(path, true),
+        Container::BerkeleyDb => read_bdb_records(path, true),
+    }
+}
+
+fn read_sqlite_records(path: &Path, include_history: bool) -> Result<SqliteWallet, WalletDatError> {
     if let Some(log) = pending_log(path) {
         return Err(WalletDatError::NotFlushed(format!(
             "{} holds changes not yet written to the wallet file; close Dash Core (or let it shut \
@@ -984,15 +1016,22 @@ pub fn read_sqlite(path: &Path) -> Result<SqliteWallet, WalletDatError> {
             Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
         })
         .map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
-    SqliteWallet::from_records(rows.map(|row| {
-        let (key, value) = row.map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
-        Ok((key, Zeroizing::new(value)))
-    }))
+    SqliteWallet::read_records(
+        rows.map(|row| {
+            let (key, value) = row.map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
+            Ok((key, Zeroizing::new(value)))
+        }),
+        include_history,
+    )
 }
 
 /// Reads a legacy Berkeley DB `wallet.dat` (or a descriptor wallet stored in
 /// one) into the same records [`read_sqlite`] produces.
 pub fn read_bdb(path: &Path) -> Result<SqliteWallet, WalletDatError> {
+    read_bdb_records(path, false)
+}
+
+fn read_bdb_records(path: &Path, include_history: bool) -> Result<SqliteWallet, WalletDatError> {
     let file = std::fs::File::open(path).map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
     let meta = file
         .metadata()
@@ -1011,7 +1050,8 @@ pub fn read_bdb(path: &Path) -> Result<SqliteWallet, WalletDatError> {
         )));
     }
     let bytes = read_into_fixed(file, meta.len() as usize)?;
-    read_bdb_bytes(&bytes)
+    let records = crate::bdb::read_pairs(&bytes)?.into_iter().map(Ok);
+    SqliteWallet::read_records(records, include_history)
 }
 
 /// Reads `source` into one zeroizing buffer sized before the first byte,
@@ -1066,6 +1106,7 @@ fn empty_wallet() -> SqliteWallet {
         scripts: 0,
         address_mainnet: None,
         earliest_key_time: None,
+        history: None,
     }
 }
 
@@ -1077,6 +1118,7 @@ fn finish(w: &mut SqliteWallet, gather: Gather) -> Result<(), WalletDatError> {
         key_pubs,
         plain_key,
         skipped_labels,
+        history,
         ..
     } = gather;
     for (address, label) in names {
@@ -1103,8 +1145,11 @@ fn finish(w: &mut SqliteWallet, gather: Gather) -> Result<(), WalletDatError> {
     // A key Core did not list as `hdpubkey` is not shown to be on the HD
     // chain, including when the file has no `hdpubkey` records at all.
     w.loose_keys = key_pubs.iter().filter(|p| !hd_pubs.contains(*p)).count() as u32;
+    w.history = history;
     if w.is_descriptor_wallet() {
         sort_descriptors(w)?;
+    } else if let Some(history) = &mut w.history {
+        history.mark_legacy_keys(hd_pubs.into_iter().chain(key_pubs));
     }
     Ok(())
 }
@@ -1214,6 +1259,11 @@ fn parse_record(
     let mut v = Reader::new(value);
     let bad = |what: &str| corrupt(format!("{what} record"));
     match kind {
+        b"tx" => {
+            if let Some(history) = &mut g.history {
+                history.add_record(k, value);
+            }
+        }
         b"flags" => w.flags = v.u64().ok_or_else(|| bad("flags"))?,
         b"walletdescriptor" => {
             let id = k.hash256().ok_or_else(|| bad("walletdescriptor"))?;

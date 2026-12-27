@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WalletSummary } from "../api/generated/types";
 import { appError } from "../onboarding/testWorld";
-import { historyGapModel, HistoryGapModel, HistoryGapText } from "./historyGap";
+import { historyGapModel, HistoryGapModel, HistoryGapText, STUCK_SHEET, STUCK_SYNC } from "./historyGap";
 import { RepairText, resetChainAndResync } from "./repair";
 
 const wallet = (walletId: string, name: string): WalletSummary => ({ walletId, name, customName: name, dpnsUsername: null, watchOnly: false, trezor: false, hasMnemonic: true, legacyIssued: false, raisedLookahead: false, hd: true, birthHeight: 900_000, createdAt: null, balances: null });
@@ -89,5 +89,51 @@ describe("history gap notice", () => {
     expect(await first).toBe(true);
     await second;
     expect(calls).toEqual(["reset"]);
+  });
+
+  it("stays about the sync it was asked for, though the reset stops that", async () => {
+    const { api } = fakeApi(true);
+    const model = new HistoryGapModel(api);
+    expect(model.asks(STUCK_SYNC)).toBe(false);
+    model.ask(["a"]);
+    expect(model.asks(STUCK_SYNC)).toBe(false);
+    model.dismiss();
+    model.ask(STUCK_SYNC);
+    expect(model.asks(STUCK_SYNC)).toBe(true);
+    expect(await model.confirm()).toBe(false);
+    expect(model.state.kind).toBe("failed");
+    expect(model.asks(STUCK_SYNC)).toBe(true);
+    model.notNow(STUCK_SYNC);
+    expect(model.asks(STUCK_SYNC)).toBe(false);
+    expect(model.hides(STUCK_SYNC)).toBe(true);
+    expect(model.hides(["a"])).toBe(false);
+  });
+
+  it("a sheet that closes takes its question and its failure along, and a reset goes on", async () => {
+    const model = new HistoryGapModel(fakeApi(true).api);
+    model.ask(STUCK_SHEET);
+    model.leave(STUCK_SYNC);
+    expect(model.state.kind).toBe("confirming");
+    model.leave(STUCK_SHEET);
+    expect(model.state.kind).toBe("shown");
+    model.ask(STUCK_SHEET);
+    const done = model.confirm();
+    model.leave(STUCK_SHEET);
+    expect(model.state.kind).toBe("working");
+    expect(await done).toBe(false);
+    expect(model.state.kind).toBe("failed");
+    expect(model.asks(STUCK_SYNC)).toBe(true);
+  });
+
+  it("a failure to reset a stuck sync goes once that is through, and one for older payments stays", async () => {
+    for (const [about, left] of [[STUCK_SYNC, "shown"], [STUCK_SHEET, "shown"], [["a"], "failed"]] as const) {
+      const model = new HistoryGapModel(fakeApi(true).api);
+      model.ask(about);
+      model.synced();
+      expect(model.state.kind).toBe("confirming");
+      await model.confirm();
+      model.synced();
+      expect(model.state.kind).toBe(left);
+    }
   });
 });

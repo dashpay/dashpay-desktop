@@ -82,6 +82,7 @@ mod restore_tests;
 pub(crate) mod send;
 mod session;
 mod spv_watch;
+mod standstill;
 #[cfg(test)]
 mod startup_list_tests;
 mod status_recheck;
@@ -124,7 +125,7 @@ pub use coinjoin::CoinJoinFailure;
 pub use coins::{CoinFence, CoinFilter, CoinInfo, DUST_PROTECTION_MAX};
 pub use compat::{
     CompatFailure, CoreExportFormat, CoreMnemonicCompatibility, ExportReport, ExportWarning,
-    ImportReport, KeyMaterial, WalletFileKind, inspect_wallet_file,
+    ImportReport, KeyMaterial, P2pkOmission, WalletFileKind, inspect_wallet_file,
 };
 pub use dw_appdb::{BookPurpose, NoteImport, TaxCategory, TxNoteRow};
 pub use dw_hw::{
