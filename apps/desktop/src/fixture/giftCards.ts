@@ -709,7 +709,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
         Object.assign(order, { status: "rejected", reason: "refunded", invoice: null, expiresAt: 0 });
       }
       return {
-        order: { ...order },
+        order: { ...order, ...(world.cardsrelayListingGone && { merchantId: "cr-gone" }) },
         invoiceVerifiable: order.status === "unpaid" && order.invoice !== null && !world.giftCardQuoteUnconfirmed && !world.cardsrelayPriceChanged,
         priceChanged: order.status === "unpaid" && !order.txid && world.cardsrelayPriceChanged === true,
         finished: order.status === "fulfilled" || order.reason === "refunded",

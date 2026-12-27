@@ -140,6 +140,24 @@ for (const theme of THEMES) {
   });
 }
 
+test("a card in pounds that is gone leads to another of its name in pounds, not in dollars", async ({ page }) => {
+  await openCardsRelay(page, "light");
+  await pickCountry(page, "GB");
+  await openGift(page, "fixture barcode#cardsrelay:GBP");
+  await page.getByTestId("gift-custom-input").fill("30");
+  await page.getByTestId("gift-quote-submit").click();
+  await signInInline(page);
+  await page.getByTestId("gift-quote-submit").click();
+  await expect(page.getByRole("button", { name: "Continue to Pay" })).toBeVisible();
+  await page.evaluate(() => {
+    Object.assign(window.__dwFixture!.world, { cardsrelayListingGone: true, cardsrelayPriceChanged: true });
+  });
+  await page.getByRole("button", { name: "Refresh order" }).click();
+  await expect(page.getByTestId("cardsrelay-new-price")).toHaveText("Get a new price");
+  await page.getByTestId("cardsrelay-new-price").click();
+  await expect(page.getByTestId("gift-purchase-pane").getByLabel("Card value (GBP)")).toBeVisible();
+});
+
 test("a new price for a card in pounds never opens the card of that name in dollars", async ({ page }) => {
   await openCardsRelay(page, "light");
   await pickCountry(page, "GB");

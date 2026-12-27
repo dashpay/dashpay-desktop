@@ -18,6 +18,7 @@ export const services = {
     orderTitle: "Your order and payment",
     order: "The same seller. Some also get a refund address.",
     ipTitle: "Your IP address",
+    // The sheet that asks before gift card sellers are contacted: who sees the IP address, by the sellers chosen.
     ip: "Every seller, even while you browse.",
     ipBitrefill: "Every seller, even while you browse. Bitrefill also sees your country.",
     ipCardsRelay: "Every seller, even while you browse. CardsRelay also sees your country.",

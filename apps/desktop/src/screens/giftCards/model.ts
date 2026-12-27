@@ -262,12 +262,14 @@ export function findMerchantForOrder(
   const cleaned = cleanOrderMerchantName(orderName);
   const key = merchantMatchKey(cleaned);
   if (!key) return null;
-  const exact = merchants.find((m) => m.key === key);
-  if (exact) return exact;
   let best: UnifiedMerchant | null = null;
+  let bestName = "";
   for (const m of merchants) {
-    if (key.startsWith(`${m.key} `) && (!best || m.key.length > best.key.length)) {
+    const name = withoutBeside(m.key);
+    if (name !== key && !key.startsWith(`${name} `)) continue;
+    if (!best || name.length > bestName.length || (name.length === bestName.length && m.key.length < best.key.length)) {
       best = m;
+      bestName = name;
     }
   }
   return best;

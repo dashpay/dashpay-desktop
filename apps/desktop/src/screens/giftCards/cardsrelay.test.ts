@@ -8,6 +8,7 @@ import {
   cardsrelayIn,
   cardsrelayStatusHint,
   combineOrders,
+  findMerchantForOrder,
   forgetSignedOutOrders,
   mergeMerchants,
   pickOffersForAmount,
@@ -109,6 +110,15 @@ describe("CardsRelay cards in pounds and euros", () => {
     expect(joined).toMatchObject({ currency: "GBP", bitrefill: { id: "b-GBP" }, cardsrelayOffers: [{ id: "gbp" }], bestDiscountBps: 500 });
     const apart = mergeMerchants([], [], [], [bitrefill("USD")], [pounds]);
     expect(apart.map((r) => [r.key, r.currency, r.cardsrelayOffers.length])).toEqual([["mock dual", "USD", 0], ["mock dual#cardsrelay:GBP", "GBP", 1]]);
+  });
+
+  it("are found by an order's name in their own row, once the card bought is gone", () => {
+    const rows = mergeMerchants([], [], [], [], [dollars, pounds]);
+    const inPounds = rows.filter((r) => r.currency === "GBP");
+    expect(inPounds.map((r) => r.key)).toEqual(["mock dual#cardsrelay:GBP"]);
+    expect(findMerchantForOrder("Mock Dual", inPounds)).toBe(inPounds[0]);
+    expect(findMerchantForOrder("Mock Dual Gift Card £10", inPounds)).toBe(inPounds[0]);
+    for (const list of [rows, [...rows].reverse()]) expect(findMerchantForOrder("Mock Dual", list)?.currency).toBe("USD");
   });
 
   it("are a row each beside the same name in dollars, whichever comes first, with a star each that lasts", () => {
