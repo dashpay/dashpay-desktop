@@ -18,6 +18,11 @@ const spec: DraftSpec = {
   fee: { kind: "recommended", targetBlocks: 6 },
   change: { kind: "auto" },
 };
+/** A Maya swap's: its memo of 58 bytes costs 69 more. */
+const swap: DraftSpec = { ...spec, memo: "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq:20000" };
+const MEMO = 6_900;
+/** What one coin pays without a memo, in duffs. */
+const FEE = 19_200;
 const quoteOf = (credits: string, transitions = 1): ShieldedSpendQuote => ({
   credits, feeCredits: "275000000", totalCredits: String(BigInt(credits) + 275_000_000n), expectedDuffs: Number(BigInt(credits) / 1000n),
   grant: { maxDuffs: 0, maxCredits: String(BigInt(credits) + 275_000_000n) }, transitions,
@@ -161,13 +166,12 @@ it("the review says that a payment waits only where the Dash it takes is still o
   const parts = world([[coin(0, AMOUNT + FEE_ROOM)]], { purchaseMoves: vi.fn(async () => [{ ...kept[0], arriving: false }, kept[1]]) });
   expect((await estimateAlone(parts.api, WALLET_A, spec))!.fundedBy).toMatchObject({ credits: null });
   expect((await estimateAlone(parts.api, WALLET_A, spec))!.fundedBy!.waits).toBeUndefined();
-  // It is said where what is in would not pay a swap's memo too, which costs less than three outputs.
-  const FEE = 14_800 + 4 * 3_400 + 1_000;
-  for (const [brings, said] of [[AMOUNT + FEE, undefined], [AMOUNT + FEE - 1, true]] as const) {
+  // It is said to the duff, with the memo of a swap that has one.
+  for (const [of, brings, said] of [[spec, FEE, undefined], [spec, FEE - 1, true], [swap, FEE + MEMO, undefined], [swap, FEE + MEMO - 1, true]] as const) {
     landed.clear();
-    const memo = world([[coin(0, brings)]], { purchaseMoves: vi.fn(async () => [{ ...kept[0], brings, arriving: false }, kept[1]]) });
-    expect((await estimateAlone(memo.api, WALLET_A, spec))!.fundedBy).toMatchObject({ credits: null });
-    expect((await estimateAlone(memo.api, WALLET_A, spec))!.fundedBy!.waits).toBe(said);
+    const { api } = world([[coin(0, AMOUNT + brings)]], { purchaseMoves: vi.fn(async () => [{ ...kept[0], brings: AMOUNT + brings, arriving: false }, kept[1]]) });
+    expect((await estimateAlone(api, WALLET_A, of))!.fundedBy).toMatchObject({ credits: null });
+    expect((await estimateAlone(api, WALLET_A, of))!.fundedBy!.waits).toBe(said);
   }
   // Half of it in, and the payment moves the rest: its own move is no Dash already on its way.
   kept = [aMove(OWN, AMOUNT / 2)];
@@ -179,6 +183,42 @@ it("the review says that a payment waits only where the Dash it takes is still o
   kept = [aMove(OWN, AMOUNT / 2)];
   const half = (await estimateAlone(world().api, WALLET_A, spec))!.fundedBy!;
   expect(half).toMatchObject({ waits: true, credits: expect.any(String) });
+});
+
+describe("a swap whose memo costs a fee too", () => {
+  /** An earlier payment's Dash, all of it in: the swap spends it or moves what is missing. */
+  const pays = async (of: DraftSpec, brings: number) => {
+    landed.clear();
+    resetAsides();
+    kept = [aMove("yPart", brings)];
+    const there = coin(1, brings, { address: "yPart" });
+    const w = world([[there], [there], [there, coin(0, FEE_ROOM)]]);
+    const shown = (await estimateAlone(w.api, WALLET_A, of))!.fundedBy!;
+    const ran = await runAlone(w.api, WALLET_A, w.draft, of, shown, "g", Date.now() + 600_000, said, "Dash moved.", noWait);
+    ran.release();
+    return { moves: shown.credits !== null, sends: w.api.shieldedMove.mock.calls.length };
+  };
+
+  it("spends the Dash an earlier payment moved where that pays the memo, and moves what is missing where it does not", async () => {
+    expect(await pays(swap, AMOUNT + FEE + MEMO)).toEqual({ moves: false, sends: 0 });
+    expect(await pays(swap, AMOUNT + FEE + MEMO - 1)).toEqual({ moves: true, sends: 1 });
+    expect(await pays(swap, AMOUNT + FEE)).toEqual({ moves: true, sends: 1 });
+    expect(await pays(spec, AMOUNT + FEE)).toEqual({ moves: false, sends: 0 });
+  });
+
+  it("spends two moves' Dash together where neither pays the memo alone", async () => {
+    kept = [aMove("yPart", AMOUNT + FEE), aMove("yOther", 30_000)];
+    const there = [coin(1, AMOUNT + FEE, { address: "yPart" }), coin(2, 30_000, { address: "yOther" })];
+    const { api } = world([there]);
+    expect((await estimateAlone(api, WALLET_A, swap))!.fundedBy!.credits).toBeNull();
+  });
+
+  it("does not wait at Send for the memo's fee: the payment is reviewed again", async () => {
+    kept = [aMove("yPart", AMOUNT + FEE)];
+    const w = world([[coin(1, AMOUNT + FEE, { address: "yPart" })]]);
+    const counted = { credits: null, arrives: 0, cost: 0, grant: null, alone: true as const };
+    await expect(runAlone(w.api, WALLET_A, w.draft, swap, counted, null, Infinity, said, "Dash moved.", noWait)).rejects.toMatchObject({ text: "The payment changed. Review it again.", moved: false });
+  });
 });
 
 describe("paying from Shielded alone", () => {

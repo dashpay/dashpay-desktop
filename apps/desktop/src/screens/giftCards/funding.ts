@@ -47,6 +47,13 @@ const BASE_FEE = 110 * FEE_PER_BYTE;
 /** What a payment of `inputs` coins to `outputs` recipients costs, in duffs, its change included. */
 const feeOf = (inputs: number, outputs: number): number => inputs * INPUT_FEE + (outputs + 1) * OUTPUT_FEE + BASE_FEE;
 
+/** What the memo of a payment costs, in duffs: an output of no value whose script is two bytes longer than the memo,
+ * three past 75 bytes. */
+export function memoFee(memo: string | undefined): number {
+  const bytes = memo ? new TextEncoder().encode(memo).length : 0;
+  return bytes === 0 ? 0 : (bytes + (bytes > 75 ? 12 : 11)) * FEE_PER_BYTE;
+}
+
 /** What of that is beyond `FEE_ROOM`, in duffs. */
 export const feeBeyondRoom = (inputs: number, outputs = 1): number => Math.max(0, feeOf(inputs, outputs) - FEE_ROOM);
 
@@ -55,10 +62,10 @@ export const MAX_INPUTS = 500;
 
 /** Whether coins of `duffs` pay `amount` to `outputs` recipients, to the duff as the engine plans a payment without
  * change (dw-engine `a_payment_without_change_takes_its_exact_fee`; to a script address it is 200 duffs less). One
- * that brings no more than it costs to spend stays out. */
-export function coinsPay(duffs: number[], amount: number, outputs: number): boolean {
+ * that brings no more than it costs to spend stays out. `memo`: what the payment's memo costs (`memoFee`). */
+export function coinsPay(duffs: number[], amount: number, outputs: number, memo = 0): boolean {
   const worth = duffs.filter(bringsMore).sort((a, b) => b - a);
-  return worth.slice(0, MAX_INPUTS).reduce((sum, d) => sum + d - INPUT_FEE, 0) >= amount + outputs * OUTPUT_FEE + 10 * FEE_PER_BYTE;
+  return worth.slice(0, MAX_INPUTS).reduce((sum, d) => sum + d - INPUT_FEE, 0) >= amount + outputs * OUTPUT_FEE + memo + 10 * FEE_PER_BYTE;
 }
 
 /** Whether a coin of `duffs` brings a payment more than it costs to spend. */
@@ -212,11 +219,11 @@ function shortWith(short: Shortfall, amount: number, outputs: number, held: numb
 }
 
 /** Whether the coins the Dash wallet holds (`held`; `null`: unread) and the `parts` of its moves still to land pay `amount`
- * to `outputs` recipients. A part that landed since the wallet said what is `available` is in both lists: all there was
+ * to `outputs` recipients with a memo that costs `memo`. A part that landed since the wallet said what is `available` is in both lists: all there was
  * then has to pay too. */
-function comingPays(held: number[] | null, parts: number[], available: bigint, amount: number, outputs: number): boolean {
+function comingPays(held: number[] | null, parts: number[], available: bigint, amount: number, outputs: number, memo: number): boolean {
   const all = Number(available) + parts.reduce((sum, d) => sum + d, 0);
-  return parts.length > 0 && coinsPay([...(held ?? []), ...parts], amount, outputs) && coinsPay([all], amount, outputs);
+  return parts.length > 0 && coinsPay([...(held ?? []), ...parts], amount, outputs, memo) && coinsPay([all], amount, outputs, memo);
 }
 
 export type FundedEstimate = TxEstimate & { fundedBy?: FundingPlan };
@@ -316,10 +323,10 @@ export const refuseUnscanned = async (api: Pick<Backend, "syncStatus" | "walletS
   if (!(await readScanned(api, walletId))) throw new ShieldedWaits();
 };
 
-/** The coins the engine may pick for a payment now, in duffs. */
-const spendableCoins = async (api: Pick<Backend, "utxos" | "spendUnconfirmedChange">, walletId: string): Promise<number[]> => {
+/** The coins the engine may pick for a payment now, in duffs: for a swap with a memo (`swap`), none of the CoinJoin account's. */
+const spendableCoins = async (api: Pick<Backend, "utxos" | "spendUnconfirmedChange">, walletId: string, swap = false): Promise<number[]> => {
   const anyOwn = await api.spendUnconfirmedChange().catch(() => true);
-  return (await api.utxos(walletId, { includeLocked: false, fullyMixedOnly: false, minConfirmations: null })).filter((c) => c.spendable && !c.receivedUnconfirmed && (anyOwn || isFinal(c))).map((c) => c.amount);
+  return (await api.utxos(walletId, { includeLocked: false, fullyMixedOnly: false, minConfirmations: null })).filter((c) => c.spendable && !c.receivedUnconfirmed && !(swap && c.coinjoinAccount) && (anyOwn || isFinal(c))).map((c) => c.amount);
 };
 
 /** The estimate of a payment the Dash wallet refused as short (`refusal`) and the Shielded balance
@@ -332,7 +339,7 @@ export async function estimateFunded(api: FundingApi, walletId: string, spec: Dr
   const parts = made.filter((m) => m.arriving).map((m) => m.brings);
   const landing = parts.length;
   const own = counted(named) > 0n;
-  const held = holds(named, landing) ? await spendableCoins(api, walletId).catch(() => null) : [];
+  const held = holds(named, landing) ? await spendableCoins(api, walletId, !!spec.memo).catch(() => null) : [];
   if (own && named.needed === BigInt(amount) && held === null) return null;
   /** The shortfall when the move lands as `landing` coins. */
   const shortOnce = (landing: number) => shortWith(named, amount, 1 + spec.more.length, held ?? [], landing);
@@ -344,7 +351,7 @@ export async function estimateFunded(api: FundingApi, walletId: string, spec: Dr
   const ofOrder = { made: brings(made), counts: Number(named.available) + onWay, ...(onWay > 0 && { waits: true as const }) };
   const rest = () => lacks(short) - BigInt(onWay);
   // The room was moved with the order's own move: what is left of it need not be whole, only pay the fee.
-  if (comingPays(held, parts, named.available, amount, 1 + spec.more.length) || rest() <= 0n) return fundedEstimate(amount, short, null, mixed, onWay, ofOrder);
+  if (comingPays(held, parts, named.available, amount, 1 + spec.more.length, memoFee(spec.memo)) || rest() <= 0n) return fundedEstimate(amount, short, null, mixed, onWay, ofOrder);
   // What it holds may pay with it: nothing more moves on a guess.
   if (held === null) return null;
   const status = await api.shieldedStatus(walletId).catch(() => null);
@@ -441,7 +448,7 @@ export async function runFunding(
   const { available } = answer.short;
   // As the review counted it: each part still to land is a coin of the payment, and so are those the wallet holds.
   const parts = made.filter((m) => m.arriving).map((m) => m.brings);
-  const held = plan.credits !== null && holds(answer.short, parts.length) ? await spendableCoins(api, walletId).catch(() => null) : [];
+  const held = plan.credits !== null && holds(answer.short, parts.length) ? await spendableCoins(api, walletId, !!spec.memo).catch(() => null) : [];
   if (held === null) throw new PayFundingRefused(t("pay.error.changed"));
   const outputs = 1 + spec.more.length;
   const short = shortWith(answer.short, amount, outputs, held, parts.length);
@@ -454,7 +461,7 @@ export async function runFunding(
   // The Dash the review counted on is not coming any more: Platform refused its move since.
   if (plan.credits === null && !onTheWay.has(who)) throw new PayFundingRefused(t("pay.error.changed"));
   let cost = 0;
-  if (plan.credits !== null && grantId !== null && !comingPays(held, parts, available, amount, outputs) && BigInt(arriving(who, available)) < lacks(short)) {
+  if (plan.credits !== null && grantId !== null && !comingPays(held, parts, available, amount, outputs, memoFee(spec.memo)) && BigInt(arriving(who, available)) < lacks(short)) {
     const credits = plan.credits;
     if (!scanned) throw new ShieldedWaits();
     // The Dash wallet can spend less than the review saw, as after a rescan: the reviewed move would not pay.
