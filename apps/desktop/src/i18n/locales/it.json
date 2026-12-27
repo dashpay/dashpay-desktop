@@ -3118,6 +3118,8 @@
   "home.sync.unknownNotSynced": "Non ancora sincronizzato",
   "home.sync.unknownSyncing": "Sincronizzazione del saldo",
   "home.sync.unreadable": "Sincronizzazione non verificabile",
+  "home.syncStuck.text": "DashPay è connesso, ma la sincronizzazione è ferma da un po’. Reimposta i dati della blockchain e risincronizza per ricominciare. Portafogli e chiavi restano. Può volerci un po’ e non puoi inviare finché non termina.",
+  "home.syncStuck.title": "Sincronizzazione bloccata",
   "home.title": "Home",
   "home.unfinished.copyTxid": "Copia ID transazione",
   "home.unsentPayment.arrived": "I Dash spostati dal tuo saldo schermato sono nel tuo portafoglio Dash. Il tuo prossimo pagamento può usarli.",

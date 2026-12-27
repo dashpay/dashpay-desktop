@@ -1,7 +1,7 @@
-// Home's notice for open wallets whose history starts before the block data this install keeps
-// (engine `history_gap`): their earlier payments are missing until "Reset chain data and resync",
-// the same reset Tools ▸ Repair offers. "Not now" hides it for those wallets until the app starts
-// again.
+// Home's notice for what only "Reset chain data and resync" helps, the same reset Tools ▸ Repair
+// offers: a sync that is stuck, and open wallets whose history starts before the block data this
+// install keeps (engine `history_gap`), so that their earlier payments are missing. "Not now" hides it
+// for the sync, or for those wallets, until the app starts again.
 
 import type { WalletHistoryGap, WalletSummary } from "../api/generated/types";
 import { walletDisplayName } from "../format/walletName";
@@ -36,6 +36,11 @@ export const HistoryGapText = {
   },
 };
 
+/** The sync itself, beside the wallets' ids: what the notice says is stuck. */
+export const STUCK_SYNC: readonly string[] = ["sync"];
+/** The same, asked for in the sync progress sheet, where "Not now" on Home hides nothing. */
+export const STUCK_SHEET: readonly string[] = ["sync-sheet"];
+
 export type HistoryGapState = { kind: "shown" } | { kind: "confirming" } | { kind: "working" } | { kind: "failed"; text: string };
 
 /** One notice per backend, so "Not now" and a reset under way outlive Home's mounts until the app
@@ -51,6 +56,7 @@ export function historyGapModel(api: ResyncApi): HistoryGapModel {
 export class HistoryGapModel extends Model {
   state: HistoryGapState = { kind: "shown" };
   readonly #dismissed = new Set<string>();
+  #asked: readonly string[] = [];
 
   constructor(private readonly api: ResyncApi) {
     super();
@@ -67,12 +73,33 @@ export class HistoryGapModel extends Model {
     return walletIds.every((id) => this.#dismissed.has(id));
   }
 
-  ask() {
-    if (this.state.kind === "shown" || this.state.kind === "failed") this.#set({ kind: "confirming" });
+  ask(about: readonly string[] = []) {
+    if (this.state.kind !== "shown" && this.state.kind !== "failed") return;
+    this.#asked = about;
+    this.#set({ kind: "confirming" });
+  }
+
+  /** The question, the reset or its failure is about `ids`: its notice stays for it, though the reset
+   * stops the sync. */
+  asks(ids: readonly string[]): boolean {
+    return this.state.kind !== "shown" && this.#asked === ids;
   }
 
   dismiss() {
     if (this.state.kind === "confirming") this.#set({ kind: "shown" });
+  }
+
+  /** The place that asked about `ids` is gone, and its question and failure with it. A reset goes on:
+   * Home says when it fails. */
+  leave(ids: readonly string[]) {
+    if (!this.asks(ids)) return;
+    if (this.state.kind === "working") this.#asked = STUCK_SYNC;
+    else this.#set({ kind: "shown" });
+  }
+
+  /** The sync is through: a reset that failed is not needed any more. */
+  synced() {
+    if (this.state.kind === "failed" && (this.asks(STUCK_SYNC) || this.asks(STUCK_SHEET))) this.#set({ kind: "shown" });
   }
 
   /** Resets and resyncs; `true` once it has, so the caller reads `history_gap` again. */

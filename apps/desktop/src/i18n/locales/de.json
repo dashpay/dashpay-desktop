@@ -3118,6 +3118,8 @@
   "home.sync.unknownNotSynced": "Noch nicht synchronisiert",
   "home.sync.unknownSyncing": "Guthaben wird synchronisiert",
   "home.sync.unreadable": "Sync nicht prüfbar",
+  "home.syncStuck.text": "DashPay ist verbunden, aber die Synchronisierung kommt seit einer Weile nicht voran. Setze die Chain-Daten zurück und synchronisiere neu, um von vorn zu beginnen. Deine Wallets und Schlüssel bleiben erhalten. Das kann eine Weile dauern, und bis es fertig ist, kannst du nicht senden.",
+  "home.syncStuck.title": "Synchronisierung hängt",
   "home.title": "Startseite",
   "home.unfinished.copyTxid": "Transaktions-ID kopieren",
   "home.unsentPayment.arrived": "Das Dash, das aus deinem abgeschirmten Guthaben verschoben wurde, ist in deiner Dash-Wallet. Deine nächste Zahlung kann es verwenden.",

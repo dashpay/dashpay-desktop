@@ -82,6 +82,7 @@ mod restore_tests;
 pub(crate) mod send;
 mod session;
 mod spv_watch;
+mod standstill;
 #[cfg(test)]
 mod startup_list_tests;
 mod status_recheck;

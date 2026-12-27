@@ -222,6 +222,7 @@ export function caughtUp(): SyncStatus {
     connectedPeers: 8,
     caughtUp: true,
     secondsSinceProgress: null,
+    stuck: false,
   };
 }
 
