@@ -90,6 +90,11 @@ pub struct SyncSnapshot {
     /// Seconds since the last progress, of the sync while it is not caught up
     /// or of `checking`; `None` while dash-spv rewrites the stored data.
     pub seconds_since_progress: Option<u64>,
+    /// Connected and with every block header, the wallet's own part of the sync
+    /// has not moved for [`crate::standstill::STUCK_AFTER`], or for
+    /// [`crate::standstill::STUCK_AFTER_OLDER`] while older filter headers are
+    /// missing.
+    pub stuck: bool,
 }
 
 /// A connected SPV peer. dash-spv reports only addresses, so every other
@@ -220,6 +225,11 @@ impl Readings {
     }
 }
 
+/// How many filter headers below the first stored one are missing.
+fn older_missing(r: &Readings) -> u32 {
+    r.filter_headers.map_or(0, |f| f.missing_below)
+}
+
 /// Whether dash-spv is caught up with the network.
 ///
 /// `SyncProgress::is_synced` is true only when every manager says `Synced`.
@@ -348,6 +358,7 @@ pub(crate) struct SyncTracker {
     last_block_read: Option<u32>,
     last_progress: Instant,
     stall_notified: bool,
+    standstill: crate::standstill::Standstill,
     /// Masternode and evonode counts of the synced list, with the
     /// masternode-phase height they were read at.
     masternode_counts: Option<(crate::MasternodeCount, crate::MasternodeCount)>,
@@ -373,6 +384,7 @@ impl Default for SyncTracker {
             last_block_read: None,
             last_progress: Instant::now(),
             stall_notified: false,
+            standstill: Default::default(),
             masternode_counts: None,
             masternode_counts_height: None,
         }
@@ -477,6 +489,7 @@ impl SyncTracker {
             self.filters_verified = 0;
             self.forget_scan();
             self.tip_time_height = None;
+            self.standstill.started();
         } else {
             // The heights stay: they still describe the stored chain.
             // `caught_up` and the peer list are only reported while running.
@@ -487,10 +500,25 @@ impl SyncTracker {
 
     /// Applies a dash-spv progress report. Returns whether the snapshot changed.
     pub(crate) fn on_progress(&mut self, progress: &SyncProgress) -> bool {
+        let was_stuck = self.stuck();
         let new = Readings::from_progress(progress);
         let verified = progress.filters().map_or(0, |f| f.processed());
         let filters_advanced = verified > self.filters_verified;
         self.filters_verified = verified;
+        let height = |reading: Option<PhaseReading>| reading.map(|r| r.current);
+        self.standstill.report(crate::standstill::Heights {
+            filter_headers: height(new.filter_headers),
+            filters: height(new.filters),
+        });
+        if filters_advanced
+            || new.blocks_processed > self.readings.blocks_processed
+            || older_missing(&new) < older_missing(&self.readings)
+        {
+            self.standstill.restart();
+        }
+        if older_missing(&new) > 0 {
+            self.standstill.older_are_missing();
+        }
         let changed = new != self.readings;
         if !changed && !filters_advanced {
             return false;
@@ -513,9 +541,16 @@ impl SyncTracker {
             self.blocks_since = 0;
             self.blocks_read = self.blocks_read.max(new.blocks_processed);
         }
+        let headers_done = |r: &Readings| (r.headers).filter(|h| h.missing_below == 0 && h.done());
+        if new.headers != self.readings.headers && headers_done(&new).is_some() {
+            self.standstill.heard_of_headers();
+        }
         self.follow_scan(&new, is_caught_up);
         self.readings = new;
-        changed || (was_stalled && !self.stall_notified)
+        if self.nothing_missing() {
+            self.standstill.restart();
+        }
+        changed || (was_stalled && !self.stall_notified) || was_stuck != self.stuck()
     }
 
     /// Moves [`Self::scan`] on to `new`, which replaces the readings.
@@ -567,6 +602,10 @@ impl SyncTracker {
         }
         self.last_progress = Instant::now();
         self.stall_notified = false;
+        self.standstill.restart();
+        if older_missing(&self.readings) > 0 {
+            self.standstill.older_are_missing();
+        }
         // One event per wallet the block concerns.
         if self.last_block_read.replace(height) != Some(height) {
             self.blocks_since = self.blocks_since.saturating_add(1);
@@ -714,9 +753,12 @@ impl SyncTracker {
     /// Forgets every reading (the chain data was deleted). Keeps the
     /// running flag, and the count of the checks: a number is given once.
     pub(crate) fn reset(&mut self) {
+        let mut standstill = std::mem::take(&mut self.standstill);
+        standstill.chain_reset();
         *self = Self {
             running: self.running,
             checks: self.checks,
+            standstill,
             ..Self::default()
         };
     }
@@ -782,6 +824,71 @@ impl SyncTracker {
             return true;
         }
         false
+    }
+
+    /// Whether the filter headers or the filters are at work and short of the
+    /// synced headers, with a peer to ask.
+    fn could_move(&self) -> bool {
+        self.headers_synced() && !self.failed && !self.peers.is_empty() && self.behind()
+    }
+
+    /// [`SyncSnapshot::stuck`].
+    fn stuck(&self) -> bool {
+        self.running
+            && !self.failed
+            && !caught_up(&self.readings)
+            && !self.peers.is_empty()
+            && self.behind()
+            && self.standstill.is_stuck()
+    }
+
+    /// Whether the filter headers or the filters are at work and short of the
+    /// headers.
+    fn behind(&self) -> bool {
+        let r = &self.readings;
+        let Some(headers) = r.headers else {
+            return false;
+        };
+        let short = |phase: Option<PhaseReading>| {
+            phase.is_some_and(|p| {
+                matches!(p.state, SyncState::Syncing)
+                    && (p.current < headers.current || p.missing_below > 0)
+            })
+        };
+        short(r.filter_headers) || short(r.filters)
+    }
+
+    /// Whether the filters have reached the synced headers.
+    fn nothing_missing(&self) -> bool {
+        let r = &self.readings;
+        let Some(headers) = r.headers.filter(|_| self.headers_synced()) else {
+            return false;
+        };
+        let there = |phase: Option<PhaseReading>| {
+            phase.is_some_and(|p| p.missing_below == 0 && p.current >= headers.current)
+        };
+        there(r.filter_headers) && there(r.filters)
+    }
+
+    /// Lets the time since the last look count. Returns whether the snapshot changed.
+    pub(crate) fn look_for_a_standstill(&mut self, now: crate::standstill::Now) -> bool {
+        let could_move = self.could_move();
+        // A client that is off has none, and is asked anew when it starts.
+        let peers = !self.running || !self.peers.is_empty();
+        let was_stuck = self.stuck();
+        self.standstill.look(now, could_move, peers);
+        was_stuck != self.stuck()
+    }
+
+    /// A phone's app left the screen, or is back on it.
+    pub(crate) fn on_screen(&mut self, visible: bool) {
+        self.standstill.on_screen(visible);
+    }
+
+    /// Tests: the clock itself.
+    #[cfg(test)]
+    pub(crate) fn standstill(&mut self) -> &mut crate::standstill::Standstill {
+        &mut self.standstill
     }
 
     pub(crate) fn caught_up(&self) -> bool {
@@ -870,6 +977,7 @@ impl SyncTracker {
                     .filter(|checking| checking.opening != Some(Opening::Rewrite))
                     .map(|checking| checking.still()))
                 .map(|still| still.as_secs()),
+            stuck: self.stuck(),
         }
     }
 
@@ -1059,6 +1167,344 @@ mod tests {
                 .all(|p| p.done)
         );
         assert_eq!(s.seconds_since_progress, None);
+    }
+
+    const PEER: &str = "10.0.0.1:9999";
+
+    fn connected(t: &mut SyncTracker, peers: &[&str]) {
+        t.on_network_event(&NetworkEvent::PeersUpdated {
+            addresses: peers.iter().map(|p| p.parse().unwrap()).collect(),
+            best_height: 10,
+        });
+    }
+
+    /// The headers are there, the filter headers at 300 and the filters at 289 are not.
+    fn short_of(tip: u32) -> SyncProgress {
+        let mut p = SyncProgress::default();
+        p.update_headers(headers(SyncState::Synced, tip, tip));
+        p.update_filter_headers(filter_headers(SyncState::Syncing, 300, tip));
+        p
+    }
+
+    use crate::standstill::Now;
+
+    /// Looks every second for `secs`.
+    fn wait(t: &mut SyncTracker, now: &mut Now, secs: u64) -> bool {
+        (0..secs).fold(false, |stuck, _| {
+            now.steady += Duration::from_secs(1);
+            now.wall += Duration::from_secs(1);
+            t.look_for_a_standstill(*now) || stuck
+        })
+    }
+
+    fn stands() -> (SyncTracker, Now) {
+        let mut t = running();
+        connected(&mut t, &[PEER]);
+        t.on_progress(&short_of(305));
+        let now = Now::read();
+        t.look_for_a_standstill(now);
+        (t, now)
+    }
+
+    #[test]
+    fn a_sync_is_stuck_though_new_headers_come() {
+        let (mut t, mut now) = stands();
+        for tip in 306..310 {
+            assert!(!wait(&mut t, &mut now, 149));
+            assert!(!t.snapshot().stuck);
+            t.on_progress(&short_of(tip));
+        }
+        assert!(wait(&mut t, &mut now, 4));
+        assert!(t.snapshot().stuck);
+        assert_eq!(
+            t.snapshot().seconds_since_progress,
+            Some(0),
+            "a header is progress there"
+        );
+        // One filter header.
+        let mut p = short_of(310);
+        p.update_filter_headers(filter_headers(SyncState::Syncing, 301, 310));
+        t.on_progress(&p);
+        assert!(!t.snapshot().stuck);
+    }
+
+    #[test]
+    fn a_sync_is_stuck_only_while_a_peer_is_connected() {
+        let (mut t, mut now) = stands();
+        assert!(wait(&mut t, &mut now, 600));
+        assert!(t.snapshot().stuck);
+        connected(&mut t, &[]);
+        assert!(!t.snapshot().stuck);
+        connected(&mut t, &[PEER]);
+        assert!(t.snapshot().stuck, "it still stands where it did");
+    }
+
+    /// [`short_of`] 305, or with every newer filter header there, and `missing` ones
+    /// below the first stored.
+    fn older_to_come(missing: u32, current: u32) -> SyncProgress {
+        let mut p = short_of(305);
+        let mut older = filter_headers(SyncState::Syncing, current, 305);
+        older.update_missing_below(missing);
+        p.update_filter_headers(older);
+        p
+    }
+
+    #[test]
+    fn while_older_filter_headers_come_a_sync_is_stuck_after_an_hour() {
+        for current in [300, 305] {
+            let (mut t, mut now) = stands();
+            t.on_progress(&older_to_come(6_000, current));
+            assert!(!wait(&mut t, &mut now, 3_599), "{current}");
+            assert!(!t.snapshot().stuck);
+            assert!(wait(&mut t, &mut now, 1), "{current}");
+            assert!(t.snapshot().stuck);
+        }
+    }
+
+    #[test]
+    fn older_filter_headers_that_are_stored_are_a_move() {
+        let (mut t, mut now) = stands();
+        t.on_progress(&older_to_come(6_000, 300));
+        assert!(!wait(&mut t, &mut now, 3_500));
+        t.on_progress(&older_to_come(4_000, 300));
+        assert!(!wait(&mut t, &mut now, 3_599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    #[test]
+    fn once_the_older_filter_headers_are_there_ten_minutes_count_from_zero() {
+        let (mut t, mut now) = stands();
+        t.on_progress(&older_to_come(2_000, 300));
+        assert!(!wait(&mut t, &mut now, 3_500));
+        t.on_progress(&short_of(305));
+        assert!(!t.snapshot().stuck);
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    /// Also after a new start of dash-spv, which finds them missing again a little later.
+    #[test]
+    fn missing_older_filter_headers_do_not_take_back_what_was_counted() {
+        let (mut t, mut now) = stands();
+        assert!(!wait(&mut t, &mut now, 500));
+        t.on_progress(&older_to_come(6_000, 300));
+        assert!(!wait(&mut t, &mut now, 1_500));
+        t.on_progress(&older_to_come(8_000, 300));
+        assert!(!wait(&mut t, &mut now, 1_000));
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        t.on_progress(&short_of(305));
+        assert!(!wait(&mut t, &mut now, 100), "not known yet");
+        t.on_progress(&older_to_come(8_000, 300));
+        assert!(!wait(&mut t, &mut now, 499));
+        assert!(wait(&mut t, &mut now, 1), "an hour in all");
+    }
+
+    #[test]
+    fn after_a_block_read_older_filter_headers_still_have_an_hour() {
+        let (mut t, mut now) = stands();
+        t.on_progress(&older_to_come(6_000, 300));
+        assert!(!wait(&mut t, &mut now, 3_000));
+        t.on_block_read(295);
+        assert!(!wait(&mut t, &mut now, 3_599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    #[test]
+    fn a_gap_pauses_the_hour_too() {
+        let (mut t, mut now) = stands();
+        t.on_progress(&older_to_come(6_000, 300));
+        assert!(!wait(&mut t, &mut now, 3_000));
+        connected(&mut t, &[]);
+        assert!(!wait(&mut t, &mut now, 5_000));
+        connected(&mut t, &[PEER]);
+        t.standstill().on_screen(false);
+        assert!(!wait(&mut t, &mut now, 5_000));
+        t.standstill().on_screen(true);
+        now.wall += Duration::from_secs(5_000);
+        assert!(!wait(&mut t, &mut now, 1));
+        t.standstill().heard_of_headers();
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    /// Checked filters alone, with the same heights, take it back and are told once.
+    #[test]
+    fn a_stuck_sync_that_moves_again_is_told_though_no_height_does() {
+        let (mut t, mut now) = stands();
+        let checked = |tip, count| {
+            let mut filters = FiltersProgress::default();
+            filters.set_state(SyncState::Syncing);
+            filters.update_committed_height(289);
+            filters.update_target_height(tip);
+            filters.add_processed(count);
+            let mut p = short_of(tip);
+            p.update_filters(filters);
+            p
+        };
+        t.on_progress(&checked(305, 0));
+        assert!(wait(&mut t, &mut now, 600));
+        assert!(t.on_progress(&checked(306, 0)), "new headers, no move");
+        assert!(t.snapshot().stuck);
+        assert!(t.on_progress(&checked(306, 1)));
+        assert!(!t.snapshot().stuck);
+        assert!(!t.on_progress(&checked(306, 2)), "nothing new to tell");
+    }
+
+    /// What was counted before a new start of dash-spv, or before a long absence,
+    /// says nothing until that has reported where it is. It does at once then.
+    #[test]
+    fn a_stuck_sync_is_told_again_only_once_it_was_heard_of() {
+        let (mut t, mut now) = stands();
+        assert!(wait(&mut t, &mut now, 600));
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        assert!(!t.snapshot().stuck, "only a peer");
+        assert!(!wait(&mut t, &mut now, 5));
+        let mut p = short_of(305);
+        p.update_headers(headers(SyncState::Syncing, 305, 330));
+        t.on_progress(&p);
+        assert!(!t.snapshot().stuck, "headers still come");
+        let mut p = short_of(305);
+        p.update_filter_headers(filter_headers(SyncState::WaitForEvents, 300, 305));
+        t.on_progress(&p);
+        assert!(!t.snapshot().stuck, "the filter headers do not work yet");
+        assert!(t.on_progress(&short_of(305)));
+        assert!(t.snapshot().stuck);
+
+        t.standstill().on_screen(false);
+        wait(&mut t, &mut now, 60);
+        t.standstill().on_screen(true);
+        assert!(wait(&mut t, &mut now, 1), "that it is not known is told");
+        assert!(!t.snapshot().stuck);
+        assert!(t.on_progress(&short_of(306)));
+        assert!(t.snapshot().stuck);
+        assert!(!wait(&mut t, &mut now, 60));
+        assert!(t.snapshot().stuck, "and stays");
+    }
+
+    /// The last peer goes, and one comes back at the same height: dash-spv says that it
+    /// waits for connections, and then that the headers are synced again, with or
+    /// without the step between them.
+    #[test]
+    fn the_count_goes_on_after_a_reconnect_at_the_same_height() {
+        for syncs_between in [true, false] {
+            let (mut t, mut now) = stands();
+            assert!(!wait(&mut t, &mut now, 599));
+            let mut p = short_of(305);
+            connected(&mut t, &[]);
+            p.update_headers(headers(SyncState::WaitingForConnections, 305, 305));
+            t.on_progress(&p);
+            assert!(!wait(&mut t, &mut now, 60), "{syncs_between}");
+            connected(&mut t, &[PEER]);
+            if syncs_between {
+                p.update_headers(headers(SyncState::Syncing, 305, 305));
+                t.on_progress(&p);
+                assert!(!wait(&mut t, &mut now, 3));
+            }
+            t.on_progress(&short_of(305));
+            assert!(wait(&mut t, &mut now, 1), "{syncs_between}");
+            assert!(t.snapshot().stuck, "{syncs_between}");
+        }
+    }
+
+    #[test]
+    fn a_block_read_for_a_wallet_is_a_move() {
+        let (mut t, mut now) = stands();
+        assert!(!wait(&mut t, &mut now, 599));
+        t.on_block_read(295);
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    #[test]
+    fn without_peers_or_current_headers_a_sync_is_never_stuck() {
+        let (mut t, mut now) = stands();
+        connected(&mut t, &[]);
+        assert!(!wait(&mut t, &mut now, 100_000));
+        connected(&mut t, &[PEER]);
+        let mut p = short_of(305);
+        p.update_headers(headers(SyncState::Syncing, 305, 400));
+        t.on_progress(&p);
+        assert!(!wait(&mut t, &mut now, 100_000));
+        // The filter headers have not begun, or nothing is missing.
+        p.update_headers(headers(SyncState::Synced, 305, 305));
+        p.update_filter_headers(filter_headers(SyncState::WaitForEvents, 300, 305));
+        t.on_progress(&p);
+        assert!(!wait(&mut t, &mut now, 100_000));
+        p.update_filter_headers(filter_headers(SyncState::Synced, 305, 305));
+        t.on_progress(&p);
+        assert!(!wait(&mut t, &mut now, 100_000));
+    }
+
+    /// A gap leaves the peers and the headers as they were known: they count once the
+    /// headers are reported anew.
+    #[test]
+    fn what_was_known_before_a_gap_does_not_count_after_it() {
+        let (mut t, mut now) = stands();
+        assert!(!wait(&mut t, &mut now, 599));
+        now.wall += Duration::from_secs(3_600);
+        assert!(!wait(&mut t, &mut now, 3_000), "one peer, from before");
+        t.on_progress(&short_of(305));
+        assert!(!wait(&mut t, &mut now, 100), "nothing new");
+        let mut p = short_of(305);
+        p.update_headers(headers(SyncState::Syncing, 305, 330));
+        t.on_progress(&p);
+        assert!(!wait(&mut t, &mut now, 100), "headers still come");
+        t.on_progress(&short_of(330));
+        assert!(wait(&mut t, &mut now, 5));
+    }
+
+    #[test]
+    fn a_sync_that_was_through_once_starts_the_count_over() {
+        let (mut t, mut now) = stands();
+        wait(&mut t, &mut now, 599);
+        let mut p = short_of(305);
+        p.update_filter_headers(filter_headers(SyncState::Synced, 305, 305));
+        let mut filters = FiltersProgress::default();
+        filters.update_target_height(305);
+        filters.update_committed_height(305);
+        filters.set_state(SyncState::Synced);
+        p.update_filters(filters);
+        t.on_progress(&p);
+        assert!(t.nothing_missing());
+        assert!(!wait(&mut t, &mut now, 100_000), "nothing is missing");
+        t.on_progress(&short_of(306));
+        assert!(!wait(&mut t, &mut now, 599));
+    }
+
+    /// Whatever time a download takes: each part of it is a move.
+    #[test]
+    fn a_reset_ends_it_and_the_download_after_it_does_not_begin_it_again() {
+        let (mut t, mut now) = stands();
+        assert!(wait(&mut t, &mut now, 600));
+        t.reset();
+        assert!(!t.snapshot().stuck);
+        connected(&mut t, &[PEER]);
+        for at in (0..60).map(|n| n * 2_000) {
+            let mut p = short_of(120_000);
+            p.update_filter_headers(filter_headers(SyncState::Syncing, at, 120_000));
+            t.on_progress(&p);
+            assert!(!wait(&mut t, &mut now, 300));
+        }
+    }
+
+    /// "Change peers" starts dash-spv again, which reports the same.
+    #[test]
+    fn a_change_of_peers_does_not_end_a_standstill() {
+        let (mut t, mut now) = stands();
+        wait(&mut t, &mut now, 400);
+        t.set_running(false);
+        wait(&mut t, &mut now, 20);
+        t.set_running(true);
+        t.on_progress(&SyncProgress::default());
+        wait(&mut t, &mut now, 5);
+        connected(&mut t, &[PEER]);
+        t.on_progress(&short_of(306));
+        assert!(!wait(&mut t, &mut now, 199));
+        assert!(wait(&mut t, &mut now, 1), "ten minutes in all");
     }
 
     /// The quorum provider's "masternode sync" (E0-10b): the headers and

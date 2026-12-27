@@ -6051,7 +6051,11 @@ phases: Array<SyncPhaseStatus>, scan: ScanStatus | null, activePhase: SyncPhaseN
 /**
  * UNIX seconds of the best header.
  */
-tipTime: number | null, chainlockHeight: number | null, connectedPeers: number, caughtUp: boolean, secondsSinceProgress: number | null, };
+tipTime: number | null, chainlockHeight: number | null, connectedPeers: number, caughtUp: boolean, secondsSinceProgress: number | null,
+/**
+ * Connected, but it has not moved for minutes.
+ */
+stuck: boolean, };
 
 /**
  * Whether the sync is off until the phone's connection charges for nothing.

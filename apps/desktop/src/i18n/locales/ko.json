@@ -3118,6 +3118,8 @@
   "home.sync.unknownNotSynced": "아직 동기화 전",
   "home.sync.unknownSyncing": "잔액 동기화 중",
   "home.sync.unreadable": "동기화 확인 불가",
+  "home.syncStuck.text": "DashPay는 연결되어 있지만 동기화가 한동안 진행되지 않았습니다. 체인 데이터 초기화 후 다시 동기화하여 처음부터 시작하세요. 지갑과 키는 유지됩니다. 시간이 걸릴 수 있으며, 완료될 때까지 보낼 수 없습니다.",
+  "home.syncStuck.title": "동기화가 멈췄습니다",
   "home.title": "홈",
   "home.unfinished.copyTxid": "거래 ID 복사",
   "home.unsentPayment.arrived": "보호 잔액에서 옮긴 Dash가 Dash 지갑에 있습니다. 다음 결제에 사용할 수 있습니다.",

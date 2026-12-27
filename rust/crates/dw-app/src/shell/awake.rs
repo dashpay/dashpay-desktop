@@ -208,6 +208,7 @@ pub(crate) mod tests {
             connected_peers: 3,
             caught_up: false,
             seconds_since_progress: Some(1),
+            stuck: false,
             scan: None,
         }
     }

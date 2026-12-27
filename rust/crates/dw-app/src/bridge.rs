@@ -1197,6 +1197,7 @@ mod tests {
             connected_peers: peers,
             caught_up,
             seconds_since_progress: None,
+            stuck: false,
         }
     }
 
@@ -1682,6 +1683,7 @@ mod tests {
                         connected_peers: u32::MAX,
                         caught_up: true,
                         seconds_since_progress: Some(u64::MAX),
+                        stuck: true,
                     },
                 },
                 EngineEvent::Balances {

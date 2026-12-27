@@ -18,7 +18,7 @@ const caughtUp: SyncStatus = {
   chainlockHeight: null,
   connectedPeers: 8,
   caughtUp: true,
-  secondsSinceProgress: null,
+  secondsSinceProgress: null, stuck: false,
 };
 
 const shielded = (over: Partial<ShieldedSyncInfo> = {}): ShieldedSyncInfo => ({

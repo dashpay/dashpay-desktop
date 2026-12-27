@@ -3118,6 +3118,8 @@
   "home.sync.unknownNotSynced": "لم تتم المزامنة بعد",
   "home.sync.unknownSyncing": "جارٍ مزامنة الرصيد",
   "home.sync.unreadable": "تعذّر فحص المزامنة",
+  "home.syncStuck.text": "تطبيق DashPay متصل، لكن المزامنة لم تتقدم منذ فترة. أعد تعيين بيانات السلسلة وأعد المزامنة للبدء من جديد. تبقى محافظك ومفاتيحك كما هي. قد يستغرق ذلك بعض الوقت، ولا يمكنك الإرسال حتى ينتهي.",
+  "home.syncStuck.title": "المزامنة عالقة",
   "home.title": "الرئيسية",
   "home.unfinished.copyTxid": "نسخ معرّف المعاملة",
   "home.unsentPayment.arrived": "مبلغ Dash المنقول من رصيدك المحمي موجود في محفظة Dash الخاصة بك. يمكن لدفعتك التالية استخدامه.",

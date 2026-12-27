@@ -977,6 +977,20 @@ function scanning(wentBack = false): SyncStatus {
   };
 }
 
+/** Connected and with every header, a few blocks short, and no further for minutes. */
+function stuck(): SyncStatus {
+  const s = caughtUp();
+  const at = s.tipHeight! - 5;
+  return {
+    ...s,
+    phases: s.phases.map((p) => (p.phase === "filterHeaders" || p.phase === "filters" ? { ...p, currentHeight: at, done: false } : p)),
+    activePhase: "filterHeaders",
+    caughtUp: false,
+    secondsSinceProgress: 640,
+    stuck: true,
+  };
+}
+
 /** The `saved-links` scenario's links: a testnet payee and a contact's identity. */
 const SAVED_PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const SAVED_CONTACT = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF";
@@ -2548,6 +2562,10 @@ const SCENARIOS = {
     w.tools.rescanStep = 0;
     return w;
   },
+  /** A sync that has not moved for minutes: Home and the sync sheet say so and offer the reset. */
+  "sync-stuck": (t) => ({ ...base(t), sync: stuck() }),
+  /** Both reasons for the reset: one notice, the sync's. */
+  "sync-stuck-history-gap": (t) => ({ ...withHistoryGap(base(t)), sync: stuck() }),
   /** The wallet's history starts before the block data this install keeps: Home says its older
    * payments aren't shown and offers Repair's reset, which clears it. */
   "history-gap": (t) => withHistoryGap(base(t)),
