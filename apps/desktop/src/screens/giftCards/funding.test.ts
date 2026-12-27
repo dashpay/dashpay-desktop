@@ -9,7 +9,7 @@ import { t } from "../../i18n";
 import { askAgainMs, estimateRefusal, PayFundingRefused, PayFundingUnread } from "../pay/model";
 import { ALONE, JOINT, movesOf } from "../pay/paymentMoves";
 import type { DraftSpec } from "../pay/useDraft";
-import { coinsPay, comingCovers, comingForBoth, coveredWith, estimateFunded, estimateWithShielded, FEE_ROOM, feeBeyondRoom, fundedEstimate, fundingWords, paymentShortfall, resetFunding, runFunding, shieldedAdds, sizeMove, SMALL_CHANGE } from "./funding";
+import { coinsPay, comingCovers, comingForBoth, coveredWith, estimateFunded, estimateWithShielded, FEE_ROOM, feeBeyondRoom, fundedEstimate, fundingWords, memoFee, paymentShortfall, resetFunding, runFunding, shieldedAdds, sizeMove, SMALL_CHANGE } from "./funding";
 
 const short = (needed: number, available: number) => ({ needed: BigInt(needed), available: BigInt(available), quoted: true });
 
@@ -1110,6 +1110,46 @@ describe("a payment whose app closed while its Dash moved", () => {
     expect(a.shieldedMove).toHaveBeenCalledOnce();
   });
 
+  it("counts a swap's memo to the duff, at the review and at Send", async () => {
+    const { a, kept } = engine();
+    vi.mocked(a.utxos).mockResolvedValue([]);
+    const swap = { ...spec(), memo: "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq:200000" };
+    const costs = FEE + memoFee(swap.memo);
+    const refused = vi.fn().mockRejectedValue(noCoins);
+    const paid = async (of: DraftSpec, brings: number) => {
+      kept.splice(0, kept.length, aMove({ ...JOINT, duffs: INVOICE }, brings, true));
+      vi.mocked(a.shieldedMove).mockClear();
+      const { fundedBy } = await estimateWithShielded(a, WALLET_A, refused, of);
+      // A review made before that Dash was known moves all of it: Send asks again.
+      const before = { ...plan, made: brings };
+      for (const shown of [fundedBy!, before]) await runFunding(a, WALLET_A, refused, of, shown, "g", Date.now(), said, noWait).catch(() => undefined);
+      return { moves: fundedBy!.credits !== null, sends: vi.mocked(a.shieldedMove).mock.calls.length };
+    };
+    expect(await paid(swap, INVOICE + costs)).toEqual({ moves: false, sends: 0 });
+    expect(await paid(swap, INVOICE + costs - 1)).toEqual({ moves: true, sends: 1 });
+    // A payment without a memo still pays with less.
+    expect(await paid(spec(), INVOICE + FEE)).toEqual({ moves: false, sends: 0 });
+
+    // With coins the Dash wallet holds, or a part that is in both lists.
+    const beside = async (held: Utxo[], available: number, brings: number) => {
+      vi.mocked(a.utxos).mockResolvedValue(held);
+      kept.splice(0, kept.length, aMove({ ...JOINT, duffs: INVOICE }, brings, true));
+      const refusal = appError("send.amount_exceeds_balance", { kind: "duffs", needed: null, available });
+      return (await estimateWithShielded(a, WALLET_A, vi.fn().mockRejectedValue(refusal), swap)).fundedBy!.credits !== null;
+    };
+    const HELD = 5_000_000;
+    const two = INVOICE + costs + 14_800;
+    expect(await beside(coins(1, HELD), HELD, two - HELD)).toBe(false);
+    expect(await beside(coins(1, HELD), HELD, two - HELD - 1)).toBe(true);
+    const both = INVOICE + costs - 1_000;
+    expect(await beside(coins(1, both), 1_000, both)).toBe(false);
+    expect(await beside(coins(1, both - 1), 1_000, both - 1)).toBe(true);
+    // The engine spends no coin of the CoinJoin account for a swap with a memo.
+    const mixed = { ...coins(1, 100_000_000)[0], coinjoinAccount: true };
+    expect(await beside([...coins(1, HELD), mixed], HELD, two - HELD)).toBe(false);
+    expect(await beside([...coins(1, HELD), mixed], HELD, two - HELD - 1)).toBe(true);
+  });
+
   it("counts the fee of each coin that pays with it to the duff, and of none the engine leaves out", async () => {
     const { a, kept } = await closedOnItsMove();
     const asks = async (held: number[], parts: number[]) => {
@@ -1136,6 +1176,11 @@ describe("a payment whose app closed while its Dash moved", () => {
     // No payment spends more than 500 coins.
     expect(coinsPay(Array<number>(500).fill(100_000), 500 * 85_200 - 4_400, 1)).toBe(true);
     expect(coinsPay(Array<number>(501).fill(100_000), 500 * 85_200 - 4_399, 1)).toBe(false);
+  });
+
+  // The engine's own test holds the same numbers: a_payment_without_change_takes_its_exact_fee.
+  it("knows what a memo costs to the duff", () => {
+    expect([undefined, "", "m", "m".repeat(75), "m".repeat(76), "m".repeat(80), "é"].map(memoFee)).toEqual([0, 0, 1_200, 8_600, 8_800, 9_200, 1_300]);
   });
 
   it("asks for no second move where the small last part of its move is in before the rest", async () => {

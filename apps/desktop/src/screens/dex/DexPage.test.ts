@@ -11,7 +11,7 @@ import { IpcBackend } from "../../api/tauri";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { AssetList, BuyFlow, SellFlow } from "./DexPage";
+import { AssetList, BuyFlow, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -25,6 +25,13 @@ afterEach(() => {
 });
 
 const noop = () => {};
+
+it("a swap's payment names its memo, which costs a fee, and one without a memo names none", () => {
+  vi.stubGlobal("window", globalThis);
+  const deposit = { depositAddress: "XmaVault", amountDuffs: 50_000_000 };
+  expect(sellSpec({ ...deposit, memo: "=:BTC.BTC:bc1qdest" })).toMatchObject({ recipient: { address: "XmaVault", amount: 50_000_000 }, memo: "=:BTC.BTC:bc1qdest" });
+  expect(sellSpec({ ...deposit, memo: null })).not.toHaveProperty("memo");
+});
 
 async function setup() {
   vi.stubGlobal("window", globalThis);
