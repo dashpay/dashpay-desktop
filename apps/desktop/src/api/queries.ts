@@ -525,13 +525,16 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
   });
 }
 
+/** The wallet's open payments, as what is known of an earlier one hangs on them. */
+export const openPayments = (status: ShieldedStatus | null | undefined): string =>
+  (status?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
+
 /** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one; none
  * while `to` is `null`. Looked at again when one of the wallet's open payments comes, goes or changes. */
 export function useEarlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null) {
   const b = useBackend();
   const status = useShieldedStatus(walletId, false, to !== null);
-  const open = (status.data?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
-  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, open);
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, openPayments(status.data));
   return useQuery({
     queryKey: key,
     // What the same person's look said before, while the next one runs.

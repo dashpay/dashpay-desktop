@@ -47,7 +47,7 @@ import {
 import { SHIELDED_COPY as S, shieldedErrorText, shieldedFor, type ShieldedFlow } from "../shielded/flow";
 import { shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { hidePaymentLine, paymentLineHidden } from "../transfer/hiddenPayments";
-import { inFlightDuffs, LATE_MS, paysOther, pendingFinisherFor, type PendingKind, type PendingTransfer, type UserFinish } from "../transfer/pendingFinish";
+import { amountNamed, inFlightDuffs, LATE_MS, paysOther, pendingFinisherFor, type PendingKind, type PendingTransfer, type UserFinish } from "../transfer/pendingFinish";
 import { moveFinisherFor } from "../transfer/moveFinish";
 import { NoticeRow, useNoticeAmount } from "./HomeNotice";
 import { ShieldedMoveNotices } from "./ShieldedMoveNotice";
@@ -189,10 +189,13 @@ function finishWhy(kind: PendingKind, shielded: ShieldedFlow, fund: PlatformFund
 const recipientName = (p: PendingTransfer): string | undefined => (p.recipientUser ? tipName(p.recipientUser) : undefined);
 
 /** What a pending transfer's Finish approves: its amount, and its recipient where it pays one. */
-const pendingWords = (p: PendingTransfer, exact: (duffs: number) => string): StepSummary => ({
-  head: t("components.pinStep.finish", { amount: exact(p.duffs) }),
-  tail: p.recipient ? t("components.pinStep.tail.send", { who: recipientName(p) ?? p.recipient }) : "",
-});
+const pendingWords = (p: PendingTransfer, exact: (duffs: number) => string): StepSummary => {
+  const duffs = amountNamed(p);
+  return {
+    head: duffs === undefined ? t("pay.earlier.finishGo") : t("components.pinStep.finish", { amount: exact(duffs) }),
+    tail: p.recipient ? t("components.pinStep.tail.send", { who: recipientName(p) ?? p.recipient }) : "",
+  };
+};
 
 async function visibleFinish(p: PendingTransfer, shielded: ShieldedFlow, fund: PlatformFundFlow, said: StepSummary): Promise<UserFinish | null> {
   const { kind, txid } = p;
@@ -425,11 +428,14 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   const syncing = shieldedWaitText(s);
   for (const p of transfers) {
     if (p.state === "unconfirmed" && !p.said && !paymentLineHidden(walletId, p.txid)) {
-      const [name, amount] = [recipientName(p), amountOf(p.duffs)];
+      const name = recipientName(p);
+      const who = name ? nameIn(name) : null;
+      const amount = p.delivers === undefined ? null : amountOf(p.delivers);
+      const cannotConfirm = () => (who ? tr.rich("transfer.pending.unconfirmed.line", { name: who, amount }) : tr.rich("transfer.pending.unconfirmed.lineAddress", { amount }));
       lines.push({
         key: `unconfirmed:${p.txid}`,
         id: "pending-unconfirmed",
-        text: name ? tr.rich("transfer.pending.unconfirmed.line", { name: nameIn(name), amount }) : tr.rich("transfer.pending.unconfirmed.lineAddress", { amount }),
+        text: amount ? cannotConfirm() : <><strong>{t("transfer.pending.unconfirmed.status")}</strong> {unconfirmedAdvice(tr, name)}</>,
         action: t("transfer.pending.unconfirmed.hide"),
         run: () => {
           hidePaymentLine(walletId, p.txid);
@@ -439,10 +445,11 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
     }
     if (!asksAttention(p)) continue;
     const why = finishWhy(p.kind, shielded, fund, syncing, keyless);
+    const named = amountNamed(p);
     lines.push({
       key: `${p.kind}:${p.txid}`,
       id: `pending-${p.state}`,
-      text: tr.rich(ATTENTION[p.state](p.kind), { amount: amountOf(p.duffs) }),
+      text: named === undefined ? tr("transfer.shielded.unrecorded.title") : tr.rich(ATTENTION[p.state](p.kind), { amount: amountOf(named) }),
       action: p.state === "failed" ? t("transfer.pending.tryAgain") : p.state === "checking" ? S.card.checkAgain : S.card.finish,
       disabled: why !== null || p.recipientUnavailable === true,
       why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : why,

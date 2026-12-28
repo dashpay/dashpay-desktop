@@ -885,6 +885,12 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
             <AmountText text={discreet ? display.masked() : `${fund.estimated ? "≈ " : ""}${display.exact(creditsToDuffs(fund.credits))}`} unitName={unit} glyph={display.phone} />
           </DetailRow>
         )}
+        {unconfirmed?.delivers !== undefined && (
+          // Between what left the wallet, above, and what the question says they get.
+          <DetailRow label={t("tokens.detail.sendSheet.fee")} testId="tx-detail-shielded-fee">
+            <AmountText text={discreet ? display.masked() : display.exact(unconfirmed.duffs - unconfirmed.delivers)} unitName={unit} glyph={display.phone} />
+          </DetailRow>
+        )}
         {fund?.address && (
           <DetailRow label={t("activity.sourceDetail.platformAddress")}>
             <CopyValue value={fund.address} action={t("activity.sourceDetail.copyAddress")} mono truncate />

@@ -85,6 +85,10 @@ export interface ShieldedWorld {
   /** How many times New address was asked for one. */
   newAddresses?: number;
   pendingShields: PendingShield[];
+  /** Payments the wallet has no record of the lock of: the status does not list them (their txids). */
+  unlisted?: string[];
+  /** The pool's fee is not known, so neither is what an open payment delivers. */
+  poolFeeUnknown?: boolean;
   /** What `earlier_payments` says of an open payment, by its lock's txid; unset: by its state. */
   earlier?: Partial<Record<string, EarlierState>>;
   /** What the next look at an earlier payment comes to: its arrival, or no answer. */
@@ -262,6 +266,9 @@ function effectiveSpendsAvailable(world: World, s: ShieldedWorld): boolean {
   return s.spendsAvailable ?? true;
 }
 
+/** What a lock delivers: its value less the pool's fee. */
+const delivers = (s: ShieldedWorld, p: Pick<PendingShield, "duffs">): number | undefined => (s.poolFeeUnknown ? undefined : p.duffs - Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF));
+
 function status(world: World, s: ShieldedWorld): ShieldedStatus {
   landProofs(s);
   const spendsAvailable = effectiveSpendsAvailable(world, s);
@@ -270,7 +277,7 @@ function status(world: World, s: ShieldedWorld): ShieldedStatus {
   const account = s.account ?? "bound";
   const established = s.ready && account === "bound";
   const syncing = account === "bound" && ((s.scanning ?? (!established && !s.lastPassFailed)) || refreshing(s));
-  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields, unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
+  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields.filter((p) => !s.unlisted?.includes(p.txid)).map((p) => ({ ...p, delivers: delivers(s, p) })), unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
 }
 
 const ready = (s: ShieldedWorld) => {
@@ -929,9 +936,10 @@ function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): Ear
   const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
   return same.flatMap((p): EarlierPayment[] => {
     if (p.said) return [];
-    const open = payee ? (s.paidSince?.includes(p.recipient!) ? "warn" : "finish") : p.consumptionUnknown ? "warn" : null;
+    const finishes = p.recipient === to && !s.paidSince?.includes(to);
+    const open = payee ? (finishes ? "finish" : "warn") : p.consumptionUnknown ? "warn" : null;
     const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
-    return state === null ? [] : [{ txid: p.txid, duffs: p.duffs, state }];
+    return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
   });
 }
 

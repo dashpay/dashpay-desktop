@@ -5,23 +5,25 @@ import { IDENTITY } from "../src/fixture/dashpay";
 // what a window (earlier-payment.spec.ts), a phone (mobile/earlier-payment.spec.ts) and every language's fit open.
 
 export const EARLIER = "c0ffee05".repeat(8);
-export type EarlierWorld = { used?: boolean; said?: { arrived: boolean; at: number }; as?: "warn" | "syncing" | "unchecked"; look?: "arrived" | "unchecked"; more?: number };
+export type EarlierWorld = { used?: boolean; said?: { arrived: boolean; at: number }; as?: "warn" | "syncing" | "unchecked"; look?: "arrived" | "unchecked"; more?: number; /** The status does not list it. */ unlisted?: boolean; /** They receive somewhere else now. */ moved?: boolean };
 
 /** Gives the open `dashpay-registered` wallet that payment, to mallory's Shielded address; the address. */
-export async function seedEarlier(page: Page, { used = false, said, as, look, more = 0 }: EarlierWorld = {}): Promise<string> {
+export async function seedEarlier(page: Page, { used = false, said, as, look, more = 0, unlisted = false, moved = false }: EarlierWorld = {}): Promise<string> {
   return page.evaluate(
-    ({ identity, x, used, said, as, look, more }) => {
+    ({ identity, x, used, said, as, look, more, unlisted, moved }) => {
       const f = window.__dwFixture!;
-      const recipient = f.world.dashpay.tips![identity].shielded!;
+      const now = f.world.dashpay.tips![identity].shielded!;
+      const recipient = moved ? "tdash1z" + "r".repeat(76) : now;
       const s = f.world.pending.shielded!;
-      const one = (txid: string) => ({ txid, duffs: 50_000_000, proved: true, consumptionUnknown: true, ...(used && { used }), ...(said && { said }), recipient, paymentPlan: `resume:${txid}:${recipient}:50000000`, recipientUser: { identity, username: "mallory", displayName: null, avatarUrl: null } });
+      const one = (txid: string) => ({ txid, duffs: 50_010_000, proved: true, consumptionUnknown: true, ...(used && { used }), ...(said && { said }), recipient, paymentPlan: `resume:${txid}:${recipient}:50010000`, recipientUser: { identity, username: "mallory", displayName: null, avatarUrl: null } });
       s.pendingShields = [one(x), ...Array.from({ length: more }, (_, i) => one(`${i}`.repeat(64)))];
       if (as) s.earlier = Object.fromEntries(s.pendingShields.map((p) => [p.txid, as]));
       s.look = look;
+      if (unlisted) s.unlisted = [x];
       f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
-      return recipient;
+      return now;
     },
-    { identity: IDENTITY.mallory, x: EARLIER, used, said, as, look, more },
+    { identity: IDENTITY.mallory, x: EARLIER, used, said, as, look, more, unlisted, moved },
   );
 }
 

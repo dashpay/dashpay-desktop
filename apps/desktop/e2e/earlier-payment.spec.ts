@@ -76,11 +76,102 @@ for (const theme of FUNCTIONAL_THEMES) {
     await fill(page, "shielded", null);
     await page.getByTestId("earlier-arrived").click();
     await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.filter((p) => p.said).length)).toBe(1);
+    // Busy until the next question is there.
+    await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
     await expect(page.getByTestId("earlier-arrived")).toBeFocused();
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
     await expect(page.getByTestId("pay-continue")).toBeFocused();
+  });
+
+  for (const [ending, more] of [["the next question", 1], ["no further question", 0], ["a look that fails", 1]] as const) {
+    test(`an answered question takes no second answer while the next one is looked for: ${ending} · ${theme}`, async ({ page }) => {
+      await opened(page, theme, { used: true, more });
+      await fill(page, "shielded", null);
+      await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+      const looks = async () => (await calls(page)).filter((c) => c === "earlier_payments").length;
+      const before = await looks();
+      await page.evaluate((fails) => {
+        (window as unknown as { go: () => void }).go = window.__dwFixture!.hold("earlier_payments", undefined, true);
+        if (fails) window.__dwFixture!.fail("earlier_payments", "none");
+      }, ending === "a look that fails");
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect.poll(looks).toBeGreaterThan(before);
+      const waits = async () => {
+        // The look runs, and nothing else is left to wait for.
+        await page.waitForTimeout(500);
+        for (const id of ["earlier-arrived", "earlier-not-arrived", "pay-continue"]) await expect(page.getByTestId(id)).toBeDisabled();
+        await expect(page.getByTestId("earlier-answer-status")).toHaveText("Checking your earlier payment…");
+      };
+      await waits();
+      await page.evaluate(() => (window as unknown as { go: () => void }).go());
+      if (ending === "no further question") {
+        await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+        await expect(page.getByTestId("pay-continue")).toBeEnabled();
+        await expect(page.getByTestId("pay-continue")).toBeFocused();
+      } else {
+        if (ending === "a look that fails") {
+          await expect(text(page)).toHaveText("Couldn't check the earlier payment just now. Try again.");
+          await expect(page.getByTestId("pay-continue")).toBeDisabled();
+          await expect(page.getByTestId("earlier-again")).toBeFocused();
+          await page.evaluate(() => {
+            window.__dwFixture!.fail("earlier_payments", null);
+            (window as unknown as { go: () => void }).go = window.__dwFixture!.hold("earlier_payments", undefined, true);
+          });
+          await page.keyboard.press("Enter");
+          await waits();
+          await page.evaluate(() => (window as unknown as { go: () => void }).go());
+        }
+        await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+        await expect(page.getByTestId("earlier-arrived")).toBeFocused();
+        await expect(page.getByTestId("pay-continue")).toBeDisabled();
+      }
+      const said = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.map((p) => p.said?.arrived));
+      expect(said).toEqual([false, ...Array(more).fill(undefined)]);
+    });
+  }
+
+  for (const look of [undefined, "arrived"] as const)
+    test(`an answer about a payment the wallet has no record of ends its question${look ? ", as its arrival does" : ""} · ${theme}`, async ({ page }) => {
+      await opened(page, theme, { used: true, unlisted: true, look });
+      await fill(page, "shielded", null);
+      await expect(text(page)).toHaveText("Did @mallory get your earlier payment? The app can't tell, so ask them first. If they did, paying again pays them twice.");
+      await expect(page.getByTestId("pay-continue")).toBeDisabled();
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      await expect(page.getByTestId("pay-continue")).toBeEnabled();
+      await expect(page.getByTestId("pay-continue")).toBeFocused();
+    });
+
+  test(`a look that fails twice after an answer keeps "Try again" in reach of the keyboard · ${theme}`, async ({ page }) => {
+    await opened(page, theme, { used: true, unlisted: true });
+    await fill(page, "shielded", null);
+    await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+    await page.evaluate(() => window.__dwFixture!.fail("earlier_payments", "none"));
+    await page.getByTestId("earlier-arrived").click();
+    const looks = async () => (await calls(page)).filter((c) => c === "earlier_payments").length;
+    for (let i = 0; i < 2; i++) {
+      await expect(text(page)).toHaveText("Couldn't check the earlier payment just now. Try again.");
+      await expect(page.getByTestId("earlier-again")).toBeFocused();
+      const before = await looks();
+      if (i === 1) await page.evaluate(() => window.__dwFixture!.fail("earlier_payments", null));
+      await page.keyboard.press("Enter");
+      await expect.poll(looks).toBeGreaterThan(before);
+    }
+    await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+    await expect(page.getByTestId("pay-continue")).toBeFocused();
+  });
+
+  test(`a payment to a username's former address warns, and offers no Finish · ${theme}`, async ({ page }) => {
+    await opened(page, theme, { moved: true });
+    await fill(page, "shielded", null);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+    await page.getByTestId("pay-continue").click();
+    await expect(page.getByTestId("earlier-warning-text")).toHaveText(/^Your earlier payment of 0\.50* tDASH to @mallory may still go through\. If you pay again, they could get both\.$/);
+    await expect(page.getByRole("button", { name: "Finish payment" })).toHaveCount(0);
+    expect(await calls(page)).not.toContain("resume_shield");
   });
 
   test(`what a look said of one payment is never said of another · ${theme}`, async ({ page }) => {
@@ -253,7 +344,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await opened(page, theme, { used: true, more: 1 });
     await page.evaluate(() => {
       const s = window.__dwFixture!.world.pending.shielded!;
-      s.pendingShields = s.pendingShields.map((p, i) => (i === 1 ? { ...p, duffs: 20_000_000 } : p));
+      s.pendingShields = s.pendingShields.map((p, i) => (i === 1 ? { ...p, duffs: 20_010_000 } : p));
     });
     await fill(page, "shielded", null);
     const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));

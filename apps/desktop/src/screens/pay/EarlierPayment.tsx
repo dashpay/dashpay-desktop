@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { EarlierPayment, NetworkInfo, PaymentArrival, PendingShield } from "../../api/generated/types";
+import type { EarlierPayment, NetworkInfo, PaymentArrival, PendingShield, ShieldedStatus } from "../../api/generated/types";
 import { SHIELDED_CODES } from "../../api/pending";
-import { keys, useBackend, useEarlierPayments, useShieldedStatus } from "../../api/queries";
+import { keys, openPayments, useBackend, useEarlierPayments, useShieldedStatus } from "../../api/queries";
 import { DashButton } from "../../components/basics";
 import { focusIsLost, Sheet } from "../../components/sheet";
 import { mayStandInTheWay, tipName, type TipRecipient } from "../../dashpay/tips";
 import { t as say, useT } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { nameIn, useFinishPayment } from "../UnfinishedTransfersCard";
+
+/** Whether an earlier payment arrived, asked of the user: to `name`, or to an address, and `of` what they get where
+ * that is known. */
+const askArrived = (t: ReturnType<typeof useT>, name: ReactNode, of: ReactNode): ReactNode => {
+  if (name) return of ? t.rich("pay.earlier.ask", { name, amount: of }) : t.rich("pay.earlier.askNoAmount", { name });
+  return of ? t.rich("pay.earlier.askAddress", { amount: of }) : t("pay.earlier.askAddressNoAmount");
+};
 
 /** The id of what Send says of an earlier payment, which Review waits for. */
 export const EARLIER_TEXT = "earlier-text";
@@ -23,8 +30,9 @@ export function useEarlier(walletId: string, to: string | null, tip: TipRecipien
   const known = to !== null && !!status && mayStandInTheWay(status, to, tip);
   const asked = found.find((p) => p.state !== "warn");
   const looking = known && read.isFetching && !asked && (read.data === undefined || read.isPlaceholderData);
-  const unread: EarlierPayment | null = known && read.isError ? { txid: "", duffs: null, state: "unchecked" } : null;
-  const asks = asked ?? unread;
+  // A question whose next look failed is not asked again: it may have been answered.
+  const unread: EarlierPayment | null = read.isError && (known || asked) ? { txid: "", duffs: null, state: "unchecked" } : null;
+  const asks = unread ?? asked ?? null;
   return {
     to,
     asks,
@@ -48,6 +56,8 @@ export function useAnswer(walletId: string, after?: (shown: boolean) => void) {
   const give = async (txid: string, arrived: boolean) => {
     setBusy(arrived);
     setFailed(null);
+    const open = () => openPayments(client.getQueryData<ShieldedStatus | null>(keys.shieldedStatus(walletId)));
+    const before = open();
     let came: PaymentArrival | null = null;
     try {
       came = await b.answerEarlierPayment(walletId, txid, arrived);
@@ -55,15 +65,19 @@ export function useAnswer(walletId: string, after?: (shown: boolean) => void) {
       setFailed({ txid, says: say(isCode(e, SHIELDED_CODES.earlierOpen) ? "pay.earlier.reviewAgain" : "pay.earlier.unchecked") });
     }
     await client.invalidateQueries({ queryKey: keys.shieldedAll });
+    // Of a payment the status does not list, nothing there says that it was answered.
+    if (came && open() === before) void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
     setBusy(null);
     if (came) after?.(came === "shown");
   };
   return { give, busy, failed };
 }
 
-export function AnswerButtons({ txid, answer, focus = false }: {
+export function AnswerButtons({ txid, answer, waits = false, focus = false }: {
   txid: string;
   answer: ReturnType<typeof useAnswer>;
+  /** It was answered, and what comes next is looked for. */
+  waits?: boolean;
   /** They took the place of the button that had the focus. */
   focus?: boolean;
 }) {
@@ -76,13 +90,13 @@ export function AnswerButtons({ txid, answer, focus = false }: {
     <>
       <div className="earlier-actions">
         {[true, false].map((arrived) => (
-          <DashButton key={String(arrived)} ref={arrived ? first : undefined} variant="tintedBlue" size="small" data-testid={arrived ? "earlier-arrived" : "earlier-not-arrived"} disabled={answer.busy !== null} aria-busy={answer.busy === arrived || undefined} onClick={() => void answer.give(txid, arrived)}>
+          <DashButton key={String(arrived)} ref={arrived ? first : undefined} variant="tintedBlue" size="small" data-testid={arrived ? "earlier-arrived" : "earlier-not-arrived"} disabled={answer.busy !== null || waits} aria-busy={answer.busy === arrived || undefined} onClick={() => void answer.give(txid, arrived)}>
             {t(arrived ? "pay.earlier.arrived" : "pay.earlier.notArrived")}
           </DashButton>
         ))}
       </div>
       <p className="field-hint" role="status" data-testid="earlier-answer-status">
-        {answer.busy !== null ? t("pay.earlier.checking") : answer.failed?.txid === txid ? answer.failed.says : null}
+        {answer.busy !== null || waits ? t("pay.earlier.checking") : answer.failed?.txid === txid ? answer.failed.says : null}
       </p>
     </>
   );
@@ -100,12 +114,15 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     if (shown) setCame({ to: earlier.to, duffs: asks?.duffs ?? null });
     setAnswered(asks?.txid ?? null);
   });
-  const moved = answered !== null && asks?.txid !== answered && !looking && answer.busy === null;
+  const moved = answered !== null && asks?.txid !== answered && !again.busy && answer.busy === null;
+  const tryAgain = useRef<HTMLButtonElement>(null);
+  // A look that failed: the next one shows the answered question again while it runs.
+  const failed = asks?.txid === "";
   useEffect(() => {
     if (!moved || (!holds && !ready)) return;
-    if (!holds && focusIsLost()) next.current?.focus();
-    setAnswered(null);
-  }, [moved, holds, ready, next]);
+    if (focusIsLost()) (holds ? tryAgain : next).current?.focus();
+    if (!failed) setAnswered(null);
+  }, [moved, holds, ready, next, failed]);
   const finish = useFinishPayment(walletId, network);
   if (looking) {
     return (
@@ -128,8 +145,7 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     if (lookingAgain) return t("pay.earlier.checking");
     switch (asks.state) {
       case "unconfirmed":
-        if (name) return of ? t.rich("pay.earlier.ask", { name, amount: of }) : t.rich("pay.earlier.askNoAmount", { name });
-        return of ? t.rich("pay.earlier.askAddress", { amount: of }) : t("pay.earlier.askAddressNoAmount");
+        return askArrived(t, name, of);
       case "finish":
         return t.rich("pay.earlier.finish", { name: name ?? "", amount: of ?? "" });
       case "syncing":
@@ -142,14 +158,14 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
   return (
     <div className="earlier-payment" role="group" aria-labelledby={EARLIER_TEXT} data-testid="earlier-payment" data-state={asks.state}>
       <p className="earlier-text" id={EARLIER_TEXT} data-testid="earlier-text">{text()}</p>
-      {asks.state === "unconfirmed" && <AnswerButtons key={asks.txid} txid={asks.txid} answer={answer} focus={moved || focus} />}
+      {asks.state === "unconfirmed" && <AnswerButtons key={asks.txid} txid={asks.txid} answer={answer} waits={answered === asks.txid && again.busy} focus={moved || focus} />}
       {asks.state === "finish" && (
         <DashButton variant="tintedBlue" size="small" data-testid="earlier-finish" arm disabled={why !== null} why={why} onClick={() => finish.run(asks.txid)}>
           {t("pay.earlier.finishGo")}
         </DashButton>
       )}
       {(asks.state === "unchecked" || asks.state === "syncing") && (
-        <DashButton variant="tintedGray" size="small" data-testid="earlier-again" busy={lookingAgain} disabled={lookingAgain} onClick={again.run}>
+        <DashButton ref={tryAgain} variant="tintedGray" size="small" data-testid="earlier-again" busy={lookingAgain} disabled={lookingAgain} onClick={again.run}>
           {t("transfer.pending.tryAgain")}
         </DashButton>
       )}
@@ -169,6 +185,7 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
     if (said && answered) change.current?.focus();
   }, [said, answered]);
   const name = payment.recipientUser ? nameIn(tipName(payment.recipientUser)) : null;
+  const of = payment.delivers === undefined ? null : amount(payment.delivers);
   if (payment.said && said) {
     return (
       <p className="tx-detail-note earlier-said" data-testid="tx-detail-said">
@@ -181,7 +198,7 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
   }
   return (
     <div className="tx-detail-note earlier-payment" role="group" aria-labelledby="earlier-detail-text" data-testid="tx-detail-unconfirmed">
-      <p id="earlier-detail-text">{name ? t.rich("pay.earlier.ask", { name, amount: amount(payment.duffs) }) : t.rich("pay.earlier.askAddress", { amount: amount(payment.duffs) })}</p>
+      <p id="earlier-detail-text">{askArrived(t, name, of)}</p>
       <AnswerButtons txid={payment.txid} answer={answer} focus={changing} />
     </div>
   );
