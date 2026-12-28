@@ -14,8 +14,9 @@ const GAP: Duration = Duration::from_secs(10);
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
 /// So many block headers ahead are no new blocks but a download, which moves:
-/// dash-spv asks for them by the 2,000.
-const DOWNLOAD: u32 = 2_000;
+/// dash-spv asks for the filters by the 1,000, so with fewer to come there is
+/// only one range of them.
+const DOWNLOAD: u32 = 1_000;
 
 /// How far dash-spv reports the wallet's own part of the sync.
 #[derive(Debug, Default, Clone, Copy)]
@@ -314,6 +315,21 @@ mod tests {
             s.clock.report(all(headers, headers, headers));
             assert_eq!(s.stands(590, true, true), None, "{headers}");
         }
+    }
+
+    /// Its last part is shorter than the ones before, and both had just reached the
+    /// headers.
+    #[test]
+    fn the_last_part_of_a_first_download_is_a_move() {
+        let mut s = Sync::started();
+        s.clock.report(all(4_000, 4_000, 4_000));
+        s.clock.report(all(5_999, 4_000, 4_000));
+        for (filter_headers, stored) in [(4_000, 4_000), (5_999, 4_000), (5_999, 5_000)] {
+            s.clock.report(all(5_999, filter_headers, stored));
+            assert_eq!(s.stands(590, true, true), None, "{stored}");
+        }
+        s.clock.report(all(5_999, 5_999, 5_999));
+        assert_eq!(s.stands(590, true, true), None);
     }
 
     #[test]
