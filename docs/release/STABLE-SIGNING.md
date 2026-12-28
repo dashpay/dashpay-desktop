@@ -58,8 +58,10 @@ only when all of these hold, and otherwise rejects the run and says why:
      `--route prerelease --sha <that commit>`.
    - The title names the build and says either `Azure Artifact Signing` or the YubiKey signature's commit. The job checks
      the build's attestations and the selected signature against the pinned publisher.
-   - The app tests of the build the title names are green on macOS, Windows and Linux: `ship.sh` asks for the signature only
-     then, and their titles name the build. They ran on its files, unsigned on Windows. Nobody has started the signed Windows
+   - None of the app tests of the build the title names has failed: the newest on macOS, on Windows and on Linux. Their titles
+     name the build. Look right before you approve, because they may still run or wait for a machine: `ship.sh` names those
+     still open, and Latest needs all three green. If one has failed, reject the run.
+   - They test the build's files, unsigned on Windows. Nobody has started the signed Windows
      installer yet, nor updated to this version. This is the last decision of the second account. After it, the gate for
      Latest decides by those tests, by the ones of the signed files, and by the test plan if a stored format changed. So if
      something about the version should wait, reject the run or open a `release-hold` now.
@@ -91,11 +93,13 @@ its own, so it can be stopped at any time and continued from another machine. `-
 is needed. With Azure enrollment complete, pass `--azure` and it stops for the approval of the second account. Before enrollment, it stops
 for the Windows signature and prints the YubiKey command. A failed build is re-run once, a stopped publication up to twice. Any other failure, and a run that somebody
 cancelled, is for a person to look at. `--again <step>` then starts the signing, the publication, an app test or the
-update tests anew; the build, CI and Nightly are re-run on GitHub. The signing run starts only when the three app tests
-of the build are green, and a failed one stops the version there.
+update tests anew; the build, CI and Nightly are re-run on GitHub. The signing run and the
+publication don't wait for the app tests of the build, so that the approval runs beside them. One that has failed stops both:
+the next call of `ship.sh` says to reject a signing run that waits, and publishes nothing. So call it again right before the
+approval. Latest needs all three green.
 After the promotion it has the version before update
-to the new one on macOS and Linux. If that fails, it prints the command that takes the version back, and does not run
-it.
+to the new one on macOS and Linux, and follows an update test from before the promotion that had not started (step 6). If one
+fails, it prints the command that takes the version back, and does not run it.
 
 What it does, step by step, for when one has to be done by hand:
 
@@ -136,7 +140,14 @@ What it does, step by step, for when one has to be done by hand:
 6. **Test what only the signed files can show.** Windows accepts the signed installer, installs it, and the app starts. And
    the version before is offered this one, installs it and restarts, on macOS and Linux: on the runner, a stand-in for
    github.com serves the signed files as Latest (`ci/update-test/`). `ship.sh` starts these with the signing run's files
-   while step 5 still runs. `ci/release/promotion-gate.sh --tag "$TAG" --repo "$R"` says what is missing and prints the
+   while step 5 still runs.
+
+   Machines for macOS can be scarce for hours. So one of the two update tests may still wait for one at the promotion, when the
+   other is green. The record on the release page then says that it had not run yet, with its link. This holds only for a run
+   that never started, on its first attempt, with no failed or cancelled one for the same files before it: starting a failed test
+   anew does not make it count as one that waits. Every other test must be green.
+
+   `ci/release/promotion-gate.sh --tag "$TAG" --repo "$R"` says what is missing and prints the
    command for each run, on the published files. Anybody can run the gate: it only reads. While there is no stable update to find (nothing is Latest, or its
    update manifest is missing or expired; `ci/github/stable-feed.sh` says so), the app tests accept that the app finds
    nothing published. They then cannot tell a build with a wrong update address from a right one, so check by hand
@@ -146,7 +157,8 @@ What it does, step by step, for when one has to be done by hand:
    checksum and every run the decision rests on.
 8. **Test the update with the real feed** from the version before: `macos-qa.yml` and `linux-smoke.yml` with that version as
    `tag` and the new one as `update_to`. Before the promotion GitHub offers no installed copy the new version, so step 6
-   can only stand in for it. On Windows it is still done by hand, with the rest of [`CHECKLIST.md`](CHECKLIST.md) section 7.
+   can only stand in for it. If the record on the release page names a test that had not run yet, follow that run too, and take
+   the version back if it fails: `ship.sh` does both checks. On Windows it is still done by hand, with the rest of [`CHECKLIST.md`](CHECKLIST.md) section 7.
 
 **Never by hand on GitHub:** do not publish, finish or edit the draft or the pre-release, and do not press "Set as the
 latest release". A draft continues by dispatching step 5 again. A version that somebody made Latest by hand never passed

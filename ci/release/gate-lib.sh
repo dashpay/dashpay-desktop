@@ -13,6 +13,14 @@ early_title() { echo "$1 of $2, build $3, files $4"; }          # NAME TAG RUN F
 start_title() { late_title "Windows start test" "$1" "$2"; }    # TAG SUMS
 offer_title() { echo "$1 update test before release from $2 to $3, update manifest $4"; } # SYSTEM OLD TAG MANIFEST
 
+# never_ran: stdin has the runs of one test, the newest first, as "status conclusion id attempt". Has the newest one not started yet, on
+# its first attempt? No older one may say anything else than green: a test that failed is not hidden by starting it anew. GitHub
+# calls a run `queued` again when somebody re-runs it, and these workflows have one job, so nothing else does.
+never_ran() {
+  awk '{ idle = $1 ~ /^(queued|pending|waiting|requested)$/ && $4 == 1 }
+    NR == 1 { newest = idle } NR > 1 && !idle && $1 " " $2 != "completed success" { other = 1 } END { exit !(newest && !other) }'
+}
+
 # gate_api: how the functions here read GitHub. ship.sh asks again when GitHub has a bad moment.
 gate_api() { gh api "$@"; }
 

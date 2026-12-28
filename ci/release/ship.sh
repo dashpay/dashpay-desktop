@@ -12,14 +12,16 @@
 #                 re-run once: its downloads fail now and then. Failed tests are for a person to look at, and so is
 #                 whatever somebody cancelled
 #   apps          as soon as the build is done, whatever else is missing: the app tests of its files on macOS, Windows and
-#                 Linux. Only the Windows installer changes afterwards, by its signature. The signing run starts only
-#                 when all three are green. When a stored format of the wallet changed, the test plan (docs/release/CHECKLIST.md,
-#                 section 7) can start now too: the line for its result is printed
+#                 Linux. Only the Windows installer changes afterwards, by its signature. The signing run and the publication
+#                 don't wait for them, but one that failed stops both, and Latest needs all three. When a stored format of the
+#                 wallet changed, the test plan (docs/release/CHECKLIST.md, section 7) can start now too: the line for its
+#                 result is printed
 #   windows       STOP: the Windows signature, unless --azure selects the approved Azure Artifact Signing path
 #   sign          starts the signing run. STOP: the second account's approval
 #   publish       the pre-release under test; started again up to twice, since it continues where it stopped
 #   signed files  while it is published: the signed Windows installer is accepted, installs and starts, and the version
-#                 before is offered this one by a stand-in for github.com and updates to it, on macOS and Linux
+#                 before is offered this one by a stand-in for github.com and updates to it, on macOS and Linux. One of these two
+#                 may still wait for a machine at the promotion, when the other is green; it is followed afterwards
 #   promote       promote.sh, if its gate passes: it compares the published files with the tested ones. An app test that did not
 #                 run after the build runs on the published files instead. STOP: --plan-result is needed, see above
 #   update        the version before is offered this one, installs it and restarts, on macOS and Linux. If that fails, the
@@ -141,17 +143,25 @@ failed=()
 # wanted WHAT WORKFLOW WORD JQ-CONDITION [-f k=v ...]: the newest such test on main counts. It is started when there is none, and
 # with --again WORD when it has ended (`update`: when it has failed). The title of the run that counts goes to `counts`; it is
 # empty when one was started. `prepare` names a function that puts further inputs into `more`, when it is known that they are needed.
-prepare='' more=()
+# With `may_wait`, an update test that never_ran goes to `open` instead of `waiting`. With `known_only`, nothing is started that
+# has no run yet.
+prepare='' more=() may_wait='' known_only='' open=()
 wanted() {
-  local what=$1 workflow=$2 word=$3 condition=$4 line status conclusion id
+  local what=$1 workflow=$2 word=$3 condition=$4 line status conclusion id runs
   shift 4
   line=$(newest "$workflow" "$on_main" "$condition")
   read -r status conclusion id _ counts <<< "$line"
+  [[ -n "${id:-}" || -z "$known_only" ]] || return 0
   if [[ -z "${id:-}" ]] || [[ "$again" == "$word" && "$status" == completed && ( "$word" != update || "$conclusion" != success ) ]]; then
     counts=
     [[ -z "$prepare" ]] || "$prepare"
     start "$what" "$workflow" main "$on_main" "$condition" "${id:-}" "$@" ${more[@]+"${more[@]}"}
   elif [[ "$status" != completed ]]; then
+    if [[ -n "$may_wait" && "$word" == update ]]; then
+      runs=$(api "repos/$repo/actions/workflows/$workflow/runs?per_page=100&$on_main" \
+        --jq "[.workflow_runs[] | select($condition)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.run_attempt)\"") || die "cannot list the runs of $workflow"
+      if never_ran <<< "$runs"; then open+=("$what: $(url "$id")"); return; fi
+    fi
     waiting+=("$what: $(url "$id")")
   elif [[ "$conclusion" != success ]]; then
     failed+=("$what ended '$conclusion': $(url "$id"); to run it anew: --again $word")
@@ -267,6 +277,9 @@ if [[ -z "$release" ]]; then
     waiting+=("the build's second attempt")
     conclusion=
   fi
+  # The newest request for this commit counts, whatever Windows signature it names: one that was rejected or still waits is not
+  # made again because somebody pushed another signature, and one that signed is published.
+  signing=".display_title | startswith(\"Sign $tag at $sha for a pre-release, \")"
   built=$([[ "${conclusion:-}" == success ]] && echo 1 || echo 0)
 
   if ((built)); then
@@ -279,8 +292,14 @@ if [[ -z "$release" ]]; then
     prepare='' more=()
     if ((${#failed[@]})); then
       printf 'ship: %s\n' "${failed[@]}"
-      stop 1 "nothing of $tag is published yet. If the version is at fault, ship the fix as the next one: a tag is never moved"
+      line=$(newest release-sign-stable.yml "$on_main" "$signing")
+      read -r status _ signed _ <<< "$line"
+      [[ -z "${signed:-}" || "$status" == completed ]] || say "reject the signing run, or cancel it if it was approved: $(url "$signed")"
+      stop 1 "this publishes nothing of $tag, and a publication that runs already makes only the pre-release. If the version is at fault, ship the fix as the next one: a tag is never moved"
     fi
+    # Neither the signing nor the publication waits for them.
+    ((!${#waiting[@]})) || say "none of the app tests has failed. Still open, and needed before $tag is Latest: $(printf '%s; ' "${waiting[@]}")Call this again right before the signing is approved"
+    waiting=()
     taken_back_since "$latest" "$tag"
     changed_formats "$sha"
     if [[ -n "$plan_from" && -z "$plan" ]]; then
@@ -320,9 +339,6 @@ if [[ -z "$release" ]]; then
   fi
   ((!${#waiting[@]})) || stop 10 "waiting for $(printf '%s; ' "${waiting[@]}")"
 
-  # The newest request for this commit counts, whatever Windows signature it names: one that was rejected or still waits is not
-  # made again because somebody pushed another signature, and one that signed is published.
-  signing=".display_title | startswith(\"Sign $tag at $sha for a pre-release, \")"
   line=$(newest release-sign-stable.yml "event=workflow_dispatch&branch=main" "$signing")
   read -r status conclusion signed _ title <<< "$line"
   if [[ -z "${signed:-}" || "$again" == sign && "$status" == completed ]]; then
@@ -383,9 +399,10 @@ if [[ -z "$release" ]]; then
 fi
 
 # --- the tests of the published files that have not run yet, and the promotion
+digest_of() { jq -r --arg n "$1" '.assets[] | select(.name == $n) | .digest | ltrimstr("sha256:")' <<< "$release"; }
+manifest=$(digest_of stable-update.json)
 if [[ "$latest" != "$tag" || "$page" != promoted ]]; then
-  digest_of() { jq -r --arg n "$1" '.assets[] | select(.name == $n) | .digest | ltrimstr("sha256:")' <<< "$release"; }
-  sums=$(digest_of SHA256SUMS) manifest=$(digest_of stable-update.json) start_test=0
+  sums=$(digest_of SHA256SUMS) start_test=0
   line=$(newest release.yml "branch=$tag&event=push&head_sha=$sha" "true")
   read -r _ _ build _ <<< "$line"
   for test in "${app_tests[@]}"; do
@@ -393,24 +410,37 @@ if [[ "$latest" != "$tag" || "$page" != promoted ]]; then
     wanted "the $name" "$workflow" "$word" "($(titled "$(late_title "$name" "$tag" "$sums")")) or ($(early_run "$name" "${build:-none}"))" -f tag="$tag" -f sha="$sha" -f sums="$sums"
     [[ "$word" != windows || "$counts" != *", build "* ]] || start_test=1
   done
+  may_wait=1
   signed_tests "$sums" "$manifest"
+  may_wait=
   if ((${#failed[@]})); then
     printf 'ship: %s\n' "${failed[@]}"
     stop 1 "if the version is at fault, say so on its page: ci/release/promote.sh --take-back $tag --reason \"...\" --repo $repo"
   fi
+  ((${#open[@]} < ${#update_tests[@]})) || waiting+=("one of the update tests before the release, which have not started: ${open[*]}")
   ((!${#waiting[@]})) || stop 10 "waiting for $(printf '%s; ' "${waiting[@]}")"
+  ((!${#open[@]})) || say "not started yet, and followed after the promotion: ${open[*]}"
   rc=0
   answer=$("$here/promote.sh" "$tag" --repo "$repo" ${plan:+--plan-result "$plan"} 2>&1) || rc=$?
   echo "$answer"
   [[ $rc -eq 0 || "$answer" != *--plan-result* ]] || stop 11 "$tag needs the result of its test plan; the reason is above"
+  if ((rc && ${#open[@]})); then
+    # A test that starts while the gate runs is one that the gate refuses, and nothing has failed.
+    again='' open=() failed=() start_test=0 known_only=1 may_wait=1
+    signed_tests "$sums" "$manifest"
+    ((!${#failed[@]})) || printf 'ship: %s\n' "${failed[@]}"
+    ((${#failed[@]} + ${#open[@]})) || stop 10 "an update test before the release got its machine while the gate ran; the next call goes on with it"
+  fi
   ((rc == 0)) || stop 1 "the promotion of $tag did not finish; the reason is above"
 fi
 
 # --- the update from the version before
 # The newest older one that counts as released for promote.sh too: one without an update manifest updates to nothing.
-previous
+# A test from before the release that had not started at the promotion is followed to its end.
+waiting=() failed=() start_test=0 known_only=1
+signed_tests "" "$manifest"
+known_only=
 [[ -n "$before" ]] || stop 0 "$tag is released. No released version is older, so there is no update to test"
-waiting=() failed=()
 for test in "${update_tests[@]}"; do
   IFS='|' read -r workflow name <<< "$test"
   wanted "the $name update test" "$workflow" update "$(titled "$name update test from $before to $tag")" -f tag="$before" -f sha="$old" -f update_to="$version"

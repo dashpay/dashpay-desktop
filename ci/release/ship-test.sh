@@ -152,7 +152,7 @@ way() {
   check "with the build done all three app tests start at once, for exactly its files, whatever else is missing" \
     '[[ "$(titles macos-qa.yml)" == "macOS app test of v1.0.1, build 50, files $(build_sum)" && "$(titles rc-smoke.yml)" == "Windows app test of v1.0.1, build 50, files $(build_sum)" && "$(titles linux-smoke.yml)" == "Linux app test of v1.0.1, build 50, files $(build_sum)" && $(last linux-smoke.yml .inputs.sha) == "$new" ]]'
   check "it stops for the Windows signature, with the command, and says what still runs" \
-    'says 11 "ci/release/windows-signature.sh v1.0.1 --run-id 50 --repo o/r" && grep -q "waiting for .*the macOS app test of the build.*ci.yml.*nightly.yml" "$work/out"'
+    'says 11 "ci/release/windows-signature.sh v1.0.1 --run-id 50 --repo o/r" && grep -q "Still open, and needed before v1.0.1 is Latest: the macOS app test of the build.*the Windows app.*the Linux app" "$work/out" && grep -q "waiting for ci.yml.*nightly.yml" "$work/out"'
   ship
   check "called again, it starts no app test twice" '[[ $(count macos-qa.yml) == 1 && $(count rc-smoke.yml) == 1 && $(count linux-smoke.yml) == 1 ]]'
   ended ci.yml success; tests success; windows; ship
@@ -170,7 +170,7 @@ way() {
      [[ $(last rc-smoke.yml .inputs.signing) == "$sign" && $(last macos-qa.yml .inputs.signing) == "$sign" && $(last macos-qa.yml .inputs.sha) == $(git rev-parse v1.0.0) ]]'
   ship
   check "called again during the publication, it starts nothing twice" 'says 10 "waiting for the publication" && [[ $(count macos-qa.yml) == 2 && $(count rc-smoke.yml) == 2 && $(count linux-smoke.yml) == 2 && $(count release-publish-signed.yml) == 1 ]]'
-  published; tests success "Windows start"; tests success "macOS update"; ship
+  published; tests success "Windows start"; tests success "macOS update"; set_state '(.runs["linux-smoke.yml"] | last).status = "in_progress"'; ship
   check "published, no test runs a second time, and nothing is promoted while one runs" \
     'says 10 "the Linux update test before the release" && [[ $(count macos-qa.yml) == 2 && $(count rc-smoke.yml) == 2 && $(count linux-smoke.yml) == 2 && $(latest) == v1.0.0 ]]'
   tests success; ship
@@ -188,23 +188,37 @@ before_signing() {
   local n
   to_built; ship; tests success "macOS"; tests failure "Windows"; windows; ship
   check "a failed app test stops it before the signing, with everything else green" \
-    'says 1 "the Windows app test of the build ended '"'failure'"'" && grep -q "nothing of v1.0.1 is published yet" "$work/out" && [[ $(count release-sign-stable.yml) == 0 ]]'
+    'says 1 "the Windows app test of the build ended '"'failure'"'" && grep -q "this publishes nothing of v1.0.1" "$work/out" && ! grep -q "reject the signing run" "$work/out" && [[ $(count release-sign-stable.yml) == 0 ]]'
   ship --again windows
-  check "--again windows runs only that one anew, on the build" 'says 10 "the Windows app test of the build" && [[ $(count rc-smoke.yml) == 2 && $(count macos-qa.yml) == 1 && $(count linux-smoke.yml) == 1 && "$(last rc-smoke.yml .display_title)" == "Windows app test of v1.0.1, build 50, files $(build_sum)" ]]'
-  tests success "Windows"; ship
-  check "it signs nothing while one of them runs" 'says 10 "the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
-  tests success; ship
-  check "and goes on when all three are green" 'says 11 "approval of the second account" && [[ $(count release-sign-stable.yml) == 1 ]]'
+  check "--again windows runs only that one anew, on the build" 'says 11 "started the Windows app test of the build" && [[ $(count rc-smoke.yml) == 2 && $(count macos-qa.yml) == 1 && $(count linux-smoke.yml) == 1 && "$(last rc-smoke.yml .display_title)" == "Windows app test of v1.0.1, build 50, files $(build_sum)" ]]'
+  to_built; windows; ship
+  check "the signing run does not wait for the app tests, and those still open are named" \
+    'says 11 "approval of the second account" && grep -q "none of the app tests has failed. Still open, and needed before v1.0.1 is Latest: the macOS app test of the build; the Windows app test of the build; the Linux app test of the build; Call this again right before the signing is approved" "$work/out" && [[ $(count release-sign-stable.yml) == 1 ]]'
+  set_state '(.runs["release-sign-stable.yml"] | last).status = "waiting" | (.runs["macos-qa.yml"] | last).status = "in_progress"'; tests success "Windows"; ship
+  check "they are named again while the approval waits, without the green one" 'says 11 "waits for the approval" && grep -q "Still open.*: the macOS app test of the build: .*; the Linux app test of the build: " "$work/out" && ! grep -q "Windows app test" "$work/out"'
+  tests failure "Linux"; ship; sign=$(last release-sign-stable.yml .id)
+  check "one that fails while the approval waits stops it, and it says to reject the signing run" \
+    'says 1 "the Linux app test of the build ended '"'failure'"'" && grep -q "reject the signing run, .*/runs/$sign" "$work/out" && ! grep -q "waits for the approval" "$work/out"'
+  signed; ship
+  check "approved all the same, nothing is published" 'says 1 "the Linux app test of the build ended" && ! grep -q "reject the signing run" "$work/out" && [[ $(count release-publish-signed.yml) == 0 ]]'
+  ship --again linux
+  check "tested anew, the pre-release is published while tests are open" 'says 10 "waiting for the publication" && grep -q "Still open.*the macOS app test.*the Linux app test" "$work/out" && [[ $(count release-publish-signed.yml) == 1 ]]'
+  published; tests success "update test"; tests success "Windows start"; tests success "macOS"; ship
+  check "but it is not Latest while one is open" 'says 10 "waiting for the Linux app test: " && [[ $(latest) == v1.0.0 ]]'
+  tests failure "Linux app"; ship
+  check "nor when that one fails" 'says 1 "the Linux app test ended" && [[ $(latest) == v1.0.0 ]]'
+  to_built; windows; ship; signed; ship; tests failure "macOS app"; ended release-publish-signed.yml failure; ship
+  check "a publication that stopped is not started again once an app test has failed" 'says 1 "the macOS app test of the build ended" && [[ $(count release-publish-signed.yml) == 1 ]]'
   to_built; tests_before=$(count macos-qa.yml); sed -i.bak d "$FAKE/attested-by"; ship
   check "a build whose files cannot be verified gets no test and no signature" 'says 1 "has no attestation from release.yml" && [[ $tests_before == 0 && $(count macos-qa.yml) == 0 && $(count release-sign-stable.yml) == 0 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].display_title |= sub("build 50"; "build 49")'; ship
-  check "the test of another build does not count" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
+  check "the test of another build does not count" 'says 11 "started the Linux app test of the build" && [[ $(count linux-smoke.yml) == 2 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].display_title |= sub("test of"; "test (some steps) of")'; ship
-  check "nor does one of some steps" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
+  check "nor does one of some steps" 'says 11 "started the Linux app test of the build" && [[ $(count linux-smoke.yml) == 2 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].display_title |= ("x\n" + . + "\nx")'; ship
-  check "nor one with that title on a line of its own" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
+  check "nor one with that title on a line of its own" 'says 11 "started the Linux app test of the build" && [[ $(count linux-smoke.yml) == 2 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"][0].head_branch = "fix/x"'; ship
-  check "nor one that ran on a branch" 'says 10 "started the Linux app test of the build" && [[ $(count release-sign-stable.yml) == 0 ]]'
+  check "nor one that ran on a branch" 'says 11 "started the Linux app test of the build" && [[ $(count linux-smoke.yml) == 2 ]]'
   to_windows; windows; set_state '.runs["linux-smoke.yml"] += [.runs["linux-smoke.yml"][0] | .id = 99 | .conclusion = "failure" | .created_at = "2026-01-06T00:00:00Z"]'; ship
   check "the newest one counts, when an older one was green" 'says 1 "the Linux app test of the build ended" && [[ $(count release-sign-stable.yml) == 0 ]]'
 }
@@ -237,6 +251,55 @@ while_publishing() {
   check "with no version out there is no update to test" 'says 10 "waiting for the publication" && [[ $(count macos-qa.yml) == 1 && $(count linux-smoke.yml) == 1 && $(count rc-smoke.yml) == 2 ]]'
   published; tests success; ship
   check "and a first version comes out without one" 'says 0 "No released version is older" && [[ $(latest) == v1.0.1 ]]'
+}
+
+# --- an update test that still waits for a machine at the promotion
+not_started_macos() { not_started macos-qa macOS linux-smoke Linux; }
+not_started_linux() { not_started linux-smoke Linux macos-qa macOS; }
+not_started_rules() {
+  to_published; tests success "Windows start"; ship
+  check "with neither update test started it waits" 'says 10 "which have not started: the macOS update test before the release: " && [[ $(latest) == v1.0.0 && $(count macos-qa.yml) == 2 && $(count linux-smoke.yml) == 2 ]]'
+  # What the open test does while the gate runs: only the gate asks for attestations by then, before it lists the runs.
+  mkdir "$work/tools"
+  printf '%s\n' '#!/usr/bin/env bash' 'if [[ "$1" == attestation && -e "$FAKE/meanwhile" ]]; then bash "$FAKE/meanwhile"; rm "$FAKE/meanwhile"; fi' "exec '$base/bin/gh' \"\$@\"" > "$work/tools/gh"
+  chmod +x "$work/tools/gh"
+  meanwhile() { # meanwhile STATUS CONCLUSION [OPTION...]
+    to_published; tests success "Windows start"; tests success "Linux update"
+    printf '%s\n' "jq '(.runs[\"macos-qa.yml\"] | last) |= (.status = \"$1\" | .conclusion = $2)' '$FAKE/state.json' > '$FAKE/s' && mv '$FAKE/s' '$FAKE/state.json'" > "$FAKE/meanwhile"
+    shift 2
+    PATH="$work/tools:$PATH" ship "$@"
+  }
+  meanwhile in_progress null
+  check "an open test that starts while the gate runs is no failure" 'says 10 "got its machine while the gate ran" && grep -q "newest: in_progress" "$work/out" && [[ $(latest) == v1.0.0 ]]'
+  ship
+  check "and is waited for" 'says 10 "waiting for the macOS update test before the release: " && [[ $(latest) == v1.0.0 ]]'
+  meanwhile completed '"failure"' --again update
+  check "one that fails while the gate runs is, and it is not started anew by an --again from before" 'says 1 "the promotion of v1.0.1 did not finish" && grep -q "the macOS update test before the release ended '"'failure'"'" "$work/out" && [[ $(latest) == v1.0.0 && $(count macos-qa.yml) == 2 ]]'
+  to_published; tests success "Windows start"; tests success "Linux update"; set_state '.issues["release-hold"] = [{number: 7}]'; ship
+  check "with one not started, another refusal of the gate is still one" 'says 1 "the promotion of v1.0.1 did not finish" && grep -q "release-hold issues: 7" "$work/out" && [[ $(latest) == v1.0.0 ]]'
+  to_released; tests success; set_state '.runs["macos-qa.yml"] |= map(select(.display_title | contains("before release") | not))'; ship
+  check "a released version without a test from before the release gets none" 'says 0 "v1.0.1 is released, and v1.0.0 updates to it" && [[ $(titles macos-qa.yml | grep -c "before release") == 0 ]]'
+}
+not_started() { # not_started WORKFLOW SYSTEM WORKFLOW SYSTEM: the test that waits, and the other one
+  local wf=$1.yml name=$2 owf=$3.yml oname=$4
+  to_published; tests success "Windows start"; tests success "$oname update"; ship
+  check "with only the $name one not started the version is Latest, the page says so, and that test is still waited for" \
+  'says 10 "v1.0.1 is released. Waiting for the $name update test before the release: " && grep -q "followed after the promotion: the $name update" "$work/out" && [[ $(latest) == v1.0.1 && $(count "$wf") == 3 ]] && state ".releases[0].body" | grep -q "^| $name update test from v1.0.0 | \*\*had not run yet\*\*"'
+  tests success "test from"; ship
+  check "with only that $name one open it still waits" 'says 10 "v1.0.1 is released. Waiting for the $name update test before the release: " && [[ $(count "$wf") == 3 ]]'
+  cp "$FAKE/state.json" "$work/open"
+  tests failure "$name update test before"; ship
+  check "when the $name one fails then, it says how to take the version back, and does not do it" 'says 1 "the $name update test before the release ended '"'failure'"'" && grep -q -- "--take-back v1.0.1" "$work/out" && [[ $(latest) == v1.0.1 ]]'
+  ship --again update
+  check "--again update runs only the $name one anew" 'says 10 "started the $name update test before the release" && [[ $(count "$wf") == 4 && $(count "$owf") == 3 ]]'
+  cp "$work/open" "$FAKE/state.json"; tests success; ship
+  check "when the $name one passes, the version is done" 'says 0 "v1.0.1 is released, and v1.0.0 updates to it"'
+  to_published; tests success "Windows start"; tests failure "$oname update"; ship
+  check "with the $name one not started and the $oname one failed it stops" 'says 1 "the $oname update test before the release ended" && [[ $(latest) == v1.0.0 ]]'
+  to_published; tests success "Windows start"; tests success "$oname update"; tests failure "$name update"; ship --again update; ship
+  check "a failed $name one that was started anew is waited for" 'says 10 "waiting for the $name update test before the release: " && [[ $(latest) == v1.0.0 && $(count "$wf") == 3 ]]'
+  to_published; tests success "Windows start"; tests success "$oname update"; set_state "(.runs[\"$wf\"] | last).run_attempt = 2"; ship
+  check "so is a $name one that somebody re-runs" 'says 10 "waiting for the $name update test before the release: " && [[ $(latest) == v1.0.0 ]]'
 }
 
 # --- a version whose app tests did not run after its build
@@ -577,7 +640,7 @@ group() { # group NAME
   exit "$fail"
 }
 pids=()
-groups=(way before_signing while_publishing late azure_way test_plan before_release after_publishing others one_bad_answer one_bad_answer_later no_answer somebody_else two_at_once feed signature_step)
+groups=(way before_signing while_publishing not_started_macos not_started_linux not_started_rules late azure_way test_plan before_release after_publishing others one_bad_answer one_bad_answer_later no_answer somebody_else two_at_once feed signature_step)
 ((!$#)) || groups=("$@") # name one or more to run only those
 for g in "${groups[@]}"; do
   (group "$g") > "$base/$g.out" 2>&1 &

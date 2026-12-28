@@ -21,7 +21,9 @@
 #        Whether Windows accepts that signature and starts what it signs, a second green run must show, the start test,
 #        for the SHA-256 of this SHA256SUMS;
 #   5. the version before was offered this one and updated to it on macOS and Linux, for exactly this update manifest, which
-#      names the checksum of each file (ci/update-test/). Not asked when no older version is out;
+#      names the checksum of each file (ci/update-test/). Not asked when no older version is out. One of the two may still wait
+#      for a machine when the other is green: the record says so, and ship.sh follows it after the promotion. A run that has
+#      started, failed or was cancelled is not such a one, nor is one started after that;
 #   6. no open issue is labelled release-blocker or release-hold.
 #
 #   7. if a stored format of the wallet changed (stored-formats.sh) since Latest, or since a version that was taken back after
@@ -129,11 +131,11 @@ build_files() {
 }
 
 on_main() { git merge-base --is-ancestor "$2" refs/remotes/origin/main || die "$1 did not run on a commit of main"; }
-# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id commit title". One
+# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id attempt commit title". One
 # line each: a title is made from what somebody typed, and a line break in it would add a run that never was.
 runs_of() {
   gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
-    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.head_sha) \(.display_title | gsub(\"[\\r\\n]\"; \"?\"))\"" ||
+    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.run_attempt) \(.head_sha) \(.display_title | gsub(\"[\\r\\n]\"; \"?\"))\"" ||
     die "cannot list the runs of $1"
 }
 apps=()
@@ -141,7 +143,7 @@ app_test() { # app_test WORKFLOW NAME COMMAND. `when` says what the run that cou
   local late runs run status='' conclusion='' rid='' head='' title newest=none
   late=$(late_title "$2" "$tag" "$sums") when=
   runs=$(runs_of "$1" ".display_title == \"$late\" or (.display_title | startswith(\"$2 of $tag, build \"))")
-  while read -r status conclusion rid head title; do
+  while read -r status conclusion rid _ head title; do
     if [[ -n "$title" && "$title" == "$late" ]]; then when=published; break; fi
     [[ "$title" =~ ,\ build\ ([0-9]+),\ files\ ([0-9a-f]{64})$ ]] || continue
     run=${BASH_REMATCH[1]}
@@ -156,10 +158,16 @@ app_test() { # app_test WORKFLOW NAME COMMAND. `when` says what the run that cou
   on_main "$2: run $rid" "$head"
   apps+=("$2$([[ $when == published ]] || echo ", before the signing")|$rid")
 }
-green() { # green WORKFLOW NAME TITLE COMMAND: the newest run with exactly this title is green
+open=()
+green() { # green WORKFLOW NAME TITLE COMMAND [may-wait]: the newest run with exactly this title is green, or goes to `open`: see 5 above
   local runs status conclusion rid head
   runs=$(runs_of "$1" ".display_title == \"$3\"")
-  read -r status conclusion rid head _ <<< "${runs:-none none none none}"
+  read -r status conclusion rid _ head _ <<< "${runs:-none none none none none}"
+  if [[ "${5:-}" == may-wait ]] && never_ran <<< "$runs"; then
+    on_main "$2: run $rid" "$head"
+    open+=("$2|$rid")
+    return
+  fi
   [[ "$status $conclusion" == "completed success" ]] || die "$2: no green run for these files (newest: $status $conclusion $rid); run it with: $4"
   on_main "$2: run $rid" "$head"
   apps+=("$2|$rid")
@@ -181,8 +189,9 @@ if [[ -n "$before" ]]; then
   for test in "${update_tests[@]}"; do
     IFS='|' read -r workflow name <<< "$test"
     green "$workflow" "$name update test from $before" "$(offer_title "$name" "$before" "$tag" "$manifest")" \
-      "gh workflow run $workflow --ref main -f tag=$before -f sha=$old -f update_to=$version -f manifest=$manifest"
+      "gh workflow run $workflow --ref main -f tag=$before -f sha=$old -f update_to=$version -f manifest=$manifest" may-wait
   done
+  ((${#open[@]} < ${#update_tests[@]})) || die "no update test from $before has started yet (runs ${open[*]##*|}): one of them must be green"
 fi
 
 age=$(jq '((now - (.published_at | fromdate)) / 3600) | floor' "$work/release.json")
@@ -225,7 +234,7 @@ and name its address: --plan-result URL"
   plan_result="[passed]($plan)"
 fi
 
-echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}, out for $age h, stored formats changed: $formats"
+echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}${open[*]+, not run yet ${open[*]##*|}}, out for $age h, stored formats changed: $formats"
 if [[ -n "$record" ]]; then
   run_link() { echo "[$1](https://github.com/$repo/actions/runs/$1)"; }
   {
@@ -234,6 +243,7 @@ if [[ -n "$record" ]]; then
     echo
     echo "It was published as a pre-release first, and became the latest release when these checks had passed for exactly the files on"
     echo "this page (\`ci/release/promotion-gate.sh\`, $(date -u +%Y-%m-%dT%H:%MZ))."
+    ((!${#open[@]})) || echo "One of them had not run yet, because it still waited for a machine. The table names it."
     echo
     echo "| Check | Result |"
     echo "|---|---|"
@@ -242,6 +252,7 @@ if [[ -n "$record" ]]; then
     echo "| Full CI | $(run_link "$ci_run") |"
     echo "| Nightly | $(run_link "$nightly_run")${nightly_note:+ ($nightly_note)} |"
     for app in "${apps[@]}"; do echo "| ${app%%|*} | $(run_link "${app##*|}") |"; done
+    for app in ${open[@]+"${open[@]}"}; do echo "| ${app%%|*} | **had not run yet** when this version became the latest release: $(run_link "${app##*|}") |"; done
     echo "| Version before | ${latest:-none} |"
     echo "| Stored wallet formats changed | $formats |"
     echo "| Update of existing wallets | $plan_result |"

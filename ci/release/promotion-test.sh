@@ -317,6 +317,59 @@ signed_tests() {
   check "update: from the newest version that has an update manifest, and it says which was passed over" '[[ $rc -eq 0 ]] && grep -q "no update test from v1.0.0: the workflow did not publish it" "$work/out" && grep -q "macOS update test from v0.9.0" "$work/record.md"'
 }
 
+not_started_macos() { not_started macos-qa macOS linux-smoke Linux; }
+not_started_linux() { not_started linux-smoke Linux macos-qa macOS; }
+not_started_rules() { not_started; }
+not_started() { # not_started [WORKFLOW SYSTEM WORKFLOW SYSTEM]: the test that waits and the other one. Without them, the rest
+  local early published m w wf name owf oname st title
+  early=$(early 1.0.1) published=$(sum "$work/1.0.1/dist/SHA256SUMS")
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  offer() { echo "$1 update test before release from v1.0.0 to v1.0.1, update manifest $m"; } # SYSTEM
+  idle() { # idle WORKFLOW TITLE STATUS ID [ATTEMPT]: a newer run that has not ended
+    app_run "$1" "$2" success "$4"
+    set_state ".runs[\"$1\"] |= map(if .id == $4 then .status = \"$3\" | .conclusion = null | .run_attempt = ${5:-1} else . end)"
+  }
+  if (($#)); then
+    wf=$1.yml name=$2 owf=$3.yml oname=$4 title=$(offer "$2")
+    for st in queued pending waiting requested; do
+      good; without "$wf" "from v1.0.0"; idle "$wf" "$title" "$st" 60; gate v1.0.1
+      check "not started: a $st $name one passes beside a green $oname one, and the record says that it had not run" \
+        '[[ $rc -eq 0 ]] && grep -q "not run yet 60, out for" "$work/out" && grep -qxF "| $name update test from v1.0.0 | **had not run yet** when this version became the latest release: [60](https://github.com/o/r/actions/runs/60) |" "$work/record.md" && grep -q "^One of them had not run yet" "$work/record.md" && grep -q "^| $oname update test from v1.0.0 | \[1[45]\]" "$work/record.md"'
+    done
+    good; idle "$wf" "$title" queued 60; gate v1.0.1
+    check "not started: a $name one after a green one too" '[[ $rc -eq 0 ]] && grep -q "had not run yet.*runs/60" "$work/record.md"'
+    good; without "$wf" "from v1.0.0"; idle "$wf" "$title" queued 59; idle "$wf" "$title" pending 60; gate v1.0.1
+    check "not started: nor does it matter when a $name one before it has not started either" '[[ $rc -eq 0 ]] && grep -q "had not run yet.*runs/60" "$work/record.md"'
+    good; idle "$wf" "$title" in_progress 60; gate v1.0.1
+    check "not started: a $name one that runs is waited for" 'refused "$name update test from v1.0.0: no green run for these files (newest: in_progress null 60)"'
+    good; idle "$wf" "$title" queued 60 2; gate v1.0.1
+    check "not started: nor does a $name one pass that somebody re-runs" 'refused "$name update test from v1.0.0: no green run for these files (newest: queued null 60)"'
+    for st in failure cancelled; do
+      good; app_run "$wf" "$title" "$st" 59; idle "$wf" "$title" queued 60; gate v1.0.1
+      check "not started: a new $name one does not hide one before it that ended '$st'" 'refused "$name update test from v1.0.0: no green run for these files (newest: queued null 60)"'
+      good; idle "$wf" "$title" queued 60; app_run "$owf" "$(offer "$oname")" "$st" 61; gate v1.0.1
+      check "not started: a $name one does not pass when the $oname one ended '$st'" 'refused "$oname update test from v1.0.0: no green run for these files (newest: completed $st 61)"'
+    done
+    good; idle "$wf" "$title" in_progress 59; idle "$wf" "$title" queued 60; gate v1.0.1
+    check "not started: nor does a $name one beside one that runs" 'refused "$name update test from v1.0.0: no green run"'
+    good; idle "$wf" "$title" queued 60; without "$owf" "from v1.0.0"; gate v1.0.1
+    check "not started: nor without any $oname one" 'refused "$oname update test from v1.0.0: no green run for these files (newest: none none none)"'
+    good; idle "$wf" "$title" queued 60; set_state ".runs[\"$wf\"] |= map(if .id == 60 then .head_sha = \"$(git commit-tree -m x 'HEAD^{tree}')\" else . end)"; gate v1.0.1
+    check "not started: nor a $name one on a commit that is not on main" 'refused "run 60 did not run on a commit of main"'
+    return
+  fi
+  good; idle macos-qa.yml "$(offer macOS)" queued 60; idle linux-smoke.yml "$(offer Linux)" pending 61; gate v1.0.1
+  check "not started: both is refused" 'refused "no update test from v1.0.0 has started yet (runs 60 61): one of them must be green"'
+  for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
+    tested_early; idle "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 50, files $early" queued 60; gate v1.0.1
+    check "not started: a ${w#*:} app test must be green" 'refused "${w#*:} app test: no green run for these files (newest: queued null 60)"'
+  done
+  tested_early; idle rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $published" queued 60; gate v1.0.1
+  check "not started: so must the Windows start test" 'refused "Windows start test: no green run for these files (newest: queued null 60)"'
+  good; gate v1.0.1
+  check "not started: with everything green the record says nothing of it" '[[ $rc -eq 0 ]] && ! grep -q "not run yet" "$work/record.md" "$work/out"'
+}
+
 plan_from_build() {
   local e
   e=$(early 1.1.0)
@@ -660,7 +713,7 @@ group() { # group NAME: its cases in a copy of the repository
   exit "$fail"
 }
 pids=()
-groups=(publishing publishing_faults promotion_gate early_tests signed_tests plan_from_build promotion_gate_rules promoting taking_back two_at_once taken_back_meanwhile taken_back_at_the_write promoted_meanwhile old_answers not_released taking_back_pages)
+groups=(publishing publishing_faults promotion_gate early_tests signed_tests not_started_macos not_started_linux not_started_rules plan_from_build promotion_gate_rules promoting taking_back two_at_once taken_back_meanwhile taken_back_at_the_write promoted_meanwhile old_answers not_released taking_back_pages)
 ((!$#)) || groups=("$@") # name one or more to run only those
 for g in "${groups[@]}"; do
   (group "$g") > "$base/$g.out" 2>&1 &
@@ -791,6 +844,13 @@ run phone_change
 check "stored formats: a phone-only change does not count for a desktop release" '[[ $rc -eq 0 && ! -s "$work/out" ]]'
 run phone_change --phones
 check "stored formats: it does with --phones" '[[ "$(cat "$work/out")" == "rust/crates/dw-app/src/pin_unlock.rs SEAL_VERSION" ]]'
+
+# GitHub calls a run queued while one of its jobs waits, also when others have run. With one job it has not started then.
+for w in macos-qa linux-smoke; do
+  jobs=$(awk '/^[a-z]/ {on = $1 == "jobs:"} on && /^  [A-Za-z_][A-Za-z0-9_-]*:/' "$root/.github/workflows/$w.yml")
+  echo "$jobs" > "$work/out"
+  check "$w.yml has one job, so a queued run of it has not started" '[[ $(wc -l < "$work/out") -eq 1 && -n "$jobs" ]] && ! grep -q "^    strategy:" "$root/.github/workflows/$w.yml"'
+done
 
 # --- nothing else makes a release Latest, and the list of stored formats is complete
 others=$(cd "$root" && git grep -nE 'make_latest|gh release edit[^#]*--latest( |$)|--latest=true' -- .github ci scripts |
