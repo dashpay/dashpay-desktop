@@ -14,7 +14,7 @@ use platform_wallet::changeset::PlatformWalletPersistence;
 
 use super::own_spend_disk_tests::{
     COIN, FUNDED_AT, TIP, chain_lock, coins, eventually, foreign, fresh_address, funding,
-    spendable_for, start_offline_spv, wait_stored,
+    header_chain, spendable_for, start_offline_spv, wait_stored,
 };
 use super::{balances, block_with, engine_wallet, mined, relay, reopen, rows, signed_by_wallet};
 use crate::history::TxStatusKind;
@@ -231,7 +231,7 @@ impl Fx {
         crate::chain_gaps::tests::write_headers_of(self.session.data_dir(), &self.blocks);
     }
 
-    fn put_back(&self) -> usize {
+    fn put_back(&self) -> Result<usize, crate::EngineError> {
         let live = self.session.live().unwrap();
         put_back(
             &live.persister,
@@ -239,7 +239,6 @@ impl Fx {
             self.session.data_dir(),
             self.id,
         )
-        .unwrap()
     }
 
     /// Sets the wallet's mark `prefix` of each lock, or removes it.
@@ -279,6 +278,59 @@ impl Fx {
                         && l.proof.is_none() == (status == AssetLockStatus::Broadcast)
                 })
             })
+        });
+    }
+
+    /// What a resume of each lock does first.
+    fn recall(&self) {
+        let txids = self.locks.each_ref().map(|tx| tx.txid());
+        let (s, id) = (Arc::clone(&self.session), self.id);
+        let recalled = self.session.on_runtime(async move {
+            let wallet = s.wallet(&id).await?;
+            for txid in txids {
+                s.recall(&wallet, txid).await?;
+            }
+            Ok(())
+        });
+        self.engine.block_on(recalled).unwrap();
+    }
+
+    /// A fork takes the blocks above `above`, and an event tells the hub.
+    fn fork(&self, above: u32) {
+        super::deliver(&self.engine, &self.session, self.id, move |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(above).unwrap();
+            })
+        });
+    }
+
+    /// Waits until the marks of the locks at `which` are stored.
+    fn wait_marked(&self, which: &[usize]) {
+        let live = self.session.live().unwrap();
+        eventually("the fork's marks are stored", || {
+            let marks = crate::fork_marks::load(&live.appdb, self.id).unwrap();
+            (which.iter()).all(|i| marks.contains_key(&self.locks[*i].txid()))
+        });
+    }
+
+    /// A fork replaces the blocks above `above`, and the new chain, without the
+    /// locks, reaches `tip`; no event tells the hub.
+    fn fork_unnoticed(&self, above: u32, tip: u32) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let id = self.id;
+        let manager = self.session.manager().unwrap();
+        self.engine.block_on(async move {
+            let wm = manager.wallet_manager_arc();
+            let mut wm = wm.write().await;
+            wm.truncate_above(above).unwrap();
+            if tip > above {
+                let block = block_with(vec![foreign()]);
+                let wallets = std::collections::BTreeSet::from([id.0]);
+                wm.process_block_for_wallets(&block, block.block_hash(), tip, &wallets)
+                    .await;
+                wm.update_wallet_synced_height(&id.0, tip);
+            }
         });
     }
 
@@ -376,21 +428,45 @@ fn a_coin_spent_in_a_block_is_not_back_with_the_lock_that_paid_it() {
 }
 
 /// A lock a fork took out of its block, one that is abandoned, and one whose
-/// block is not on the saved chain stay as they are.
+/// block is not on the saved chain, or on a damaged one, stay as they are. A
+/// mark that names another block, left from an earlier fork, is no obstacle.
 #[test]
 fn a_lock_no_longer_in_its_block_is_not_put_back() {
     let fx = Fx::new([0, 1]).lose_their_blocks();
+    let back = || fx.put_back().unwrap();
     let other = [0, 1].map(|i| (HEIGHTS[i], BlockHash::from_byte_array([0xee; 32]), 1));
     crate::chain_gaps::tests::write_headers_of(fx.session.data_dir(), &other);
-    assert_eq!(fx.put_back(), 0, "another block is there");
+    assert_eq!(back(), 0, "another block is there");
     fx.save_headers();
-    for prefix in [crate::fork_marks::FORK_MARK_PREFIX, "abandoned:"] {
+    crate::chain_gaps::tests::damage_header(fx.session.data_dir(), HEIGHTS[0]);
+    assert_eq!(back(), 0, "the time of a header is damaged");
+    fx.save_headers();
+    let mark = crate::fork_marks::FORK_MARK_PREFIX;
+    for prefix in [mark, "abandoned:"] {
         fx.mark_each(prefix, [Some(""); 2]);
-        assert_eq!(fx.put_back(), 0, "{prefix}");
+        assert_eq!(back(), 0, "{prefix}");
         fx.mark_each(prefix, [None; 2]);
     }
-    assert_eq!(fx.put_back(), 2);
-    assert_eq!(fx.put_back(), 0, "nothing is left to do");
+    // The two blocks differ, so each lock's mark names that of the other.
+    let own = fx.blocks.map(|b| b.1.to_string());
+    fx.mark_each(mark, [Some(&own[1]), Some(&own[0])]);
+    assert_eq!(back(), 2);
+    assert_eq!(back(), 0, "nothing is left to do");
+}
+
+/// While the store is busy the repairs wait in it, so the wallet must not load
+/// yet.
+#[test]
+fn a_repair_a_busy_store_keeps_is_an_error() {
+    let fx = Fx::new([0, 1]).lose_their_blocks();
+    fx.save_headers();
+    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let other = rusqlite::Connection::open(db).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(fx.put_back().is_err());
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(fx.put_back().unwrap(), 0, "the first repair is written");
+    fx.reopen().assert_in_their_blocks("put back");
 }
 
 /// One whose block is not known otherwise is back in it when a rescan passes
@@ -413,7 +489,6 @@ fn a_resumed_lock_a_fork_took_out_of_its_block_stays_out() {
     let fx = Fx::new([0, 1]);
     let change = OutPoint::new(fx.locks[1].txid(), 1);
     let mark = crate::fork_marks::FORK_MARK_PREFIX;
-    // The two blocks differ, so each lock's mark names its own.
     let own = fx.blocks.map(|b| b.1.to_string());
     fx.mark_each(mark, [Some(&own[0]), Some(&own[1])]);
     let fx = fx.reopen();
@@ -423,29 +498,86 @@ fn a_resumed_lock_a_fork_took_out_of_its_block_stays_out() {
     assert!(!fx.pays(change), "resumed");
 
     fx.mark_each(mark, [Some(&own[1]), Some(&own[0])]);
+    let fx = fx.reopen();
     fx.resume(false);
     assert_eq!(fx.known(), [true; 2]);
 }
 
-/// Nor one above the chain a fork left while its mark was not read.
+/// One whose block the saved chain holds again, after a fork that did not last,
+/// is in it.
+#[test]
+fn a_resumed_lock_back_on_the_chain_is_recalled() {
+    let fx = Fx::new([0, 1]);
+    let own = fx.blocks.map(|b| b.1.to_string());
+    let mark = crate::fork_marks::FORK_MARK_PREFIX;
+    fx.mark_each(mark, [Some(&own[0]), Some(&own[1])]);
+    let fx = fx.reopen();
+    header_chain(&fx.session, &fx.blocks.map(|b| (b.0, b.1)));
+    fx.recall();
+    assert_eq!(fx.known(), [true; 2]);
+}
+
+/// The history still shows a lock in its old block after a fork that took the
+/// block, where key-wallet had no record of it: its mark, and once that is not
+/// there the saved chain, keep it out.
+#[test]
+fn a_lock_first_resumed_after_a_fork_stays_out() {
+    let mark = crate::fork_marks::FORK_MARK_PREFIX;
+    let other = HEIGHTS.map(|h| (h, BlockHash::from_byte_array([0xee; 32])));
+    let fx = Fx::new([0, 1]);
+    fx.fork(FUNDED_AT);
+    mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![foreign()]);
+    fx.wait_marked(&[0, 1]);
+    fx.recall();
+    assert_eq!(fx.known(), [false; 2], "marked");
+    fx.mark_each(mark, [None; 2]);
+    header_chain(&fx.session, &other);
+    fx.recall();
+    assert_eq!(fx.known(), [false; 2], "another block is there");
+
+    let fx = Fx::new([0, 1]);
+    fx.fork_unnoticed(FUNDED_AT, TIP + 1);
+    header_chain(&fx.session, &other);
+    fx.recall();
+    assert_eq!(fx.known(), [false; 2], "a fork nothing told of");
+}
+
+/// Nor one above the chain a fork left.
 #[test]
 fn a_resumed_lock_above_the_chain_of_a_fork_stays_out() {
     let fx = Fx::new([0, 1]);
-    fx.engine.block_on(async {
-        use platform_wallet::key_wallet_manager::WalletInterface;
-        let wm = fx.session.manager().unwrap().wallet_manager_arc();
-        wm.write().await.truncate_above(HEIGHTS[0]).unwrap();
-    });
-    let live = fx.session.live().unwrap();
-    let marks = || crate::fork_marks::load(&live.appdb, fx.id).unwrap();
-    let second = fx.locks[1].txid();
-    eventually("the fork's mark is stored", || {
-        marks().contains_key(&second)
-    });
+    fx.fork_unnoticed(HEIGHTS[0], HEIGHTS[0]);
+    fx.recall();
+    assert_eq!(fx.known(), [true, false]);
+
+    let fx = Fx::new([0, 1]);
+    fx.fork(HEIGHTS[0]);
+    fx.wait_marked(&[1]);
     // As if the marks were read right before the fork.
     fx.mark_each(crate::fork_marks::FORK_MARK_PREFIX, [None; 2]);
-    fx.resume(false);
-    assert_eq!(fx.known(), [true, false]);
+    fx.recall();
+    assert_eq!(fx.known(), [true, false], "told of");
+}
+
+/// A fork nothing told of takes a recalled lock out of its block too, once the
+/// new chain is as high as the old one, and a later resume does not take it for
+/// one in a block again, though neither the fork's mark nor the header at its
+/// height is there yet.
+#[test]
+fn a_recalled_lock_leaves_its_block_with_a_fork_noticed_late() {
+    let fx = Fx::new([0, 1]);
+    fx.recall();
+    assert_eq!(fx.known(), [true; 2]);
+    fx.fork_unnoticed(FUNDED_AT, TIP + 1);
+    fx.wait_marked(&[0, 1]);
+    fx.mark_each(crate::fork_marks::FORK_MARK_PREFIX, [None; 2]);
+    fx.recall();
+    assert_eq!(fx.known(), [false; 2]);
+    let in_a_block = fx.locks.each_ref().map(|tx| {
+        let entry = fx.session.hub.history.get(&fx.id, &tx.txid());
+        entry.is_some_and(|e| e.context.block_info().is_some())
+    });
+    assert_eq!(in_a_block, [false; 2]);
 }
 
 /// The app is synced, both locks are used up, and a rescan passes their blocks
@@ -538,7 +670,7 @@ fn a_coin_an_abandoned_payment_spent_stays_unspent() {
     let fx = Fx::with_the_change_back(true);
     fx.save_headers();
     fx.mark_each("abandoned:", [None, Some("")]);
-    assert_eq!(fx.put_back(), 1);
+    assert_eq!(fx.put_back().unwrap(), 1);
     fx.mark_each("abandoned:", [None; 2]);
     assert!(fx.reopen().holds_the_change());
 }

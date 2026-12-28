@@ -469,7 +469,7 @@ impl NetworkSession {
                 let db_path = this.data_dir().join(crate::session::WALLET_DB_FILE);
                 let dir = this.data_dir().to_path_buf();
                 let holds = tokio::task::spawn_blocking(move || {
-                    crate::mined_records::put_back_or_log(&persister, &appdb, &dir, id);
+                    crate::mined_records::put_back(&persister, &appdb, &dir, id)?;
                     crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &[id])
                 })
                 .await??;

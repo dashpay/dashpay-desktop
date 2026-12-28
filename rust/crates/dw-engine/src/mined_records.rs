@@ -28,6 +28,10 @@ use crate::fork_marks::{ForkMarks, still_replaced};
 use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
 
+/// How often a store that is busy is asked again to write the repairs. It waits
+/// some seconds each time.
+const FLUSHES: usize = 2;
+
 /// A block by its height and hash.
 type Block = (u32, BlockHash);
 
@@ -97,23 +101,23 @@ fn read_only(db_path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
     Ok(conn)
 }
 
-/// Stores each record of the closed `wallet` that lost its block in it again,
-/// where the header saved on this device at that height is the block's: one
-/// without a saved header waits for a later start. A record a fork took out of
-/// its block, or that is abandoned, stays as it is. A coin such a record pays
-/// that another one spends is stored spent, one that still waits for its block
-/// too. Returns how many are back.
-pub(crate) fn put_back(
+/// The records of `wallet` that lost their block, in it again, where the header
+/// saved on this device at that height is the block's: one without a saved
+/// header waits for a later start. A record a fork took out of its block, or
+/// that is abandoned, stays as it is. A coin such a record pays that another
+/// one spends is spent, one that still waits for its block too.
+fn repairs(
     persister: &SqlitePersister,
     appdb: &AppDb,
     data_dir: &Path,
     wallet: WalletId,
-) -> Result<usize, EngineError> {
+) -> Result<CoreChangeSet, EngineError> {
     let db_path = data_dir.join(crate::session::WALLET_DB_FILE);
     let read = |e| storage("the records without a block", e);
+    let mut core = CoreChangeSet::default();
     let mut lost = without_block(&db_path, wallet).map_err(read)?;
     if lost.is_empty() {
-        return Ok(0);
+        return Ok(core);
     }
     let forked = crate::fork_marks::load(appdb, wallet)?;
     let abandoned = crate::tx_actions::abandoned_txids(appdb, wallet)?;
@@ -124,7 +128,6 @@ pub(crate) fn put_back(
     let heights = lost.values().flatten().map(|b| b.0).collect();
     let headers = crate::chain_gaps::saved_headers_at(data_dir, &heights)
         .map_err(|e| storage("the saved headers", e))?;
-    let mut core = CoreChangeSet::default();
     for (txid, blocks) in &lost {
         let Some(&(height, hash)) = blocks.first() else {
             continue;
@@ -140,35 +143,63 @@ pub(crate) fn put_back(
             core.records.push(record);
         }
     }
-    let back = core.records.len();
-    if back == 0 {
-        return Ok(0);
+    if !core.records.is_empty() {
+        let spent = spent_by_a_record(&db_path, wallet, &abandoned).map_err(read)?;
+        core.spent_utxos = (core.records.iter())
+            .flat_map(|r| paid_by(r, &spent))
+            .collect();
     }
-    let spent = spent_by_a_record(&db_path, wallet, &abandoned).map_err(read)?;
-    core.spent_utxos = (core.records.iter())
-        .flat_map(|r| paid_by(r, &spent))
-        .collect();
-    let changes = PlatformWalletChangeSet {
-        core: Some(core),
-        ..Default::default()
-    };
-    (persister.store(wallet.0, changes))
-        .and_then(|()| persister.flush(wallet.0))
-        .map_err(|e| storage("payments put back into their block", e))?;
-    tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
-    Ok(back)
+    Ok(core)
 }
 
-/// [`put_back`]; a wallet it fails for is loaded as it is, and the next load
-/// tries again.
-pub(crate) fn put_back_or_log(
+/// Stores the [`repairs`] of the closed `wallet`; returns how many records are
+/// back in their block. What does not read, or cannot be stored, is logged, and
+/// the next load tries again. An error means that the store keeps the repairs
+/// and may write them later: the wallet must not load without them.
+pub(crate) fn put_back(
     persister: &SqlitePersister,
     appdb: &AppDb,
     data_dir: &Path,
     wallet: WalletId,
-) {
-    if let Err(error) = put_back(persister, appdb, data_dir, wallet) {
-        tracing::error!(%wallet, %error, "payments stored without their block could not be put back into it");
+) -> Result<usize, EngineError> {
+    let busy = |e| storage("payments put back into their block", e);
+    // What an earlier attempt left in it.
+    match persister.flush(wallet.0) {
+        Err(e) if e.is_transient() => return Err(busy(e)),
+        _ => {}
+    }
+    let core = match repairs(persister, appdb, data_dir, wallet) {
+        Ok(core) => core,
+        Err(error) => {
+            tracing::error!(%wallet, %error, "payments stored without their block could not be read");
+            return Ok(0);
+        }
+    };
+    let back = core.records.len();
+    if back == 0 {
+        return Ok(0);
+    }
+    let changes = PlatformWalletChangeSet {
+        core: Some(core),
+        ..Default::default()
+    };
+    let mut stored = persister.store(wallet.0, changes);
+    for _ in 0..FLUSHES {
+        if !stored.as_ref().is_err_and(|e| e.is_transient()) {
+            break;
+        }
+        stored = persister.flush(wallet.0);
+    }
+    match stored {
+        Ok(()) => {
+            tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
+            Ok(back)
+        }
+        Err(e) if e.is_transient() => Err(busy(e)),
+        Err(error) => {
+            tracing::error!(%wallet, %error, "payments could not be put back into their block");
+            Ok(0)
+        }
     }
 }
 
@@ -193,8 +224,8 @@ fn paid_by(record: &TransactionRecord, spent: &HashSet<OutPoint>) -> Vec<key_wal
 
 impl NetworkSession {
     /// Before the library resumes the tracked asset lock `txid` of `wallet`, and
-    /// may send it again: key-wallet has its stored record, if that is in a
-    /// block no fork replaced. An error leaves the lock for a later resume.
+    /// may send it again: key-wallet has its stored record, if that is still in
+    /// its block. An error leaves the lock for a later resume.
     pub(crate) async fn recall(
         &self,
         wallet: &platform_wallet::PlatformWallet,
@@ -204,7 +235,6 @@ impl NetworkSession {
             (info.core_wallet.accounts.all_accounts().into_iter()).any(|a| a.has_transaction(&txid))
         };
         let id = WalletId(wallet.wallet_id());
-        let live = self.live()?;
         loop {
             // The resume itself finds a wallet that is closed by now.
             match (wallet.wallet_manager().read().await).get_wallet_info(&id.0) {
@@ -212,18 +242,8 @@ impl NetworkSession {
                 _ => return Ok(()),
             }
             let truncations = self.hub.truncations();
-            let (persister, appdb) = (live.persister.clone(), live.appdb.clone());
-            let record = tokio::task::spawn_blocking(move || {
-                let forked = crate::fork_marks::load(&appdb, id)?;
-                let record = (persister.get_core_tx_record(id.0, &txid))
-                    .map_err(|e| storage("the record of a resumed lock", e))?;
-                Ok::<_, EngineError>(record.filter(|r| {
-                    let block = r.context.block_info().map(|b| b.block_hash());
-                    block.is_some() && !replaced(&forked, &txid, block)
-                }))
-            })
-            .await??;
-            let Some(mut record) = record else {
+            let Some((mut record, (height, hash))) = self.record_in_its_block(id, txid).await?
+            else {
                 return Ok(());
             };
             let mut wm = wallet.wallet_manager().write().await;
@@ -234,9 +254,14 @@ impl NetworkSession {
             if self.hub.truncations() != truncations {
                 continue;
             }
-            // Its mark may not be stored yet.
-            let height = record.context.block_info().map(|b| b.height());
-            if known(info) || height > Some(info.core_wallet.last_processed_height()) {
+            let (loaded, there) = self.hub.history.read_wallet(&id, |h| {
+                let there = h.txs.get(&txid).and_then(|e| block_of(&e.context));
+                (h.loaded, there.is_some_and(|b| b.1 == hash))
+            });
+            if !loaded {
+                return Err(EngineError::Internal("the history is not loaded".into()));
+            }
+            if known(info) || !there || height > info.core_wallet.last_processed_height() {
                 return Ok(());
             }
             let mut accounts = info.core_wallet.accounts.all_accounts_mut();
@@ -248,7 +273,41 @@ impl NetworkSession {
             };
             record.account_type = account.managed_account_type().to_account_type();
             account.transactions_mut().insert(txid, record);
+            // Without this a fork that is noticed late is not found to have taken it.
+            (self.hub.history).with_wallet(id, |h| h.session_held.insert(txid));
             return Ok(());
         }
     }
+
+    /// The stored record of `txid`, if it is in a block the saved chain holds,
+    /// or, where that is not known, one no fork is marked to have replaced.
+    async fn record_in_its_block(
+        &self,
+        wallet: WalletId,
+        txid: Txid,
+    ) -> Result<Option<(TransactionRecord, Block)>, EngineError> {
+        // One a fork took out of its block for a time is back in it.
+        self.settle_fork_marks(wallet).await;
+        let live = self.live()?;
+        let (persister, appdb) = (live.persister.clone(), live.appdb.clone());
+        let (record, forked) = tokio::task::spawn_blocking(move || {
+            let record = (persister.get_core_tx_record(wallet.0, &txid))
+                .map_err(|e| storage("the record of a resumed lock", e))?;
+            Ok::<_, EngineError>((record, crate::fork_marks::load(&appdb, wallet)?))
+        })
+        .await??;
+        let Some((record, block)) = record.and_then(|r| block_of(&r.context).map(|b| (r, b)))
+        else {
+            return Ok(None);
+        };
+        let there = match self.hub.header_hash(block.0).await {
+            Some(hash) => hash == block.1,
+            None => !replaced(&forked, &txid, Some(block.1)),
+        };
+        Ok(there.then_some((record, block)))
+    }
+}
+
+fn block_of(context: &TransactionContext) -> Option<Block> {
+    context.block_info().map(|b| (b.height(), b.block_hash()))
 }

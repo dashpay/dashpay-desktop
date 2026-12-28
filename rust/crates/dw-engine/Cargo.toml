@@ -83,6 +83,8 @@ zeroize = { workspace = true }
 rand = "0.8"
 # dpp `Signer` and platform-wallet `ContactCryptoProvider` are async traits.
 async-trait = "0.1.92"
+# The checksum at the end of dash-spv's own files (already in the graph).
+blake3 = "1.8.5"
 # The names checks' bounded concurrency inside one task (DP1-08 D27; already
 # in the graph through the SDK).
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }

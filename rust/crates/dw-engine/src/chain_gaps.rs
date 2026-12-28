@@ -193,7 +193,8 @@ fn only_filters_are_left(data_dir: &Path) -> io::Result<bool> {
     Ok(stored(&FILTERS)? && !stored(&HEADERS)?)
 }
 
-/// The headers saved at `heights`, each as its block's hash and time.
+/// The headers saved at `heights`, each as its block's hash and time. A file
+/// that does not read, or is damaged, says nothing.
 pub(crate) fn saved_headers_at(
     data_dir: &Path,
     heights: &BTreeSet<u32>,
@@ -212,9 +213,19 @@ pub(crate) fn saved_headers_at(
         let Some(bytes) = read_file(&folder, &name)? else {
             continue;
         };
-        let Some((places, _)) = header_places(&bytes) else {
+        let Some((places, rest)) = header_places(&bytes) else {
             continue;
         };
+        // dash-spv takes no header of a file with another checksum either. Files of
+        // the app's 0.x releases have none.
+        let data = &bytes[..bytes.len() - rest.len()];
+        if !rest.is_empty() && *rest != blake3::hash(data).as_bytes()[..] {
+            tracing::warn!(
+                name,
+                "a file of saved headers is damaged: its headers are not known"
+            );
+            continue;
+        }
         for &height in heights.range(start..=last) {
             let place = (height - start) as usize;
             if places[place] {
@@ -953,6 +964,14 @@ pub(crate) mod tests {
         store(data_dir, &HEADERS, number, bytes);
     }
 
+    /// Changes the time in the saved header at `height`.
+    pub(crate) fn damage_header(data_dir: &Path, height: u32) {
+        let path = path(data_dir, &HEADERS, height / HEADERS.per_file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[(height % HEADERS.per_file) as usize * 112 + 68] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+    }
+
     /// As [`write`], a filter header file.
     pub(crate) fn write_filter_headers(data_dir: &Path, number: u32, stored: impl Fn(u32) -> bool) {
         let bytes = (0..FILTER_HEADERS.per_file).flat_map(|place| [u8::from(stored(place)); 32]);
@@ -960,7 +979,7 @@ pub(crate) mod tests {
     }
 
     fn store(data_dir: &Path, store: &Store, number: u32, mut bytes: Vec<u8>) {
-        bytes.extend([7; CHECKSUM]);
+        bytes.extend(blake3::hash(&bytes).as_bytes());
         let path = path(data_dir, store, number);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();

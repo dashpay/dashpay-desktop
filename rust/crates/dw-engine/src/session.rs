@@ -995,7 +995,7 @@ impl NetworkSession {
                     .map(WalletId)
                     .collect();
                 for wallet in &wallets {
-                    crate::mined_records::put_back_or_log(&persister, &appdb, &dir, *wallet);
+                    crate::mined_records::put_back(&persister, &appdb, &dir, *wallet)?;
                 }
                 crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &wallets)
             })
