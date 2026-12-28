@@ -816,6 +816,8 @@ test.describe("Pay", () => {
 
   test("Available counts what fully mixed funds can spend (PAY-MIX)", async ({ page }) => {
     await payOverMixing(page);
+    // The refusal takes more lines than the hint it replaces: a press while it comes in would miss what moves down.
+    await expect(page.locator(".field-error")).toBeVisible();
     await openPaySection(page, "pay-more-options");
     await page.getByTestId("coin-choice-mixed").check();
     await expect(page.getByTestId("pay-problem")).toHaveText("Not enough fully mixed funds: 0.100001 tDASH available.");
