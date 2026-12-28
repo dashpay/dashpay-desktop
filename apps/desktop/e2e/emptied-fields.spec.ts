@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { fixtureUrl, trackPageErrors } from "./helpers";
 import { codesOf, pageHas, TYPE } from "./pageText";
 
@@ -9,6 +10,12 @@ const KEY = "c0ffee5eed".repeat(6) + "0bad";
 
 type Shell = Parameters<NonNullable<Window["__dwFixture"]>["shellCommand"]>[0];
 const command = (page: Page, c: Shell) => page.evaluate((c) => window.__dwFixture!.shellCommand(c), c);
+
+const unlock = async (page: Page) => {
+  await page.getByTestId("lock-field").fill(FIXTURE_PASSPHRASE);
+  await page.getByTestId("lock-field").press("Enter");
+  await page.getByTestId("lock-screen").waitFor({ state: "detached" });
+};
 
 const restore = async (page: Page) => {
   await command(page, { kind: "addWallet" });
@@ -119,7 +126,7 @@ for (const [name, tab, field] of PAGES) {
     expect(shown, "an empty field in a frame").not.toContain("");
   });
 
-  test(`${name} on another page is emptied when the app locks`, async ({ page, browserName }) => {
+  test(`${name} on another page is emptied when the app locks, and is empty there after the unlock`, async ({ page, browserName }) => {
     await page.goto(fixtureUrl("funded", "light"));
     await page.getByTestId("sidebar-home").waitFor();
     await command(page, { kind: "tools", tab });
@@ -133,5 +140,42 @@ for (const [name, tab, field] of PAGES) {
     await page.getByTestId("lock-screen").waitFor();
     expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
+    await unlock(page);
+    await command(page, { kind: "tools", tab });
+    await expect(at).toBeVisible();
+    await expect(at).toHaveValue("");
+    if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
   });
 }
+
+test("a PSBT being sent when the app locks is not on the lock screen, and its result shows after the unlock", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-home").waitFor();
+  await command(page, { kind: "tools", tab: "psbt" });
+  const psbt = Buffer.from("psbt\xffcomplete", "latin1").toString("base64");
+  await page.getByTestId("psbt-paste").fill(psbt);
+  await page.getByTestId("psbt-load-text").click();
+  const lines = await page.getByTestId("psbt-lines").locator("li").allInnerTexts();
+  expect(lines.length).toBeGreaterThan(1);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("broadcast_psbt"));
+  await page.getByTestId("psbt-broadcast").click();
+  await expect(page.getByTestId("psbt-broadcast")).toHaveText("Broadcasting…");
+  const expectNothingOfIt = async () => {
+    await expect(page.getByTestId("tools-psbt")).toHaveCount(0);
+    const shown = await page.evaluate(() => {
+      const values = [...document.querySelectorAll<HTMLInputElement>("input, textarea")].map((el) => el.value);
+      return [document.body.innerText, document.documentElement.outerHTML, ...values].join("\n");
+    });
+    for (const text of [psbt, ...lines]) expect(shown).not.toContain(text);
+    expect(shown).not.toContain("Transaction broadcast successfully");
+  };
+  await command(page, { kind: "lock" });
+  await page.getByTestId("lock-screen").waitFor();
+  await expectNothingOfIt();
+  await release.evaluate((r) => r());
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await expectNothingOfIt();
+  await unlock(page);
+  await command(page, { kind: "tools", tab: "psbt" });
+  await expect(page.getByTestId("psbt-message")).toContainText("Transaction broadcast successfully! Transaction ID:");
+});

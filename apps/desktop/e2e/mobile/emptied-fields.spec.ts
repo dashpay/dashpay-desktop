@@ -1,6 +1,7 @@
 import { codesOf, pageHas, TYPE } from "../pageText";
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, tab } from "./phone";
+import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
 
 // Fields for a recovery phrase or a key are emptied when the app locks.
 
@@ -33,9 +34,13 @@ test("a Paste while the app is locked fills nothing", async ({ page, browserName
   await openPhone(page, "funded", "light", "&unlock=pin-nobio&pasteButton=1");
   await restore(page);
   await page.getByTestId("restore-paste").waitFor();
+  const paste = (text: string) => page.evaluate((codes) => window.__dwFixture!.shellEvent({ kind: "pasted", text: String.fromCharCode(...codes) }), codesOf(text));
+  const open = PHRASE.split(" ").reverse().join(" ");
+  await paste(open);
+  await expect(page.getByTestId("restore-input")).toHaveValue(open);
   await lock(page);
   await page.getByTestId("lock-screen").waitFor();
-  await page.evaluate((codes) => window.__dwFixture!.shellEvent({ kind: "pasted", text: String.fromCharCode(...codes) }), codesOf(PHRASE));
+  await paste(PHRASE);
   expect(await page.locator("input, textarea").evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value).join(""))).not.toContain(PHRASE);
   if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
 });
@@ -56,7 +61,7 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
     await expect(at).toHaveValue("half -typed");
   });
 
-  test(`${name} on another tab is emptied when the app locks`, async ({ page, browserName }) => {
+  test(`${name} on another tab is emptied when the app locks, and is empty there after the unlock`, async ({ page, browserName }) => {
     await openPhone(page, "funded", "light", "&unlock=pin-nobio");
     await fromMore(page, row);
     const at = page.getByTestId(field);
@@ -68,6 +73,11 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
     await lock(page);
     await page.getByTestId("lock-screen").waitFor();
     expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
+    await enterPin(page, "lock-pin", PIN);
+    await page.getByTestId("lock-screen").waitFor({ state: "detached" });
+    await fromMore(page, row);
+    await expect(at).toHaveValue("");
     if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
   });
 }
