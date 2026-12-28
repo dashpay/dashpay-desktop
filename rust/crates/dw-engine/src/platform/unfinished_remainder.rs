@@ -55,7 +55,8 @@ pub(crate) const NOT_RECOVERABLE: &str = "recovery.not_recoverable";
 const LABEL: &str = "recover";
 
 /// The flag of a recover: off on mainnet until Drive's acceptance of the
-/// spend is verified there, on for every test network.
+/// spend is verified there, on for every test network. What else it needs:
+/// [`ShieldedRemainderRecover`](crate::ExperimentalFeature::ShieldedRemainderRecover).
 pub(crate) const FEATURE: &str = "shielded_remainder_recover";
 
 /// `platform.feature_off{feature: FEATURE}` on mainnet, read from the

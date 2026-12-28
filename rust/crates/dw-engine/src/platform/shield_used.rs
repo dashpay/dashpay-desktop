@@ -265,7 +265,10 @@ async fn payment(
                 .is_some_and(|other| other.to_raw_bytes() == to)
         {
             match settled.contains(&txid) {
-                true => alike.settled += 1,
+                true => {
+                    let before = kept_before(session, wallet, txid).await?;
+                    alike.settled.push(before.unwrap_or_default());
+                }
                 false => alike.open += 1,
             }
         }
@@ -298,11 +301,33 @@ async fn payment(
 
 /// This install's payments of one amount to one recipient whose note is not
 /// known.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Alike {
     pub(super) open: usize,
-    /// Proved to have arrived.
-    pub(super) settled: usize,
+    /// For each settled one, the notes to the recipient known to be from
+    /// before it: none where they were not kept ([`kept_before`]).
+    pub(super) settled: Vec<HashSet<[u8; 32]>>,
+}
+
+impl Alike {
+    /// How many settled ones must have made a note that is not among `old`,
+    /// those from before another payment: the ones that no note there can be
+    /// matched to, one each. A note known to be from before a settled one is
+    /// not its own.
+    fn newer(&self, mut old: Vec<[u8; 32]>) -> usize {
+        let mut settled: Vec<_> = self.settled.iter().collect();
+        // The more notes came before one, the fewer can be its own: it
+        // chooses first.
+        settled.sort_by_key(|before| std::cmp::Reverse(before.len()));
+        settled.retain(|before| {
+            let own = old.iter().position(|cmx| !before.contains(cmx));
+            if let Some(at) = own {
+                old.swap_remove(at);
+            }
+            own.is_none()
+        });
+        settled.len()
+    }
 }
 
 /// The nullifier of the action that made a note, from its stored bytes: the
@@ -334,10 +359,11 @@ impl Notes {
     ///
     /// `None` unless every open one has a note to `to` of what a payment
     /// delivers, the lock less the pool's `fee`, that no other payment
-    /// accounts for: a settled one, or one this install made from the
-    /// Shielded balance. Notes from before the payment do not count; where
-    /// they are not known, there must be no note more than payments, as one
-    /// may be older. And none while the wallet itself holds a note this lock
+    /// accounts for: a settled one, which may have made its own since
+    /// ([`Alike::newer`]), or one this install made from the Shielded
+    /// balance. Notes from before the payment do not count; where they are
+    /// not known, there must be no note more than payments, as one may be
+    /// older. And none while the wallet itself holds a note this lock
     /// could have made, with up to twice today's fee taken: a device of this
     /// phrase may have finished the lock to itself.
     ///
@@ -390,14 +416,15 @@ impl Notes {
         });
         self.sent.sort_by_key(|note| (note.block_height, note.cmx));
         self.sent.dedup_by_key(|note| note.cmx);
-        let all = self.sent.len();
-        if let Some(before) = &self.before {
-            self.sent.retain(|note| !before.contains(&note.cmx));
-        }
-        let expected = alike.open + alike.settled;
-        let enough = match self.before {
-            Some(_) => self.sent.len() >= alike.open && all >= expected,
-            None => all == expected,
+        let enough = match &self.before {
+            Some(before) => {
+                let (old, new): (Vec<_>, Vec<_>) =
+                    (self.sent.into_iter()).partition(|note| before.contains(&note.cmx));
+                self.sent = new;
+                let old = old.iter().map(|note| note.cmx).collect();
+                self.sent.len() >= alike.open + alike.newer(old)
+            }
+            None => self.sent.len() == alike.open + alike.settled.len(),
         };
         if alike.open == 0 || !enough {
             return None;

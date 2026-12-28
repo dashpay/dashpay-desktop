@@ -4529,7 +4529,10 @@ fn a_used_payment_is_paid_only_when_a_note_shows_it() {
         before: Some(HashSet::new()),
     };
     let paid = |n: Notes, open| {
-        let alike = Alike { open, settled: 0 };
+        let alike = Alike {
+            open,
+            ..Alike::default()
+        };
         (n.paying(&to, LOCK, FEE, alike)).map(|row| {
             assert_eq!(row.counterparty, Some(to.to_vec()));
             assert_eq!(row.direction, Direction::Out);
@@ -4569,17 +4572,45 @@ fn a_used_payment_is_paid_only_when_a_note_shows_it() {
     settled.linked = HashSet::from([[1; 32]]);
     assert_eq!(paid(settled, 1), Some(2));
     // One settled without its note being named: a note is one of the two's.
-    let beside = |n: Notes| {
+    let beside_all = |settled: &[&[u8]], n: Notes| {
+        let kept = |cmxs: &&[u8]| cmxs.iter().map(|cmx| [*cmx; 32]).collect();
         let alike = Alike {
             open: 1,
-            settled: 1,
+            settled: settled.iter().map(kept).collect(),
         };
         n.paying(&to, LOCK, FEE, alike).map(|row| row.id[0])
     };
+    let beside = |n: Notes| beside_all(&[&[]], n);
     assert_eq!(beside(one()), None);
     assert_eq!(beside(two()), Some(1));
     assert_eq!(beside(since(None, two())), Some(1));
     assert_eq!(beside(since(Some([1; 32]), two())), Some(2));
+    // Notes 1 to `old` were there before the open payment, of `all`.
+    let of = |old: u8, all: u8| {
+        let sent = (1..=all).map(|cmx| sent(cmx, to, 950)).collect();
+        Notes {
+            before: Some((1..=old).map(|cmx| [cmx; 32]).collect()),
+            ..notes(sent, (1..=all).map(scanned).collect())
+        }
+    };
+    // The older note was there before the settled one too: the new note may
+    // be the settled one's.
+    assert_eq!(beside_all(&[&[1]], of(1, 2)), None);
+    assert_eq!(beside_all(&[&[1]], of(1, 3)), Some(2));
+    // One older note is one settled one's.
+    assert_eq!(beside_all(&[&[], &[]], of(1, 2)), None);
+    assert_eq!(beside_all(&[&[], &[]], of(1, 3)), Some(2));
+    assert_eq!(beside_all(&[&[], &[1]], of(1, 2)), None);
+    assert_eq!(beside_all(&[&[], &[1]], of(1, 3)), Some(2));
+    // The older note is another payment's: it excuses no settled one.
+    let mut taken = of(1, 2);
+    taken.linked = HashSet::from([[1; 32]]);
+    assert_eq!(beside_all(&[&[]], taken), None);
+    // Two older ones are the two's.
+    assert_eq!(beside_all(&[&[], &[1]], of(2, 3)), Some(3));
+    assert_eq!(beside_all(&[&[1], &[1]], of(2, 3)), None);
+    // The one with the fewest to choose from chooses first: note 3.
+    assert_eq!(beside_all(&[&[], &[], &[1, 2]], of(3, 4)), Some(4));
     let recorded = ShieldedActivityEntry {
         created_at_ms: 1,
         ..scanned(1)
@@ -4620,6 +4651,45 @@ fn a_used_payment_is_paid_only_when_a_note_shows_it() {
         ..landed
     });
     assert_eq!(paid(explained, 1), Some(1), "a move of the wallet's own");
+}
+
+/// Settled payments of which no older notes were kept count as they did
+/// before those were read: a note for each payment in all, and a new one for
+/// each open one.
+#[test]
+fn settled_payments_with_no_older_notes_kept_count_by_number() {
+    use crate::platform::shield_used::{Alike, Notes};
+    let to = [9; 43];
+    for (open, settled, old, new) in (0..=3u8)
+        .flat_map(|o| (0..=3u8).map(move |s| (o, s)))
+        .flat_map(|(o, s)| (0..=3u8).map(move |n| (o, s, n)))
+        .flat_map(|(o, s, n)| (0..=6u8).map(move |m| (o, s, n, m)))
+    {
+        let sent = (0..old + new).map(|cmx| ShieldedOutgoingNote {
+            cmx: [cmx; 32],
+            recipient: to.to_vec(),
+            value: 950,
+            memo: Vec::new(),
+            block_height: u64::from(cmx),
+        });
+        let notes = Notes {
+            rows: Vec::new(),
+            spent: HashSet::new(),
+            linked: HashSet::new(),
+            own: Vec::new(),
+            sent: sent.collect(),
+            before: Some((0..old).map(|cmx| [cmx; 32]).collect()),
+        };
+        let alike = Alike {
+            open: usize::from(open),
+            settled: vec![HashSet::new(); usize::from(settled)],
+        };
+        let paid = notes.paying(&to, 1_000, 50, alike);
+        let counts = open > 0 && new >= open && old + new >= open + settled;
+        let first = counts.then_some(vec![[old; 32]]);
+        let at = (open, settled, old, new);
+        assert_eq!(paid.map(|row| row.note_cmxs), first, "{at:?}");
+    }
 }
 
 /// A scan after a restart puts what one batch found in one row: a payment's
@@ -4676,7 +4746,7 @@ fn a_used_payment_is_told_from_its_batch() {
         };
         let one = Alike {
             open: 1,
-            settled: 0,
+            ..Alike::default()
         };
         notes.paying(&to, LOCK, FEE, one)
     };
@@ -4900,6 +4970,134 @@ fn a_used_payment_beside_an_older_note_nobody_named() {
     assert!(lib.linked.lock().unwrap().is_empty(), "took the older note");
     assert_eq!(pending_of(&fx, &lib).len(), 1);
     assert!(!lib.settles.lock().unwrap().contains(&at.txid));
+}
+
+/// A payment like [`used_payment`]'s that Platform proves at once, without
+/// its note being named.
+fn proved_payment(fx: &Fixture, lib: &Arc<FakeShielded>) -> OutPoint {
+    let wallet = fx.wallet;
+    *lib.applies.lock().unwrap() = Some(Ok(Applied::Done));
+    let to = stranger().to_bech32m_string(Network::Regtest);
+    run(fx, lib, move |s, lib| async move {
+        let quote = pool::payment_quote(&s, &*lib, &to, 1_000_000).await;
+        let quote = quote.unwrap();
+        let grant = payment_grant(&s, wallet, quote.total_duffs, quote.payment_plan);
+        let amount = FundAmount::Duffs { duffs: 1_000_000 };
+        let paid =
+            pool::shield_from(&s, wallet, &*lib, amount, &grant, Some(&to), None, None).await;
+        let paid = paid.unwrap();
+        assert!(matches!(paid.state, ShieldState::Applied { .. }), "set up");
+        let locks = lib.shield_locks().await;
+        (locks.iter().map(|l| l.outpoint))
+            .find(|at| at.txid.to_string() == paid.txid)
+            .unwrap()
+    })
+}
+
+/// Paying the same amount again: the second payment's note is its own. It
+/// does not show that the first arrived, with or without an older note like
+/// both. Once there is a note for each, the first is settled, by either.
+#[test]
+fn the_next_payments_note_does_not_settle_the_one_before() {
+    let old = {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        delivered(&lib, proved_payment(&fx, &lib), 1)
+    };
+    for older in [false, true] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let add = |at: OutPoint, cmx: u8| {
+            let note = delivered(&lib, at, cmx);
+            lib.sent.lock().unwrap().push(note);
+        };
+        if older {
+            // An older note.
+            lib.sent.lock().unwrap().push(old.clone());
+        }
+        let first = used_payment(&fx, &lib);
+        checked_open(&fx, &lib, &Arc::default());
+        let next = proved_payment(&fx, &lib);
+        add(next, 2);
+        checked_open(&fx, &lib, &Arc::default());
+        assert!(
+            lib.linked.lock().unwrap().is_empty(),
+            "took the next one's note (older note: {older})"
+        );
+        assert!(!lib.settles.lock().unwrap().contains(&first.txid));
+        assert_eq!(pending_of(&fx, &lib).len(), 1);
+
+        add(first, 3);
+        checked_open(&fx, &lib, &Arc::default());
+        assert!(lib.settles.lock().unwrap().contains(&first.txid));
+        assert!(pending_of(&fx, &lib).is_empty(), "a note for each");
+    }
+}
+
+/// A used payment nothing shows the arrival of stays listed, and the same
+/// address can still be paid from both balances.
+#[test]
+fn a_used_payment_holds_up_no_other_to_its_address() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let wallet = fx.wallet;
+    let at = used_payment(&fx, &lib);
+    checked_open(&fx, &lib, &Arc::default());
+    let open = [(at.txid.to_string(), true, true)];
+    assert_eq!(pending_of(&fx, &lib), open);
+
+    proved_payment(&fx, &lib);
+
+    lib.hooks.store(true, Ordering::SeqCst);
+    let grant = fx.grant(10 * NOTE);
+    let sent = run(&fx, &lib, move |s, lib| async move {
+        let to = stranger().to_bech32m_string(Network::Regtest);
+        let options = crate::platform::ShieldedSendOptions::default();
+        pool::send(&s, wallet, &*lib, (&to, NOTE), None, &grant, options).await
+    });
+    assert_eq!(sent.unwrap().state, ShieldedSpendState::Done);
+    assert_eq!(pending_of(&fx, &lib), open);
+}
+
+/// A payment proved before it, its note there but not named, holds up no
+/// used payment, whether or not the notes from before the proved one were
+/// kept: the used one settles by the first new note.
+#[test]
+fn a_used_payment_after_a_proved_one_settles_by_its_own_note() {
+    for kept in [true, false] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let add = |at: OutPoint, cmx: u8| {
+            let note = delivered(&lib, at, cmx);
+            lib.sent.lock().unwrap().push(note);
+        };
+        let proved = proved_payment(&fx, &lib);
+        if !kept {
+            let wallet = fx.wallet;
+            run(&fx, &lib, move |s, _| async move {
+                let step = s.leases.shield_payment_step(wallet, proved.txid);
+                let key = crate::platform::shield_used::before_key(&step.unwrap().unwrap());
+                let scope = format!("shield-dispatch:{wallet}");
+                s.appdb_op(move |db| {
+                    assert!(db.setting(&scope, &key)?.is_some(), "set up");
+                    db.set_setting_durable(&scope, &key, None)
+                })
+                .await
+                .unwrap();
+            });
+        }
+        add(proved, 1);
+        let at = used_payment(&fx, &lib);
+        checked_open(&fx, &lib, &Arc::default());
+        assert_eq!(pending_of(&fx, &lib).len(), 1, "only the older note");
+        add(at, 2);
+        checked_open(&fx, &lib, &Arc::default());
+        // No longer listed as open, so a username it paid is free again.
+        assert!(pending_of(&fx, &lib).is_empty(), "kept: {kept}");
+        let linked = lib.linked.lock().unwrap();
+        assert_eq!(linked.last().unwrap().0, at.txid);
+        assert_eq!(linked.last().unwrap().1.note_cmxs, [[2; 32]]);
+    }
 }
 
 /// A payment settled without its note being named leaves a note that
