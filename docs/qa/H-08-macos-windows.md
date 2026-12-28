@@ -173,8 +173,7 @@ Desktop. The 0.x installers in later sections are still named Dash Wallet, and t
 
 ### Both
 
-- [ ] Expected on the first launch: the notice "DashPay Desktop is an early release". Choose **I understand**.
-      Expected: Welcome. Quit the app fully.
+- [ ] Expected on the first launch: Welcome opens. Quit the app fully.
 - [ ] Second launch, timed: start the app from Applications (macOS) or the Start menu (Windows) and time, with a
       stopwatch, from the click to the first window. Note it. The 1.0 target is two seconds (P5 in PLAN-1.0).
 - [ ] Open **Advanced options** on Welcome and choose **Testnet** in the network picker. If the app says the choice applies after a restart,
@@ -190,8 +189,8 @@ Desktop. The 0.x installers in later sections are still named Dash Wallet, and t
 - [ ] Screenshots in light and dark: Home, Activity, Settings, Settings ▸ About, Tools ▸ Information.
 
 **Fail if:** the OS blocked the app and the documented way to open it does not work; Windows asks for administrator
-rights; the app runs under Rosetta on Apple silicon; the timed second launch takes more than 5 seconds; the notice
-or Welcome does not appear on the first launch; Testnet is not active after the restart; the wallet cannot be
+rights; the app runs under Rosetta on Apple silicon; the timed second launch takes more than 5 seconds; Welcome
+does not appear on the first launch; Testnet is not active after the restart; the wallet cannot be
 created or funded; About shows another version.
 **Finding** (note, not a failure): a second launch between 2 and 5 seconds (a P5 miss); on Windows, an unsigned
 installer (a default candidate) that ran without a SmartScreen block. A `DW_SIGN_RC=1` installer is Authenticode-signed
@@ -330,7 +329,7 @@ On each machine, after its last run of section 3, with the candidate installed a
       `~/Library/WebKit/org.dash.wallet.desktop` if present. In Keychain Access, delete the exact item written in
       the worksheet at step 3, and nothing else (macOS has no uninstaller, so removing the item by hand is part of
       this step). Install again.
-      Expected: the early-release notice, then Welcome with no wallet.
+      Expected: Welcome with no wallet.
 
 ### Windows
 
@@ -344,12 +343,11 @@ On each machine, after its last run of section 3, with the candidate installed a
       `$env:APPDATA\org.dash.wallet.desktop` and `$env:LOCALAPPDATA\org.dash.wallet.desktop` are both gone.
 - [ ] Credential Manager ▸ Windows Credentials ▸ Generic Credentials: look for the exact entry written in the
       worksheet at step 3. Expected: gone. If it is still listed, record the failure (section 10) **before** you
-      touch it; then remove that entry and nothing else. Install again. Expected: the early-release notice, then
-      Welcome with no wallet.
+      touch it; then remove that entry and nothing else. Install again. Expected: Welcome with no wallet.
 
 **Fail if:** removing the app without the checkbox removes the wallet or its secret-store entry; the checkbox is
 missing; with it ticked, either folder or the secret-store entry stays; the uninstaller asks for administrator rights; after full removal the app does not start at
-the notice and Welcome. Deleting a folder or an entry by hand after the uninstaller left it does not turn a failure into a pass.
+Welcome. Deleting a folder or an entry by hand after the uninstaller left it does not turn a failure into a pass.
 
 ## 5. Emptying the data root between runs
 
@@ -396,7 +394,7 @@ than 20 characters goes to a vote of about two weeks: do not use one.
 
 ### Before you start
 
-- [ ] In each of the four accounts: open the candidate, choose **I understand**, choose **Testnet** on Welcome, then
+- [ ] In each of the four accounts: open the candidate, choose **Testnet** on Welcome, then
       **Create a new wallet** with a passphrase. These wallets are made for this run and never restored, so **do
       not write the recovery phrase down at all**: tick **I have written down my recovery phrase**, choose
       **Continue**, and pick the four words of "Verify your recovery phrase" from what you saw on screen (**Back**
@@ -606,9 +604,8 @@ Headphones on, no one else in the room, no recording or screenshot; on macOS the
 after section 5 emptied it. This wallet is thrown away: do not write its phrase down or fund it, and empty the data
 root again when you finish (section 5).
 
-- [ ] The notice "Dash Wallet is an early release": announced as a dialog with its title; **I understand** closes
-      it and the focus moves to Welcome.
-- [ ] Welcome: "Welcome to Dash Wallet" as a heading; **Create a new wallet** and **Restore from recovery phrase**;
+- [ ] Welcome opens with focus on its heading, "Welcome to DashPay Desktop". **Create a new wallet** and
+      **Restore from recovery phrase** are available;
       expand **Advanced options** for the "Network" group with **Mainnet** (selected by default) and **Testnet**.
       Choose **Testnet**, then **Create a new wallet**.
 - [ ] "Choose a passphrase": **New passphrase** and **Repeat the passphrase** (secure fields), "Strength: <Weak,
