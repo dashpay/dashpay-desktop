@@ -405,7 +405,7 @@ downloads() {
   release() { # v1.0.1 is published
     fresh; id=900
     for f in "$b/release"/*; do cp "$f" "$FAKE/asset-$id"; id=$((id + 1)); sum "$f"; done >> "$FAKE/attested"
-    (cd "$b/release" && ls) | jq -R . | jq -s '[to_entries[] | {id: (900 + .key), name: .value}]' > "$FAKE/assets"
+    (cd "$b/release" && printf '%s\n' *) | jq -R . | jq -s '[to_entries[] | {id: (900 + .key), name: .value}]' > "$FAKE/assets"
     jq --slurpfile a "$FAKE/assets" '.releases = [{id: 2, tag_name: "v1.0.1", draft: false, prerelease: true, assets: $a[0]}]' "$FAKE/state.json" > "$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
   }
   for s in "macos|macos-qa.yml|Download the dmg and verify it as the release notes describe" "windows|rc-smoke.yml|Download the installer and verify it against SHA256SUMS" \
