@@ -305,7 +305,12 @@ pub struct PendingShield {
     pub recipient_user: Option<Counterparty>,
     /// The asset lock's txid (hex, display order).
     pub txid: String,
+    /// The lock's value.
     pub duffs: u64,
+    /// What it delivers: that less the pool's fee, so what the recipient of a
+    /// payment gets. `None` where the fee is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivers: Option<u64>,
     /// The lock has its proof: `resume_shield` applies it at once.
     pub proved: bool,
     #[serde(default)]
@@ -393,7 +398,8 @@ pub struct ShieldedSendOptions {
 pub struct EarlierPayment {
     /// Its asset lock's txid (hex, display order).
     pub txid: String,
-    /// The lock's value; `None` where the wallet has no record of it.
+    /// What its recipient gets ([`PendingShield::delivers`]); `None` where the
+    /// wallet has no record of it, or the fee is not known.
     pub duffs: Option<u64>,
     pub state: EarlierState,
 }

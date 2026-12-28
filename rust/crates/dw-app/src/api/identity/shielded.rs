@@ -629,7 +629,7 @@ impl From<ShieldPayee> for engine::ShieldPayee {
 #[serde(rename_all = "camelCase")]
 pub struct EarlierPayment {
     pub txid: String,
-    /// Its value, `null` where the wallet has no record of it.
+    /// What its recipient gets, `null` where that is not known.
     pub duffs: Option<u64>,
     pub state: EarlierState,
 }
@@ -717,7 +717,13 @@ pub struct PendingShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recipient_user: Option<crate::dto::history::TxCounterparty>,
+    /// The lock's value.
     pub duffs: u64,
+    /// What it delivers, so what a payment's recipient gets: `duffs` less the
+    /// pool's fee. Unset where the fee is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivers: Option<u64>,
     pub proved: bool,
     /// Broadcast evidence for this asset lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -750,6 +756,7 @@ impl From<engine::PendingShield> for PendingShield {
             recipient,
             recipient_user,
             duffs,
+            delivers,
             proved,
             pending_dispatch,
             consumption_unknown,
@@ -763,6 +770,7 @@ impl From<engine::PendingShield> for PendingShield {
             recipient,
             recipient_user: recipient_user.map(Into::into),
             duffs,
+            delivers,
             proved,
             pending_dispatch: Some(pending_dispatch.into()),
             consumption_unknown,

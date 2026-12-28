@@ -1909,7 +1909,7 @@ export type EarlierBackup = "here" | "unknown";
  */
 export type EarlierPayment = { txid: string,
 /**
- * Its value, `null` where the wallet has no record of it.
+ * What its recipient gets, `null` where that is not known.
  */
 duffs: number | null, state: EarlierState, };
 
@@ -3651,7 +3651,16 @@ export type PendingShield = { paymentPlan?: string, recipientUnavailable?: boole
  * The username `recipient` was paid as, when Send paid a username's
  * published address: the payment names them, never the address.
  */
-recipientUser?: TxCounterparty, duffs: number, proved: boolean,
+recipientUser?: TxCounterparty,
+/**
+ * The lock's value.
+ */
+duffs: number,
+/**
+ * What it delivers, so what a payment's recipient gets: `duffs` less the
+ * pool's fee. Unset where the fee is not known.
+ */
+delivers?: number, proved: boolean,
 /**
  * Broadcast evidence for this asset lock.
  */

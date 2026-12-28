@@ -528,9 +528,14 @@ pub(crate) trait ShieldedLib: Send + Sync {
     fn unknown_locks(&self) -> impl Future<Output = HashSet<Txid>> + Send;
     /// Records `txid` among [`Self::unknown_locks`].
     fn mark_unknown(&self, txid: Txid) -> impl Future<Output = ()> + Send;
-    /// The wallet's locks the dispatch journal records settled; none when
-    /// they cannot be read (the locks then pend, fail closed).
-    fn settled_locks(&self) -> impl Future<Output = HashSet<Txid>> + Send;
+    /// The wallet's locks the dispatch journal records settled.
+    fn recorded_settled(&self)
+    -> impl Future<Output = Result<HashSet<Txid>, PlatformError>> + Send;
+    /// [`Self::recorded_settled`]; none when they cannot be read (the locks
+    /// then pend, fail closed).
+    fn settled_locks(&self) -> impl Future<Output = HashSet<Txid>> + Send {
+        async { self.recorded_settled().await.unwrap_or_default() }
+    }
     /// Records the shield lock `txid` settled by a proved apply.
     fn settle(&self, txid: Txid) -> impl Future<Output = Result<(), PlatformError>> + Send;
     /// The shield locks Platform proved partly used (a shield refused after
@@ -2186,12 +2191,12 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
 }
 
 /// Whom each send of the wallet's from the pool paid by username
-/// ([`keep_payee`]), by its activity id. An error while the wallet may not
-/// show private details.
+/// ([`keep_payee`]), by its activity id, and whether each that was kept could
+/// be opened now. An error while the wallet may not show private details.
 pub(super) async fn kept_payees(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<HashMap<String, super::payments::Counterparty>, PlatformError> {
+) -> Result<(HashMap<String, super::payments::Counterparty>, bool), PlatformError> {
     if !super::shielded_metadata::can_show(session.vault()) {
         return Err(PlatformError::Unavailable);
     }
@@ -2200,14 +2205,17 @@ pub(super) async fn kept_payees(
     session
         .appdb_op(move |db| {
             let kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
-            Ok((kept.into_iter())
+            let mut all_opened = true;
+            let payees = (kept.into_iter())
                 .filter_map(|(key, value)| {
-                    let payee: ShieldPayee =
-                        super::shielded_metadata::open(&vault, &id, &key, &value)?;
+                    let opened = super::shielded_metadata::try_open(&vault, &id, &key, &value);
+                    all_opened &= opened.is_ok();
+                    let payee: ShieldPayee = opened.ok()??;
                     let activity = key[PAYEE_PREFIX.len()..].to_owned();
                     payee.valid().then(|| (activity, payee.counterparty()))
                 })
-                .collect())
+                .collect();
+            Ok((payees, all_opened))
         })
         .await
         .map_err(PlatformError::from)
@@ -2225,9 +2233,9 @@ pub(super) async fn name_sends(
     if !super::shielded_metadata::can_show(session.vault()) || !rows.iter().any(unnamed) {
         return;
     }
-    let kept = kept_payees(session, wallet).await.unwrap_or_else(|e| {
+    let (kept, _) = kept_payees(session, wallet).await.unwrap_or_else(|e| {
         tracing::warn!(wallet_id = %wallet, error = %e, "could not read who shielded sends paid");
-        HashMap::new()
+        Default::default()
     });
     for row in rows.iter_mut().filter(|r| unnamed(r)) {
         row.contact = kept.get(&row.id).cloned();
@@ -3047,6 +3055,7 @@ async fn pending_shields(lib: &impl ShieldedLib) -> Result<Vec<PendingShield>, S
             said: None,
             txid: o.lock.outpoint.txid.to_string(),
             duffs: o.lock.amount,
+            delivers: super::shield_used::delivers(lib, o.lock.amount),
             proved: o.lock.status.has_proof(),
             pending_dispatch: super::flows::PendingDispatch::from_broadcast_evidence(
                 o.lock.status.has_proof(),
@@ -3367,20 +3376,42 @@ pub(super) async fn payment_recipient(
     wallet: WalletId,
     txid: Txid,
 ) -> Result<Option<OrchardAddress>, PlatformError> {
+    match lock_recipient(session, wallet, txid).await? {
+        Recipient::Own => Ok(None),
+        Recipient::Other(address) => Ok(Some(address)),
+        Recipient::Lost => Err(PlatformError::Unavailable),
+    }
+}
+
+/// Whom a lock of this install pays, as its record says.
+pub(super) enum Recipient {
+    /// The wallet itself.
+    Own,
+    Other(OrchardAddress),
+    /// The record of the payment's recipient is gone or does not read.
+    Lost,
+}
+
+/// Whom the lock `txid` pays; an error where the records could not be read
+/// now.
+pub(super) async fn lock_recipient(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+) -> Result<Recipient, PlatformError> {
     let Some(step) = session.leases.shield_payment_step(wallet, txid)? else {
-        return Ok(None);
+        return Ok(Recipient::Own);
     };
     let key = step.clone();
     let value = session
         .appdb_op(move |db| db.setting(&format!("shield-dispatch:{wallet}"), &key))
         .await
         .map_err(PlatformError::from)?
-        .filter(|value| payment_step(value) == step)
-        .ok_or(PlatformError::Unavailable)?;
-    let (_, address) = value.split_once(':').ok_or(PlatformError::Unavailable)?;
-    shielded_address(session.vault.network(), address)
-        .map(Some)
-        .map_err(|_| PlatformError::Unavailable)
+        .filter(|value| payment_step(value) == step);
+    let address = (value.as_deref())
+        .and_then(|value| value.split_once(':'))
+        .and_then(|(_, address)| shielded_address(session.vault.network(), address).ok());
+    Ok(address.map_or(Recipient::Lost, Recipient::Other))
 }
 
 pub(super) fn payee_key(step: &str) -> String {
@@ -6513,7 +6544,10 @@ impl ShieldedLib for PwShielded {
                         tokio::time::sleep(SCAN_AGAIN).await;
                     }
                     Ok(run) => return pass_outcome(run, wallet),
-                    Err(_) => return PassOutcome::Stopped,
+                    Err(error) => {
+                        tracing::warn!(%wallet, %error, "a pass over the pool ended without a result");
+                        return PassOutcome::Stopped;
+                    }
                 }
             }
         };
@@ -6841,11 +6875,11 @@ impl ShieldedLib for PwShielded {
         )
     }
 
-    async fn settled_locks(&self) -> HashSet<Txid> {
+    async fn recorded_settled(&self) -> Result<HashSet<Txid>, PlatformError> {
         let wallet = self.pw.wallet_id;
-        (self.pw.session.leases.top_ups_settled(wallet).await).unwrap_or_else(|e| {
+        (self.pw.session.leases.top_ups_settled(wallet).await).map_err(|e| {
             tracing::warn!(wallet_id = %wallet, error = %e, "could not read the settled shields");
-            HashSet::new()
+            PlatformError::Unavailable
         })
     }
 

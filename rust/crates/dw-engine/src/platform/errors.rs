@@ -1043,7 +1043,8 @@ pub enum ShieldedError {
     /// review no longer names it.
     #[error("the earlier payment {txid} to them arrived")]
     EarlierArrived { txid: String },
-    /// Platform or the pool gave no proved answer about it in time.
+    /// Platform or the pool gave no proved answer about it in time. `txid` is
+    /// empty where the wallet's own records did not even say which one it is.
     #[error("the earlier payment {txid} to them could not be checked")]
     EarlierUnchecked { txid: String },
     /// A Shielded token send while an earlier Shielded spend of the wallet

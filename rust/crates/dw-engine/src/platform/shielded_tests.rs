@@ -690,6 +690,14 @@ pub(crate) struct FakeShielded {
     pool_fee: Mutex<Option<u64>>,
     /// A lock can't be recorded settled.
     settle_fails: AtomicBool,
+    /// Recording a lock settled never ends.
+    settle_hangs: AtomicBool,
+    /// The links of payments to their notes never read.
+    links_hang: AtomicBool,
+    /// They can't be read.
+    links_fail: AtomicBool,
+    /// The record of settled locks can't be read.
+    settled_fails: AtomicBool,
     /// Platform's proved spent read of each outpoint; unread when unset.
     pub(super) spent_reads: Mutex<std::collections::HashMap<OutPoint, SpentRead>>,
     /// The notes the wallet sent, as a pass recovers them.
@@ -967,6 +975,10 @@ impl Default for FakeShielded {
             rows_read: Mutex::default(),
             pool_fee: Mutex::default(),
             settle_fails: AtomicBool::new(false),
+            settle_hangs: AtomicBool::new(false),
+            links_hang: AtomicBool::new(false),
+            links_fail: AtomicBool::new(false),
+            settled_fails: AtomicBool::new(false),
             spent_reads: Mutex::default(),
             sent: Mutex::default(),
             linked: Mutex::default(),
@@ -1787,11 +1799,14 @@ impl ShieldedLib for FakeShielded {
         Ok(out)
     }
 
-    async fn settled_locks(&self) -> HashSet<Txid> {
-        if self.real_rows {
-            return self.real().await.settled_locks().await;
+    async fn recorded_settled(&self) -> Result<HashSet<Txid>, PlatformError> {
+        if self.settled_fails.load(Ordering::SeqCst) {
+            return Err(PlatformError::Unavailable);
         }
-        self.settled.lock().unwrap().clone()
+        if self.real_rows {
+            return self.real().await.recorded_settled().await;
+        }
+        Ok(self.settled.lock().unwrap().clone())
     }
 
     async fn spent(&self, outpoint: OutPoint) -> SpentRead {
@@ -1804,6 +1819,9 @@ impl ShieldedLib for FakeShielded {
 
     async fn settle(&self, txid: Txid) -> Result<(), PlatformError> {
         self.settles.lock().unwrap().push(txid);
+        if self.settle_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.settle_fails.load(Ordering::SeqCst) {
             return Err(PlatformError::Unavailable);
         }
@@ -1914,6 +1932,12 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn linked_payments(&self) -> Result<Vec<(Txid, [u8; 32])>, PlatformError> {
+        if self.links_hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.links_fail.load(Ordering::SeqCst) {
+            return Err(PlatformError::Unavailable);
+        }
         if self.real_rows {
             return self.real().await.linked_payments().await;
         }
@@ -5628,6 +5652,42 @@ fn a_silent_platform_holds_a_look_up_once() {
     lib.spent_hangs.store(false, Ordering::SeqCst);
     checked_open(&fx, &lib, &Arc::default());
     assert_eq!(*lib.settles.lock().unwrap(), [open.txid]);
+}
+
+/// Where what is left of the wallet's locks does not read, a used payment with
+/// no note found is not marked as one that nothing shows the arrival of.
+#[test]
+fn a_rest_that_does_not_read_is_no_sign_of_a_missing_payment() {
+    use crate::platform::shield_used::used_key;
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let (one, at) = (used_payment(&fx, &lib), used_payment(&fx, &lib));
+    let wallet = fx.wallet;
+    let set = move |value: Option<&'static str>| {
+        run(&fx, &lib, move |s, _| async move {
+            record_remaining(&s, wallet, LockKindId::Shielded, one, 5_000_000).await;
+            s.appdb_op(move |db| {
+                let scope = dw_appdb::local_scope(&wallet.to_string());
+                let kept = db.settings_with_prefix(&scope, "recovery.")?;
+                let (key, _) = (kept.iter())
+                    .find(|(key, _)| key.contains(".remaining."))
+                    .expect("set up");
+                db.set_setting_durable(&scope, key, value)
+            })
+            .await
+            .unwrap();
+        });
+        assert!(!looked_at(&fx, &lib, at));
+        let scope = format!("shield-dispatch:{wallet}");
+        run(&fx, &lib, move |s, _| async move {
+            (s.appdb_op(move |db| db.setting(&scope, &used_key(at.txid)))
+                .await)
+                .unwrap()
+        })
+    };
+    assert_eq!(set(Some("?")), None);
+    assert!(set(None).is_some());
 }
 
 /// Alone, or beside a payment that is settled, a payment proved to have made
