@@ -216,7 +216,7 @@ export class IpcBackend implements Backend {
   shieldedSyncInfo = (walletId: string) => orAbsent(cmd.shieldedSyncInfo(walletId));
   shieldedReceiveCheck = () => cmd.shieldedReceiveCheck();
   shieldedReceiveAddress = (...a: Parameters<typeof cmd.shieldedReceiveAddress>) => orUnavailable(cmd.shieldedReceiveAddress(...a));
-  shieldedNewAddress = cmd.shieldedNewAddress;
+  shieldedNewAddress = (...a: Parameters<typeof cmd.shieldedNewAddress>) => orUnavailable(cmd.shieldedNewAddress(...a));
   shieldQuote = (...a: Parameters<typeof cmd.shieldQuote>) => orUnavailable(cmd.shieldQuote(...a));
   shieldPaymentQuote = cmd.shieldPaymentQuote;
   shieldPayment = cmd.shieldPayment;

@@ -1441,9 +1441,10 @@ impl ShieldedLib for FakeShielded {
 
     async fn owns_address(&self, address: [u8; 43]) -> Option<bool> {
         let keys = OrchardKeySet::from_seed(&[7; 64], Network::Regtest, 0).unwrap();
-        let address = OrchardAddress::from_raw_bytes(&address).unwrap();
         let ivk = keys.viewing_keys().incoming_viewing_key;
-        (self.bound).then(|| ivk.diversifier_index(address.inner()).is_some())
+        let own = OrchardAddress::from_raw_bytes(&address)
+            .is_ok_and(|a| ivk.diversifier_index(a.inner()).is_some());
+        self.bound.then_some(own)
     }
 
     async fn kept_rows(&self) -> (Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>) {

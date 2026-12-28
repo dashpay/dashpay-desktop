@@ -315,7 +315,7 @@ function useDashReceiveContent(walletId: string, network: NetworkInfo) {
     after: <>
       {shown && (!current.isError || fresh) && (compact ? (
         <>
-          <AddressCopy address={shown.address} testId="receive-copy-address" addressTestId="receive-address" />
+          <AddressCopy key={shown.address} address={shown.address} testId="receive-copy-address" addressTestId="receive-address" />
           <StatusSlot>{paid.length === 0 && <span className="receive-watching" data-testid="receive-watching">{t("receive.dash.watching")}</span>}</StatusSlot>
           <div className="receive-primary">
             <ShareButton
@@ -330,10 +330,10 @@ function useDashReceiveContent(walletId: string, network: NetworkInfo) {
         <>
           <ReceiveAddress key={`${walletId}:${shown.address}`} walletId={walletId} address={shown.address} network={network} />
           <div className="card-actions">
-            <CopyDashButton variant="tintedBlue" data-testid="receive-copy-address" text={shown.address}>
+            <CopyDashButton key={`address-${shown.address}`} variant="tintedBlue" data-testid="receive-copy-address" text={shown.address}>
               {t("receive.copyAddress")}
             </CopyDashButton>
-            <CopyDashButton variant="tintedBlue" data-testid="receive-copy-uri" disabled={!uri.data} why={t("receive.dash.linkNotReady")} text={uri.data ?? null}>
+            <CopyDashButton key={`link-${shown.address}`} variant="tintedBlue" data-testid="receive-copy-uri" disabled={!uri.data} why={t("receive.dash.linkNotReady")} text={uri.data ?? null}>
               {t("receive.dash.copyLink")}
             </CopyDashButton>
             <ShareButton testId="receive-share" title={t("receive.dash.title")} text={uri.data ?? shown.address} />
@@ -1092,7 +1092,7 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
         {compact ? (
           // A phone draws the Shielded address as Dash's: whole, a tap copies it, Share under it.
           <>
-            <AddressCopy address={shieldedAddress} testId="shielded-receive-copy" addressTestId="shielded-receive-address-text" />
+            <AddressCopy key={shieldedAddress} address={shieldedAddress} testId="shielded-receive-copy" addressTestId="shielded-receive-address-text" />
             <StatusSlot />
             <div className="receive-primary">
               <ShareButton testId="shielded-receive-share" title={t("receive.shielded.title")} text={shieldedAddress} primary />
@@ -1102,10 +1102,10 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
           <>
             <p className="address-full" data-testid="shielded-receive-address">{shieldedAddress}</p>
             <div className="card-actions">
-              <CopyDashButton variant="tintedBlue" data-testid="shielded-receive-copy" text={shieldedAddress}>
+              <CopyDashButton key={`address-${shieldedAddress}`} variant="tintedBlue" data-testid="shielded-receive-copy" text={shieldedAddress}>
                 {t("receive.copyAddress")}
               </CopyDashButton>
-              <CopyDashButton variant="tintedBlue" data-testid="shielded-receive-copy-uri" disabled={!shieldedContent.link} why={t("receive.dash.linkNotReady")} text={shieldedContent.link ?? null}>
+              <CopyDashButton key={`link-${shieldedAddress}`} variant="tintedBlue" data-testid="shielded-receive-copy-uri" disabled={!shieldedContent.link} why={t("receive.dash.linkNotReady")} text={shieldedContent.link ?? null}>
                 {t("receive.dash.copyLink")}
               </CopyDashButton>
               <ShareButton testId="shielded-receive-share" title={t("receive.shielded.title")} text={shieldedContent.link ?? shieldedAddress} />

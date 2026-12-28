@@ -244,6 +244,31 @@ test("Shielded's New address changes the code, the address and the link; a refus
   await expect(address).toHaveText(fresh);
 });
 
+for (const kind of ["dash", "shielded"] as const)
+  test(`${kind}: "Copied" goes with the address it was said of`, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => undefined } }));
+    await page.clock.install();
+    await page.goto(fixtureUrl("funded", "light"));
+    await page.getByTestId("sidebar-receive").click();
+    const id = kind === "dash" ? "receive" : "shielded-receive";
+    if (kind === "shielded") await page.getByTestId("shielded-receive-open").click();
+    const address = page.getByTestId(`${id}-address`);
+    const copy = page.getByTestId(kind === "dash" ? "receive-copy-address" : "shielded-receive-copy");
+    const link = page.getByTestId(`${id}-copy-uri`);
+    await expect(link).toBeEnabled();
+    const before = (await address.textContent())!;
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await copy.click();
+    await link.click();
+    await expect(copy).toHaveText("✓ Copied");
+    await expect(link).toHaveText("✓ Copied");
+    await page.getByTestId(`${id}-new-address`).click();
+    await page.clock.runFor(200);
+    await expect(address).not.toHaveText(before);
+    await expect(copy).toHaveText("Copy address");
+    await expect(link).toHaveText("Copy link");
+  });
+
 // Receive in Shielded while the first scan runs shows the address with the scan's progress; while the
 // viewing key waits for a full unlock it says so with no address, and its Unlock binds the key.
 test("Shielded shows its address while the first scan runs", async ({ page }) => {
