@@ -30,11 +30,6 @@ pub enum ExperimentalFeature {
     /// Contact payments from Platform balance (off on mainnet by default).
     PlatformContactPayment,
     /// Recovering remaining credits from refused Shielded transfers (off on mainnet by default).
-    ///
-    /// Needs a fix before the recovery is switched on on mainnet: a recovered
-    /// payment to someone is recorded settled, and `platform/shield_used.rs`
-    /// then expects a note it never made, so an equal later payment can stay
-    /// "Not confirmed" although it arrived.
     ShieldedRemainderRecover,
     /// Spending from the Shielded pool (on on mainnet & testnet; off on devnet & regtest).
     ShieldedSpends,

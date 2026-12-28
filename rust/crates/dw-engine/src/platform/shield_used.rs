@@ -16,8 +16,10 @@
 //!
 //! It settles under the wallet's shielded lock: before "Check again" signs,
 //! after an apply with no proved answer, and in the background ([`start`]),
-//! which reads Platform and scans before it takes that lock. A used lock no
-//! step settles is marked of unknown consumption, so it blocks no new shield.
+//! which reads Platform and scans before it takes that lock. Under
+//! it, it reads again only a partly used lock: this one, or another payment's
+//! like it. A used lock no step settles is marked of unknown consumption, so it
+//! blocks no new shield.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,9 +33,10 @@ use platform_wallet::wallet::shielded::{
 };
 
 use super::errors::PlatformError;
+use super::registration_flow::LockInfo;
 use super::shielded_pool::{self as pool, PassOutcome, ShieldedLib};
 use super::unfinished_auto::{KindChecks, PACE};
-use super::unfinished_locks::{LockKindId, Mark, SpentRead, record};
+use super::unfinished_locks::{LockKindId, Mark, SpentRead, record, remaining_of};
 use super::unfinished_shields::read_spent;
 use crate::{NetworkSession, PlatformChange, WalletId};
 
@@ -255,6 +258,12 @@ async fn payment(
         return Ok(Shown::Unscanned);
     };
     let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
+    let before = kept_before(session, wallet, at.txid).await?;
+    let left = remaining_of(session, wallet, LockKindId::Shielded).await;
+    let left = left.unwrap_or_else(|error| {
+        tracing::warn!(%wallet, %error, "what is left of partly used locks could not be read");
+        HashMap::new()
+    });
     let mut alike = Alike::default();
     for lock in &locks {
         let txid = lock.outpoint.txid;
@@ -263,6 +272,7 @@ async fn payment(
             && !named.contains(&txid)
             && (pool::payment_recipient(session, wallet, txid).await?)
                 .is_some_and(|other| other.to_raw_bytes() == to)
+            && (before.is_none() || !made_no_note(lib, lock, &left).await)
         {
             match settled.contains(&txid) {
                 true => {
@@ -273,7 +283,6 @@ async fn payment(
             }
         }
     }
-    let before = kept_before(session, wallet, at.txid).await?;
     let read = tokio::time::timeout(NOTES_WAIT, async {
         // First: a pass may end between two reads, and a payment it found
         // must not count without a note that came back with it.
@@ -299,8 +308,30 @@ async fn payment(
     Ok(Shown::Arrived)
 }
 
+/// Whether the payment by `lock` made no note of what it was to deliver:
+/// Platform proved a rest of the lock (`left`), and proves it used up now. In
+/// Platform at 5ababe452b, rs-drive's `action_convert_to_operations/shielded/
+/// shield_from_asset_lock_transition.rs`, versions 0 (`:43`) and 1 (`:109`), a
+/// shield that executes leaves no rest and adds its note in the same batch. So
+/// none had executed when a rest was proved, and one of that rest delivers
+/// less, at that version's fees.
+async fn made_no_note(
+    lib: &impl ShieldedLib,
+    lock: &LockInfo,
+    left: &HashMap<OutPoint, u64>,
+) -> bool {
+    let whole = lock.amount.saturating_mul(CREDITS_PER_DUFF);
+    if !(left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left)) {
+        return false;
+    }
+    let read = tokio::time::timeout(NOTES_WAIT, lib.spent(lock.outpoint)).await;
+    read == Ok(SpentRead::Consumed)
+}
+
 /// This install's payments of one amount to one recipient whose note is not
-/// known.
+/// known, but for those that made none ([`made_no_note`]); all of them where
+/// the notes from before the one looked at were not kept, as their number then
+/// has to match.
 #[derive(Default)]
 pub(super) struct Alike {
     pub(super) open: usize,

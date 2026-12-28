@@ -5059,6 +5059,19 @@ fn a_used_payment_holds_up_no_other_to_its_address() {
     assert_eq!(pending_of(&fx, &lib), open);
 }
 
+/// Takes away what was kept of the notes from before the payment by `txid`.
+async fn forget_before(s: &NetworkSession, wallet: crate::WalletId, txid: Txid) {
+    let step = s.leases.shield_payment_step(wallet, txid);
+    let key = crate::platform::shield_used::before_key(&step.unwrap().unwrap());
+    let scope = format!("shield-dispatch:{wallet}");
+    s.appdb_op(move |db| {
+        assert!(db.setting(&scope, &key)?.is_some(), "set up");
+        db.set_setting_durable(&scope, &key, None)
+    })
+    .await
+    .unwrap();
+}
+
 /// A payment proved before it, its note there but not named, holds up no
 /// used payment, whether or not the notes from before the proved one were
 /// kept: the used one settles by the first new note.
@@ -5075,15 +5088,7 @@ fn a_used_payment_after_a_proved_one_settles_by_its_own_note() {
         if !kept {
             let wallet = fx.wallet;
             run(&fx, &lib, move |s, _| async move {
-                let step = s.leases.shield_payment_step(wallet, proved.txid);
-                let key = crate::platform::shield_used::before_key(&step.unwrap().unwrap());
-                let scope = format!("shield-dispatch:{wallet}");
-                s.appdb_op(move |db| {
-                    assert!(db.setting(&scope, &key)?.is_some(), "set up");
-                    db.set_setting_durable(&scope, &key, None)
-                })
-                .await
-                .unwrap();
+                forget_before(&s, wallet, proved.txid).await;
             });
         }
         add(proved, 1);
@@ -5097,6 +5102,115 @@ fn a_used_payment_after_a_proved_one_settles_by_its_own_note() {
         let linked = lib.linked.lock().unwrap();
         assert_eq!(linked.last().unwrap().0, at.txid);
         assert_eq!(linked.last().unwrap().1.note_cmxs, [[2; 32]]);
+    }
+}
+
+/// A payment Platform refused after a penalty made no note: once the rest of
+/// its lock is used up, it holds up no other like it. It still counts while
+/// that rest is there, where either is not proved, and where the notes from
+/// before the open payment were not kept.
+#[test]
+fn a_payment_that_was_partly_used_accounts_for_no_note() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Rest {
+        /// Kept as proved, in credits short of the whole lock.
+        Short(u64),
+        Zero,
+        None,
+        Unreadable,
+        OfAnother,
+    }
+    const PENALTY: u64 = 1_000_000;
+    let left = Some(SpentRead::Remaining { credits: 1 });
+    let used_up = Some(SpentRead::Consumed);
+    for (rest, now, settled, listed, counts) in [
+        // Recovered, and used up by something else.
+        (Rest::Short(PENALTY), used_up, true, true, false),
+        (Rest::Short(PENALTY), used_up, false, true, false),
+        (Rest::Short(PENALTY), used_up, true, false, true),
+        (Rest::Short(PENALTY), left, false, true, true),
+        (Rest::Short(PENALTY), left, true, true, true),
+        (
+            Rest::Short(PENALTY),
+            Some(SpentRead::Unread),
+            true,
+            true,
+            true,
+        ),
+        (Rest::Short(PENALTY), None, true, true, true),
+        (Rest::Short(0), used_up, true, true, true),
+        (Rest::Zero, used_up, true, true, true),
+        (Rest::None, used_up, true, true, true),
+        (Rest::Unreadable, used_up, true, true, true),
+        (Rest::OfAnother, used_up, true, true, true),
+    ] {
+        let case = (rest, now, settled, listed);
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let add = |at: OutPoint, cmx: u8| {
+            let note = delivered(&lib, at, cmx);
+            lib.sent.lock().unwrap().push(note);
+        };
+        let probe = used_payment(&fx, &lib);
+        let whole = {
+            let funded = lib.funded.lock().unwrap();
+            funded.iter().find(|l| l.outpoint == probe).unwrap().amount * 1_000
+        };
+        add(probe, 1);
+        checked_open(&fx, &lib, &Arc::default());
+        assert!(pending_of(&fx, &lib).is_empty(), "set up");
+
+        let (refused, open) = (used_payment(&fx, &lib), used_payment(&fx, &lib));
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, lib| async move {
+            let kept =
+                |at, credits| record_remaining(&s, wallet, LockKindId::Shielded, at, credits);
+            match rest {
+                Rest::Short(by) => kept(refused, whole - by).await,
+                Rest::Zero => kept(refused, 0).await,
+                Rest::OfAnother => kept(probe, whole - PENALTY).await,
+                Rest::Unreadable => {
+                    kept(refused, whole - PENALTY).await;
+                    let key = format!("recovery.shield.remaining.{refused}");
+                    let scope = dw_appdb::local_scope(&wallet.to_string());
+                    s.appdb_op(move |db| {
+                        assert!(db.setting(&scope, &key)?.is_some(), "set up");
+                        db.set_setting_durable(&scope, &key, Some("?"))
+                    })
+                    .await
+                    .unwrap();
+                }
+                Rest::None => {}
+            }
+            if settled {
+                ShieldedLib::settle(&*lib, refused.txid).await.unwrap();
+            }
+            if !listed {
+                forget_before(&s, wallet, open.txid).await;
+            }
+        });
+        match now {
+            Some(now) => lib.spent_reads.lock().unwrap().insert(refused, now),
+            None => lib.spent_reads.lock().unwrap().remove(&refused),
+        };
+        let look = || {
+            let wallet = fx.wallet;
+            run(&fx, &lib, move |s, lib| async move {
+                use crate::platform::shield_used::{Scan, check};
+                check(&s, wallet, &*lib, open, Scan::Now).await.1
+            })
+        };
+        assert!(!look(), "no note at all: {case:?}");
+        // A shield of the rest delivers less than either payment.
+        let mut less = delivered(&lib, open, 2);
+        less.value -= PENALTY;
+        lib.sent.lock().unwrap().push(less);
+        assert!(!look(), "a note of less: {case:?}");
+        add(open, 3);
+        assert_eq!(look(), !counts, "{case:?}");
+        add(open, 4);
+        assert!(look(), "a note for each: {case:?}");
     }
 }
 
