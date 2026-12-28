@@ -919,6 +919,8 @@ export function PayFooter({
   offer,
   reviewLabel,
   form = "address",
+  above,
+  heldBy,
 }: {
   reviewLabel?: string;
   /** Which form this is, for what an incomplete one still needs. */
@@ -937,14 +939,20 @@ export function PayFooter({
   shown: Shown;
   ready: boolean;
   reviewRef: Ref<HTMLButtonElement>;
+  /** What has to be answered before Review, on a row of its own above it. */
+  above?: ReactNode;
+  /** The id of the text in `above` that says why Review waits, while it does. */
+  heldBy?: string;
 }) {
   const t = useT();
   const fiat = usePhoneFiat(shown.phone);
   const waiting = incomplete ? incompleteText(form) : t("pay.checking");
   return (
     <div className="pay-footer" data-testid="pay-footer">
+      {above}
       <div className="pay-footer-text" aria-live="polite">
-        {problem ? (
+        {/* A phone has no room for the fee beside what is asked first. */}
+        {shown.phone && heldBy && !problem ? null : problem ? (
           <>
             <span className="form-problem" id="pay-reason" data-testid="pay-problem">
               {problem}
@@ -981,7 +989,7 @@ export function PayFooter({
           </span>
         ) : null}
       </div>
-      <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} why={problem ?? waiting} whyId="pay-reason">
+      <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} aria-describedby={heldBy} why={problem ?? (heldBy ? null : waiting)} whyId="pay-reason">
         {reviewLabel ?? t("pay.form.review")}
       </DashButton>
     </div>

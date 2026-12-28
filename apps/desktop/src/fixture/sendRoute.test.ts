@@ -203,7 +203,9 @@ describe("fixture coin control to a Shielded address", () => {
     const pay = async (payee: typeof alice | null) => {
       const quote = await backend.shieldPaymentQuote(W, TO, AMOUNT, null);
       const grant = (await backend.authorize({ kind: "shieldPayment", maxDuffs: quote.totalDuffs, plan: quote.paymentPlan! }, W, passphrase)).id;
-      return backend.shieldPayment(W, TO, AMOUNT, grant, null, payee);
+      // Of each earlier one to that address the user was warned.
+      const open = fixture.world.pending.shielded!.pendingShields.map((p) => p.txid);
+      return backend.shieldPayment(W, TO, AMOUNT, grant, null, payee, open);
     };
     const pool = fixture.world.pending.shielded!;
     pool.shield = "checking";

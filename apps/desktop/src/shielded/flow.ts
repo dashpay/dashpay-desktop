@@ -6,7 +6,7 @@
 // applied is finished with `resume`. One flow per wallet, kept while the app runs, so the sheet can
 // close while the call runs and reopen to its result (as withdraw does).
 
-import { earlierText, openPaymentTo, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
+import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
 import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES } from "../api/pending";
@@ -39,7 +39,7 @@ export type ShieldedRequest =
   /** `all`: a Core Max, everything in the Dash wallet's account 0 with the fee out of it (`duffs`
    * is what its quote said the lock would be). */
   | { kind: "add"; duffs: number; all?: boolean }
-  | { kind: "send"; tip?: TipRecipient; credits: string; to: string; memo: string | null }
+  | { kind: "send"; tip?: TipRecipient; credits: string; to: string; memo: string | null; acceptEarlier?: string[] }
   /** `to`: the Dash address Pay sends to; without it, the wallet's next receive address (Transfer). */
   | { kind: "out"; credits: string; to?: string }
   | { kind: "toPlatform"; credits: string }
@@ -380,6 +380,11 @@ function errorLike(e: unknown): { code: string; data: Record<string, unknown> | 
 /** Whether `e` is the app error `code`. */
 export const isCode = (e: unknown, code: string): boolean => errorLike(e)?.code === code;
 
+/** The engine refused a payment for an earlier one to the same person: nothing was sent. Its review is to be shown
+ * again, with what the user has yet to answer for, or to be warned of, in it. */
+export const refusedForEarlier = (e: unknown): boolean =>
+  [SHIELDED_CODES.earlierOpen, SHIELDED_CODES.earlierUnconfirmed, SHIELDED_CODES.earlierArrived, SHIELDED_CODES.earlierUnchecked].some((c) => isCode(e, c));
+
 /** Why the Shielded store stays closed this session (`shielded.store_closed`): the engine's reasons;
  * one it does not name reads as `failed`. */
 export type ShieldedClosedReason = "in_use" | "damaged" | "failed" | "no_upgrade_copy";
@@ -422,7 +427,7 @@ function willBeSentText(data: Record<string, unknown> | null): string {
  * one move takes say only what to do. */
 export function shieldedErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, kind?: ShieldedKind, wait: boolean | ShieldedWait | null = false, max = false, spendsOff = false, brief = false): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
-  if (e instanceof TipPending) return earlierText(e.used);
+  if (e instanceof TipPending) return t("dashpay.tips.spendPending");
   if (e instanceof ShieldedMoveStopped) return BigInt(e.left) > 0n ? t("transfer.shielded.error.movedPart", { moved: credits(e.moved), left: credits(e.left) }) : t("transfer.shielded.error.movedOnly", { moved: credits(e.moved) });
   const held = platformHoldText(e);
   if (held) return held;
@@ -458,6 +463,14 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return SHIELDED_COPY.unrecorded.refused;
     case SHIELDED_CODES.tipPending:
       return t("dashpay.tips.spendPending");
+    case SHIELDED_CODES.earlierOpen:
+      return t("pay.earlier.reviewAgain");
+    case SHIELDED_CODES.earlierUnconfirmed:
+      return t("pay.earlier.unconfirmedAgain");
+    case SHIELDED_CODES.earlierArrived:
+      return t("pay.earlier.arrivedAfterAll");
+    case SHIELDED_CODES.earlierUnchecked:
+      return t("pay.earlier.unchecked");
     case SHIELDED_CODES.spendRefused:
       return t("transfer.shielded.error.spendRefused");
     case SHIELDED_CODES.storeClosed:
@@ -899,8 +912,8 @@ export class ShieldedFlow extends Model {
       const got = await this.grants.withGrant(purpose, this.walletId, async (g: AuthGrant) => {
         if (request.kind === "send" && request.tip) {
           await verifyTip(this.api, this.walletId, request.tip, request.to);
-          // The engine refuses while a Shielded spend may still go through; an open Dash wallet payment to them is read here.
-          await verifyNoEarlier(this.api, this.walletId, request.to, openPaymentTo);
+          // The engine refuses while an earlier payment to them stands in the way; one whose recipient can't be read is read here.
+          await verifyNoEarlier(this.api, this.walletId, lostRecipient);
         }
         ran = true;
         if (request.kind === "add") sent = shieldSending(this.walletId, this.optimisticMove?.deltaDuffs ?? request.duffs);
@@ -987,7 +1000,7 @@ export class ShieldedFlow extends Model {
       case "resume":
         return { kind: "shield", outcome: await this.api.resumeShield(this.walletId, r.txid, grant) };
       case "send":
-        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? { identity: r.tip.identity, username: r.tip.username } : null) };
+        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? { identity: r.tip.identity, username: r.tip.username } : null, r.acceptEarlier ?? []) };
       case "out":
         // Pay's send to a Dash address is one transition; Transfer's move to the wallet's own takes as many as it needs.
         if (r.to) return { kind: "spend", outcome: await this.api.unshieldToCore(this.walletId, r.credits, r.to, grant, confirmUnrecorded, this.progressId, "own") };

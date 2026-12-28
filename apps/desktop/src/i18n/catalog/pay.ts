@@ -195,6 +195,47 @@ export const pay = {
     platform: "A Dash Platform address can't be added to a payment. Send to it on its own.",
     shielded: "A shielded address can't be one of several recipients. Send to it on its own.",
   },
+  /** An earlier payment from the Dash wallet to the same person's Shielded address, with no result yet. */
+  earlier: {
+    /** While the network is asked about it. */
+    checking: "Checking your earlier payment…",
+    /** Its Dash was used and nothing shows that it arrived. Never say that it failed: only they can tell. */
+    ask: "Did {name} get your earlier payment of {amount}? The app can't tell, so ask them first. If they did, paying again pays them twice.",
+    askAddress: "Did your earlier payment of {amount} to this address arrive? The app can't tell, so ask the recipient first. If it did, paying again pays them twice.",
+    askNoAmount: "Did {name} get your earlier payment? The app can't tell, so ask them first. If they did, paying again pays them twice.",
+    askAddressNoAmount: "Did your earlier payment to this address arrive? The app can't tell, so ask the recipient first. If it did, paying again pays them twice.",
+    arrived: "It arrived",
+    notArrived: "It didn't arrive",
+    /** In the payment's details and the transfers, once answered; `change` opens the two answers again. */
+    saidArrived: "You said it arrived.",
+    saidNotArrived: "You said it didn't arrive.",
+    change: "Change answer",
+    /** The answer was not needed: its arrival showed meanwhile. */
+    shown: "Your earlier payment of {amount} arrived.",
+    /** The user had said it didn't. */
+    arrivedAfterAll: "Your earlier payment arrived after all, so this one wasn't sent.",
+    unchecked: "Couldn't check the earlier payment just now. Try again.",
+    /** It may still go through, and only finishing it ends the wait. */
+    finish: "Your earlier payment of {amount} to {name} may still go through. Finish it before you pay them again.",
+    finishGo: "Finish payment",
+    syncing: "The wallet is still syncing, so it can't check your earlier payment to {name} yet. Try again once it has finished.",
+    /** It may still go through, and the user may pay all the same. Titled "An earlier payment may still go through". */
+    warn: "Your earlier payment of {amount} to {name} may still go through. If you pay again, they could get both.",
+    warnAddress: "Your earlier payment of {amount} to this address may still go through. If you pay again, the recipient could get both.",
+    warnNoAmount: "An earlier payment to {name} may still go through. If you pay again, they could get both.",
+    warnAddressNoAmount: "An earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+    warnSeveral: {
+      one: "Your earlier payment to {name} may still go through. If you pay again, they could get both.",
+      other: "Your {count} earlier payments to {name} may still go through. If you pay again, they could get all of them.",
+    },
+    warnSeveralAddress: {
+      one: "Your earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+      other: "Your {count} earlier payments to this address may still go through. If you pay again, the recipient could get all of them.",
+    },
+    /** The engine refused the new payment, the approval not used: what it found of an earlier one to them. */
+    reviewAgain: "An earlier payment may still go through. Review this payment again before sending.",
+    unconfirmedAgain: "The app can't tell if an earlier payment arrived. Review this payment again before sending.",
+  },
   duplicate: {
     title: "Duplicate address",
     text: "You're paying the same address twice. Continue?",

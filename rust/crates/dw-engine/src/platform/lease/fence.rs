@@ -1513,12 +1513,23 @@ impl FenceState {
         })
     }
 
-    /// [`LeaseTable::shield_payment_order`].
-    pub(super) fn shield_payment_order(&self, wallet: WalletId) -> HashMap<Txid, u64> {
-        (self.signed_locks.iter())
+    pub(super) fn shield_payments(
+        &self,
+        wallet: WalletId,
+    ) -> Vec<super::mode_b::ShieldPaymentLock> {
+        let mut out: Vec<_> = (self.signed_locks.iter())
             .filter(|((owner, step), _)| *owner == wallet && step.starts_with("shield/pay-"))
-            .flat_map(|(_, locks)| locks.iter().map(|l| (l.txid, l.seq)))
-            .collect()
+            .flat_map(|((_, step), locks)| {
+                locks.iter().map(|lock| super::mode_b::ShieldPaymentLock {
+                    step: step.clone(),
+                    txid: lock.txid,
+                    seq: lock.seq,
+                    at: lock.at,
+                })
+            })
+            .collect();
+        out.sort_by_key(|p| p.seq);
+        out
     }
 
     /// The asset locks the calls of funding `step` signed (§2a.6).
@@ -2429,6 +2440,7 @@ impl LeaseTable {
                             .collect(),
                         durable: true,
                         seq: l.seq,
+                        at: l.at,
                     });
             }
             for t in calls.tombstones {
@@ -4233,11 +4245,13 @@ impl LeaseTable {
                             .map(|l| l.seq)
                             .max()
                             .unwrap_or_default();
+                    let at = crate::events::unix_now();
                     let signed = SignedLock {
                         txid: lock.txid,
                         inputs: lock.inputs.clone(),
                         durable: false,
                         seq,
+                        at,
                     };
                     let known = i
                         .fence

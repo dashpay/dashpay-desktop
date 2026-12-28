@@ -49,7 +49,7 @@ const NOTES_WAIT: Duration = Duration::from_secs(5);
 
 /// The mark, in the wallet's shield dispatch scope, of a payment whose lock
 /// Platform proved used and whose recipient is not known to be paid.
-fn used_key(txid: Txid) -> String {
+pub(super) fn used_key(txid: Txid) -> String {
     format!("used:{txid}")
 }
 
@@ -137,7 +137,8 @@ pub(super) async fn check(
     scan: Scan,
 ) -> (SpentRead, bool) {
     let read = read_spent(session, wallet, lib, at).await;
-    let settled = read == SpentRead::Consumed && settle(session, wallet, lib, at, scan).await;
+    let settled =
+        read == SpentRead::Consumed && settle(session, wallet, lib, at, scan).await == Some(true);
     (read, settled)
 }
 
@@ -160,16 +161,16 @@ async fn payee(
 }
 
 /// Settles the lock at `at`, which Platform proved used; whether it is
-/// settled now.
-async fn settle(
+/// settled now, `None` where that could not be told.
+pub(super) async fn settle(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl ShieldedLib,
     at: OutPoint,
     scan: Scan,
-) -> bool {
+) -> Option<bool> {
     let settled = settled(session, wallet, lib, at, scan).await;
-    if !settled {
+    if settled != Some(true) {
         lib.mark_unknown(at.txid).await;
     }
     settled
@@ -181,7 +182,7 @@ async fn settled(
     lib: &impl ShieldedLib,
     at: OutPoint,
     scan: Scan,
-) -> bool {
+) -> Option<bool> {
     let shown = match payee(session, wallet, lib, at).await {
         Ok(None) => Ok(Shown::Arrived),
         Ok(Some(to)) => payment(session, wallet, lib, at, to, scan).await,
@@ -192,7 +193,7 @@ async fn settled(
         Shown::Unscanned
     });
     if shown == Shown::Unscanned {
-        return false;
+        return None;
     }
     if shown == Shown::Nothing {
         tracing::warn!(%at, "a payment's lock is used, and nothing shows its recipient was paid");
@@ -205,15 +206,15 @@ async fn settled(
         if let Err(error) = mark {
             tracing::warn!(%at, %error, "a payment's used lock could not be marked");
         }
-        return false;
+        return Some(false);
     }
     if let Err(error) = lib.settle(at.txid).await {
         tracing::warn!(%at, %error, "could not record a used shield lock settled");
-        return false;
+        return None;
     }
     record(session, wallet, LockKindId::Shielded, Mark::Settled, at).await;
     tracing::info!(%at, "a shield lock Platform proved used is settled");
-    true
+    Some(true)
 }
 
 /// What a scan of the pool shows of a used lock's payment.
@@ -272,13 +273,18 @@ async fn payment(
     let mut alike = Alike::default();
     for lock in &locks {
         let txid = lock.outpoint.txid;
-        if lock.amount == amount
-            && order.contains_key(&txid)
-            && !named.contains(&txid)
-            && (pool::payment_recipient(session, wallet, txid).await?)
-                .is_some_and(|other| other.to_raw_bytes() == to)
-            && (before.is_none() || !made_no_note(lib, lock, &left).await)
-        {
+        if lock.amount != amount || !order.contains_key(&txid) || named.contains(&txid) {
+            continue;
+        }
+        // One whose recipient is no longer known may have been theirs. It
+        // counts as theirs, but where only the number of notes can decide,
+        // nothing can.
+        let theirs = match pool::payment_recipient(session, wallet, txid).await {
+            Ok(other) => other.is_some_and(|other| other.to_raw_bytes() == to),
+            Err(_) if before.is_none() => return Ok(Shown::Nothing),
+            Err(_) => true,
+        };
+        if theirs && (before.is_none() || !made_no_note(lib, lock, &left).await) {
             if !settled.contains(&txid) {
                 alike.open += 1;
             } else if before.is_none() || signed_after(&order, txid, at.txid) {
@@ -551,7 +557,7 @@ pub(super) async fn check_next(
     let due = open(lib).await;
     if due.contains(&at) {
         let settled = match read {
-            SpentRead::Consumed => settle(session, wallet, lib, at, scan).await,
+            SpentRead::Consumed => settle(session, wallet, lib, at, scan).await == Some(true),
             // Read again to be kept: under the lock, as its recover runs.
             SpentRead::Remaining { .. } => check(session, wallet, lib, at, Scan::Later).await.1,
             SpentRead::Unspent | SpentRead::Unread => false,

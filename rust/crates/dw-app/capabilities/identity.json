@@ -97,6 +97,8 @@
     "allow-shield-mixed-coins",
     "allow-stuck-shield-fundings",
     "allow-resume-shield",
+    "allow-earlier-payments",
+    "allow-answer-earlier-payment",
     "allow-shielded-send-quote",
     "allow-shielded-send",
     "allow-unshield-quote",

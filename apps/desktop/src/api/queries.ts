@@ -5,7 +5,7 @@ import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, hashKey } from "@tanstack/react-query";
-import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -76,6 +76,9 @@ export const keys = {
   shieldedAddress: (walletId: string) => ["dashpay", "shielded", "address", walletId] as const,
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
+  // Not under "dashpay": a look may ask the network, which not every signal must repeat.
+  earlierPaymentsOf: (walletId: string) => ["earlierPayments", walletId] as const,
+  earlierPayments: (walletId: string, to: string, identity: string | null, open: string) => ["earlierPayments", walletId, to, identity, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
   unfinishedTransfersAll: ["dashpay", "unfinished"] as const,
   shieldedQuote: (walletId: string, request: string) => ["shieldedQuote", walletId, request] as const,
@@ -522,6 +525,25 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
   });
 }
 
+/** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one; none
+ * while `to` is `null`. Looked at again when one of the wallet's open payments comes, goes or changes. */
+export function useEarlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null) {
+  const b = useBackend();
+  const status = useShieldedStatus(walletId, false, to !== null);
+  const open = (status.data?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, open);
+  return useQuery({
+    queryKey: key,
+    // What the same person's look said before, while the next one runs.
+    placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
+    queryFn: () => b.earlierPayments(walletId, to!, payee),
+    enabled: to !== null && status.data?.active === true,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+  });
+}
+
 /** The latest Shielded sync read of each kind and wallet, with when it was taken (ms): a read answered
  * after a move may have been taken before it. Kept beside the query data, which TanStack shares. */
 export type SyncReadAt = { takenAt: number; syncing: boolean; lastPassFailed: boolean };
@@ -688,7 +710,8 @@ export function useShieldedMoves(walletId: string) {
 export function useShieldedQuote(walletId: string, request: ShieldedRequest | null) {
   const b = useBackend();
   return useQuery({
-    queryKey: keys.shieldedQuote(walletId, JSON.stringify(request)),
+    // The earlier payments a send was warned of change nothing it costs: its review shares the form's quote.
+    queryKey: keys.shieldedQuote(walletId, JSON.stringify(request?.kind === "send" ? { ...request, acceptEarlier: undefined } : request)),
     queryFn: async (): Promise<ShieldedQuoteView> => {
       switch (request?.kind) {
         case "add": {

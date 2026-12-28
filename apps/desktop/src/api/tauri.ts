@@ -219,7 +219,9 @@ export class IpcBackend implements Backend {
   shieldedNewAddress = (...a: Parameters<typeof cmd.shieldedNewAddress>) => orUnavailable(cmd.shieldedNewAddress(...a));
   shieldQuote = (...a: Parameters<typeof cmd.shieldQuote>) => orUnavailable(cmd.shieldQuote(...a));
   shieldPaymentQuote = cmd.shieldPaymentQuote;
-  shieldPayment = cmd.shieldPayment;
+  shieldPayment: Backend["shieldPayment"] = (walletId, to, duffs, grant, coins, payee, accept = []) => cmd.shieldPayment(walletId, to, duffs, grant, coins, payee, accept);
+  earlierPayments = (...a: Parameters<typeof cmd.earlierPayments>) => orUnavailable(cmd.earlierPayments(...a));
+  answerEarlierPayment = (...a: Parameters<typeof cmd.answerEarlierPayment>) => orUnavailable(cmd.answerEarlierPayment(...a));
   shieldFromCore: Backend["shieldFromCore"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.shieldFromCore(walletId, amount, grant, progressId ?? null));
   resumeShield = (...a: Parameters<typeof cmd.resumeShield>) => orUnavailable(cmd.resumeShield(...a));
   unfinishedTransfers = (walletId: string) => orAbsent(cmd.unfinishedTransfers(walletId));
@@ -227,7 +229,7 @@ export class IpcBackend implements Backend {
   recoverTransferQuote = (...a: Parameters<typeof cmd.recoverTransferQuote>) => orUnavailable(cmd.recoverTransferQuote(...a));
   recoverTransfer = (...a: Parameters<typeof cmd.recoverTransfer>) => orUnavailable(cmd.recoverTransfer(...a));
   shieldedSendQuote = (...a: Parameters<typeof cmd.shieldedSendQuote>) => orUnavailable(cmd.shieldedSendQuote(...a));
-  shieldedSend: Backend["shieldedSend"] = (wallet, to, credits, memo, grant, confirm, tip = null) => orUnavailable(cmd.shieldedSend(wallet, to, credits, memo, grant, confirm, tip));
+  shieldedSend: Backend["shieldedSend"] = (wallet, to, credits, memo, grant, confirm, tip = null, accept = []) => orUnavailable(cmd.shieldedSend(wallet, to, credits, memo, grant, confirm, tip, accept));
   unshieldQuote = (...a: Parameters<typeof cmd.unshieldQuote>) => orUnavailable(cmd.unshieldQuote(...a));
   unshieldToCore: Backend["unshieldToCore"] = (walletId, credits, to, grant, confirmed, progressId, purpose) => orUnavailable(cmd.unshieldToCore(walletId, credits, to, grant, confirmed, progressId ?? null, purpose ?? null));
   unshieldToPlatformQuote = (...a: Parameters<typeof cmd.unshieldToPlatformQuote>) => orUnavailable(cmd.unshieldToPlatformQuote(...a));

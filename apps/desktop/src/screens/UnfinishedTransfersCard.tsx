@@ -80,10 +80,10 @@ const ATTENTION = {
 const asksAttention = (p: PendingTransfer): p is PendingTransfer & { state: keyof typeof ATTENTION } => p.state === "failed" || p.state === "checking" || p.state === "late";
 
 /** A name in a sentence: isolated, so a right-to-left language keeps its `@` in place. */
-const nameIn = (name: string) => <bdi className="verbatim" dir="ltr">{name}</bdi>;
+export const nameIn = (name: string) => <bdi className="verbatim" dir="ltr">{name}</bdi>;
 
 /** What to do about a payment nothing confirms, for `who` it names, or the recipient of an address. */
-export const unconfirmedAdvice = (tr: ReturnType<typeof useT>, name: string | undefined): ReactNode =>
+const unconfirmedAdvice = (tr: ReturnType<typeof useT>, name: string | undefined): ReactNode =>
   name ? tr.rich("transfer.pending.unconfirmed.advice", { name: nameIn(name) }) : tr("transfer.pending.unconfirmed.adviceAddress");
 
 function useFlows(walletId: string) {
@@ -208,6 +208,23 @@ async function visibleFinish(p: PendingTransfer, shielded: ShieldedFlow, fund: P
   return fund.outcome ? { kind: "ran", outcome: fund.outcome } : null;
 }
 
+/** The user's Finish of the open payment `txid` from another screen that hosts the Shielded sheet, and why it
+ * can't run now. */
+export function useFinishPayment(walletId: string, network: NetworkInfo) {
+  const { shielded, fund, finisher, transfers } = usePending(walletId);
+  const fmt = useFormats(network);
+  const syncing = shieldedWaitText(useShieldedStatus(walletId).data);
+  const keyless = useKeyless(walletId);
+  const of = (txid: string) => transfers.find((p) => p.kind === "shielded" && p.txid === txid);
+  return {
+    why: (txid: string) => (of(txid) ? finishWhy("shielded", shielded, fund, syncing, keyless) : t("pay.earlier.checking")),
+    run: (txid: string) => {
+      const p = of(txid);
+      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, shielded, fund, pendingWords(p, fmt.duffs)));
+    },
+  };
+}
+
 /** A balance's sheet: what is on its way to it, with Finish where only the user can finish it. */
 export function PendingTransfersPart({ walletId, network, pool, onFinishing }: { walletId: string; network: NetworkInfo; pool: Pool; onFinishing: () => void }) {
   const compact = useCompact();
@@ -223,7 +240,8 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   const keyless = useKeyless(walletId);
   const [details, setDetails] = useState(false);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
-  const own = transfers.filter((p) => p.kind === pool && !asksAttention(p));
+  // One the user said arrived is listed no more, unless they correct that in its details.
+  const own = transfers.filter((p) => p.kind === pool && !asksAttention(p) && !p.said?.arrived);
   const view = pendingView(restored, model.state, pool, errorText);
   if (own.length === 0 && !view) return null;
   // A restore's lock with a recovery plan pays its leftover to this wallet: the user confirms that first.
@@ -277,7 +295,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
             )}
             {p.state === "unconfirmed" && (
               <span className="pending-transfer-unconfirmed" data-testid="pending-unconfirmed-note">
-                <strong>{t("transfer.pending.unconfirmed.status")}</strong> {unconfirmedAdvice(tr, recipientName(p))}
+                <strong>{t("transfer.pending.unconfirmed.status")}</strong> {p.said ? tr("pay.earlier.saidNotArrived") : unconfirmedAdvice(tr, recipientName(p))}
               </span>
             )}
           </p>
@@ -406,7 +424,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   const lines: AttentionLine[] = [];
   const syncing = shieldedWaitText(s);
   for (const p of transfers) {
-    if (p.state === "unconfirmed" && !paymentLineHidden(walletId, p.txid)) {
+    if (p.state === "unconfirmed" && !p.said && !paymentLineHidden(walletId, p.txid)) {
       const [name, amount] = [recipientName(p), amountOf(p.duffs)];
       lines.push({
         key: `unconfirmed:${p.txid}`,

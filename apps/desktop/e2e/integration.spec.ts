@@ -244,7 +244,7 @@ test.describe("a payment whose Dash was used, with no sign that it arrived", () 
     await page.getByTestId("pending-unconfirmed-action").nth(0).click();
     await expect(page.getByTestId("pending-unconfirmed")).toHaveCount(1);
     await page.locator(`[data-txid="${"c0ffee05".repeat(8)}"]`).first().click();
-    await expect(page.getByTestId("tx-detail-unconfirmed")).toHaveText("The Dash was used, so don't pay again before asking @bob if it arrived.");
+    await expect(page.getByTestId("tx-detail-unconfirmed")).toContainText(/Did @bob get your earlier payment of 0\.50* tDASH\?/);
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Not confirmed");
   });
 });

@@ -1002,6 +1002,11 @@
   text-align: center;
 }
 
+/* What an earlier payment asks takes the fee's place, and its room. */
+[data-layout="compact"] .pay-panel > .pay-footer > .earlier-payment + .pay-footer-text:empty {
+  display: none;
+}
+
 [data-layout="compact"] .pay-panel > .pay-footer .pay-footer-sum {
   display: flex;
   flex-wrap: wrap;

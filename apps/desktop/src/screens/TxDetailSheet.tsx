@@ -31,8 +31,7 @@ import { useShieldLocks } from "../history/shieldLocks";
 import { usePayoutNames } from "../history/payoutNames";
 import { recordUnreadableText, unreadableWallet } from "../history/recordUnreadable";
 import { contactListQuery, useContactsOwner } from "../contacts/queries";
-import { tipName } from "../dashpay/tips";
-import { unconfirmedAdvice } from "./UnfinishedTransfersCard";
+import { EarlierAnswer } from "./pay/EarlierPayment";
 import { importLegacyNotes, legacyNote, noteFits, forgetLegacyNote, MAX_NOTE_CHARS } from "../history/notes";
 import { defaultTaxClass, TAX_CATEGORIES, taxClassTitle, txNotesKey, useTxNotes } from "../history/taxCategory";
 import { FiatLine, timeText, useFiat } from "../fiat/rates";
@@ -875,11 +874,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
               : droppedLine(d.status.dropped)}
           </p>
         )}
-        {unconfirmed && (
-          <p className="tx-detail-note" data-testid="tx-detail-unconfirmed">
-            {unconfirmedAdvice(t, unconfirmed.recipientUser ? tipName(unconfirmed.recipientUser) : undefined)}
-          </p>
-        )}
+        {unconfirmed && <EarlierAnswer walletId={walletId} payment={unconfirmed} amount={(duffs) => <AmountText text={discreet ? display.masked() : display.exact(duffs)} unitName={unit} glyph={false} />} />}
         <CoinLines walletId={walletId} txid={d.txid} />
         <ExplorerButton txid={d.txid} kind={network.kind} />
       </div>

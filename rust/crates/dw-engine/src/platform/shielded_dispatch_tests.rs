@@ -5309,6 +5309,7 @@ fn a_collected_tip_is_a_receipt_in_main_history() {
                 confirm_unrecorded: true,
                 tip: Some(super::username_payee()),
                 invoice: None,
+                accept_earlier: Vec::new(),
             },
         )
         .await;

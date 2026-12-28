@@ -623,6 +623,81 @@ impl From<ShieldPayee> for engine::ShieldPayee {
     }
 }
 
+/// An earlier payment of the Dash wallet to the person a new one is to, which
+/// stands between them (`earlierPayments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierPayment {
+    pub txid: String,
+    /// Its value, `null` where the wallet has no record of it.
+    pub duffs: Option<u64>,
+    pub state: EarlierState,
+}
+
+/// What an earlier payment asks before a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EarlierState {
+    /// It may still go through, and the user can finish it (`resumeShield`):
+    /// the new one waits until then.
+    Finish,
+    /// It may still go through, and the wallet is still syncing: the new one
+    /// waits until then.
+    Syncing,
+    /// It may still go through: the new one goes once the user was warned
+    /// (`acceptEarlier`).
+    Warn,
+    /// Its Dash was used and nothing shows that it arrived: the user says
+    /// whether it did (`answerEarlierPayment`).
+    Unconfirmed,
+    /// No proved answer in time: try again.
+    Unchecked,
+}
+
+impl From<engine::EarlierPayment> for EarlierPayment {
+    fn from(p: engine::EarlierPayment) -> Self {
+        use engine::EarlierState as State;
+        let engine::EarlierPayment { txid, duffs, state } = p;
+        EarlierPayment {
+            txid,
+            duffs,
+            state: match state {
+                State::Finish => EarlierState::Finish,
+                State::Syncing => EarlierState::Syncing,
+                State::Warn => EarlierState::Warn,
+                State::Unconfirmed => EarlierState::Unconfirmed,
+                State::Unchecked => EarlierState::Unchecked,
+            },
+        }
+    }
+}
+
+/// What the user said of a payment, and when (UNIX seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentAnswer {
+    pub arrived: bool,
+    pub at: u64,
+}
+
+/// What `answerEarlierPayment` came to: `shown`, the payment is shown to have
+/// arrived, whatever was answered; `said`, the answer was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PaymentArrival {
+    Shown,
+    Said,
+}
+
+impl From<engine::PaymentArrival> for PaymentArrival {
+    fn from(a: engine::PaymentArrival) -> Self {
+        match a {
+            engine::PaymentArrival::Shown => Self::Shown,
+            engine::PaymentArrival::Said => Self::Said,
+        }
+    }
+}
+
 /// A Core → Shielded lock not applied yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -659,6 +734,11 @@ pub struct PendingShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub used: Option<bool>,
+    /// What the user last said of a `used` one: its recipient can be paid
+    /// again. It settles nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub said: Option<PaymentAnswer>,
 }
 
 impl From<engine::PendingShield> for PendingShield {
@@ -674,6 +754,7 @@ impl From<engine::PendingShield> for PendingShield {
             pending_dispatch,
             consumption_unknown,
             used,
+            said,
         } = p;
         PendingShield {
             payment_plan: payment_plan.map(hex::encode),
@@ -686,6 +767,10 @@ impl From<engine::PendingShield> for PendingShield {
             pending_dispatch: Some(pending_dispatch.into()),
             consumption_unknown,
             used: used.then_some(true),
+            said: said.map(|s| PaymentAnswer {
+                arrived: s.arrived,
+                at: s.at,
+            }),
         }
     }
 }

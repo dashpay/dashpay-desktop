@@ -1028,6 +1028,24 @@ pub enum ShieldedError {
     UnrecordedSpend,
     #[error("wait for the earlier shielded spend to settle before tipping")]
     TipPending,
+    /// An earlier payment of the Dash wallet to the same person
+    /// (`earlier_payment.rs`), by lock `txid`, may still go through, and the
+    /// user was not warned of it, or can finish it. As every refusal of this
+    /// kind, nothing was signed and the approval stands.
+    #[error("the earlier payment {txid} to them may still go through")]
+    EarlierOpen { txid: String },
+    /// Platform proved the earlier payment's Dash used and nothing shows that
+    /// it arrived: the user says whether it did (`answer_earlier_payment`).
+    #[error("whether the earlier payment {txid} to them arrived is not known")]
+    EarlierUnconfirmed { txid: String },
+    /// The user said that it did not arrive, or was warned of it, and it did.
+    /// Refused until they were shown that (`answer_earlier_payment`), or a
+    /// review no longer names it.
+    #[error("the earlier payment {txid} to them arrived")]
+    EarlierArrived { txid: String },
+    /// Platform or the pool gave no proved answer about it in time.
+    #[error("the earlier payment {txid} to them could not be checked")]
+    EarlierUnchecked { txid: String },
     /// A Shielded token send while an earlier Shielded spend of the wallet
     /// has not settled (its notes held, its signed transition kept to send
     /// again, or its dispatch journaled and not proved): it may still go
@@ -1095,6 +1113,10 @@ impl ShieldedError {
             Self::MoveUnderMinimum { .. } => "shielded.below_minimum",
             Self::UnrecordedSpend => "shielded.unrecorded_spend",
             Self::TipPending => "shielded.tip_pending",
+            Self::EarlierOpen { .. } => "shielded.earlier_open",
+            Self::EarlierUnconfirmed { .. } => "shielded.earlier_unconfirmed",
+            Self::EarlierArrived { .. } => "shielded.earlier_arrived",
+            Self::EarlierUnchecked { .. } => "shielded.earlier_unchecked",
             Self::SpendPending => "shielded.spend_pending",
             Self::SpendRefused => "shielded.spend_refused",
             Self::MixingActive => "shielded.mixing_active",

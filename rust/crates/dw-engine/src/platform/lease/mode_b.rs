@@ -302,6 +302,20 @@ pub(crate) struct SignedLock {
     pub(crate) durable: bool,
     /// Its place among the wallets' signed locks: a later one's is higher.
     pub(crate) seq: u64,
+    /// When it was signed (UNIX seconds).
+    pub(crate) at: u64,
+}
+
+/// A payment of the Dash wallet to a Shielded address: its funding step and
+/// the lock that step signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShieldPaymentLock {
+    pub(crate) step: String,
+    pub(crate) txid: Txid,
+    /// [`SignedLock::seq`].
+    pub(crate) seq: u64,
+    /// [`SignedLock::at`].
+    pub(crate) at: u64,
 }
 
 /// One of Repair's self-spends of a funding step, standing against its
@@ -1565,6 +1579,12 @@ impl LeaseTable {
         })
     }
 
+    /// The wallet's payments to Shielded addresses, oldest first; none until
+    /// the journal is read.
+    pub(crate) fn shield_payments(&self, wallet: WalletId) -> Vec<ShieldPaymentLock> {
+        self.with_j(|inner, _| inner.fence.shield_payments(wallet))
+    }
+
     pub(crate) fn shield_payment_txids(&self, wallet: WalletId) -> Option<HashSet<Txid>> {
         self.with_j(|inner, _| {
             (inner.fence.journal == JournalState::Ready).then(|| {
@@ -1580,8 +1600,15 @@ impl LeaseTable {
     /// the dispatch journal is read.
     pub(crate) fn shield_payment_order(&self, wallet: WalletId) -> Option<HashMap<Txid, u64>> {
         self.with_j(|inner, _| {
-            (inner.fence.journal == JournalState::Ready)
-                .then(|| inner.fence.shield_payment_order(wallet))
+            let order = |p: ShieldPaymentLock| (p.txid, p.seq);
+            (inner.fence.journal == JournalState::Ready).then(|| {
+                inner
+                    .fence
+                    .shield_payments(wallet)
+                    .into_iter()
+                    .map(order)
+                    .collect()
+            })
         })
     }
 
