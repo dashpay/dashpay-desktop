@@ -24,7 +24,7 @@ describe("identity chip (DASHPAY §4, U-01 D1)", () => {
     expect(chipState({ kind: "noIdentity", reason: null }, undefined)).toBeNull();
     expect(chipState({ kind: "noIdentity", reason: "waitingForSync" }, undefined)).toBeNull();
     expect(chipState({ kind: "registering", draft: "1" }, undefined)).toEqual({ kind: "registering", label: null });
-    expect(chipState({ kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null }, alice("alice007"))).toEqual({ kind: "contest", label: "alice" });
+    expect(chipState({ kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] }, alice("alice007"))).toEqual({ kind: "contest", label: "alice" });
     expect(chipState({ kind: "ready", main: "A" }, alice("alice"))).toEqual({ kind: "identity", identity: "A", username: "alice", names: "named" });
     // DashPay starting, or a status that cannot be read: no chip.
     expect(chipState({ kind: "startupIncomplete", startup: "notRun" }, undefined)).toBeNull();

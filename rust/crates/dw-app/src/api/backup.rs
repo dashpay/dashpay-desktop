@@ -12,7 +12,7 @@ use dw_engine::backup::BackupHeader;
 use dw_engine::{
     BackupFailure, BackupInfo, BackupPolicy, CompatFailure, CoreExportFormat,
     CoreMnemonicCompatibility, ExportReport, ExportWarning, ImportReport, KeyMaterial,
-    OpensWith, WalletFileKind,
+    OpensWith, P2pkOmission, WalletFileKind,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -304,6 +304,16 @@ impl KeyMaterialInput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CoreP2pkOmission {
+    Amount {
+        #[ts(type = "number")]
+        duffs: u64,
+    },
+    UnknownAmount,
+}
+
 /// The wallet an import registered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -313,6 +323,7 @@ pub struct CoreImportReport {
     pub labels_not_imported: u32,
     pub keys_not_imported: u32,
     pub scripts_not_imported: u32,
+    pub p2pk_omission: Option<CoreP2pkOmission>,
     /// The seed was derived with Dash Core's BIP39 rules.
     pub core_compat_seed: bool,
 }
@@ -325,6 +336,7 @@ impl From<ImportReport> for CoreImportReport {
             labels_not_imported,
             keys_not_imported,
             scripts_not_imported,
+            p2pk_omission,
             core_compat_seed,
         } = r;
         CoreImportReport {
@@ -333,6 +345,10 @@ impl From<ImportReport> for CoreImportReport {
             labels_not_imported,
             keys_not_imported,
             scripts_not_imported,
+            p2pk_omission: p2pk_omission.map(|omission| match omission {
+                P2pkOmission::Duffs(duffs) => CoreP2pkOmission::Amount { duffs },
+                P2pkOmission::UnknownAmount => CoreP2pkOmission::UnknownAmount,
+            }),
             core_compat_seed,
         }
     }

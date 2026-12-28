@@ -481,6 +481,37 @@ test("IOS-068 R1 / D11: the tally, the deadline and the temporary name; voting i
   await expect(page.getByTestId("voting-info")).toBeVisible();
 });
 
+test("several votes: a card for each, and until then the primary username, not an earlier temporary one", async ({ page }) => {
+  await openProfile(page, "dashpay-contests");
+  await expect(request(page)).toHaveCount(3);
+  for (const [n, label, result] of [
+    [0, "alice", "Results on Mar 17, 2030."],
+    [1, "wonder", "Results on Mar 24, 2030."],
+    [2, "hatter", "We will notify you when voting ends."],
+  ] as const) {
+    const card = request(page).nth(n);
+    await expect(card).toContainText(`Voting – @${label}`);
+    await expect(card).toContainText(result);
+    await expect(card).toContainText("Until then you are @looking-glass.");
+    await expect(card.getByTestId("profile-tally")).toContainText("Votes for you12");
+  }
+});
+
+test("several votes: the username form knows a name in a later one", async ({ page }) => {
+  await openProfile(page, "dashpay-contests");
+  await page.getByTestId("profile-add-username").click();
+  await page.getByTestId("registration-name-field").fill("wonder");
+  await expect(page.getByTestId("registration-availability")).toHaveText("The network is now voting on @wonder.");
+  await expect(page.getByTestId("registration-next")).toBeDisabled();
+});
+
+test("several votes without a username: the instant username is offered once", async ({ page }) => {
+  await openProfile(page, "dashpay-contests-no-temporary");
+  await expect(request(page)).toHaveCount(3);
+  await expect(request(page).nth(0).getByTestId("profile-instant")).toBeVisible();
+  await expect(page.getByTestId("profile-instant")).toHaveCount(1);
+});
+
 test("D13: Create instant username opens the credits path and refuses a contested label", async ({ page }) => {
   await openProfile(page, "dashpay-contest-no-temporary");
   await expect(page.getByTestId("profile-username")).toHaveText("@alice · Pending");
@@ -560,6 +591,10 @@ test("vote won: the contested name is now the main one, the instant one kept; no
   await expect(request(page)).toHaveAttribute("data-state", "won");
   await expect(request(page)).toContainText("“alice” is now your main username. Your instant username “alice2” stays yours too.");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await openProfile(page, "dashpay-instant-won-picked");
+  await expect(request(page)).toHaveAttribute("data-state", "won");
+  await expect(request(page)).toContainText("The network approved your username.");
+  await expect(request(page)).not.toContainText("main username");
   await openProfile(page, "dashpay-instant-lost");
   await expect(request(page)).toHaveAttribute("data-state", "lost");
   await expect(request(page)).not.toContainText("main username");

@@ -548,36 +548,48 @@ fn small_change_is_fee_where_the_draft_says_so() {
 #[test]
 fn a_payment_without_change_takes_its_exact_fee() {
     const AMOUNT: u64 = 12_345_678;
-    let estimate = |coins: &[u64]| {
+    let estimate = |coins: &[u64], memo: Option<usize>| {
         let f = fixture(false);
         for (seed, value) in (1..).zip(coins) {
             f.credit(seed, *value);
         }
         let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
         draft.small_change_to_fee();
+        draft.set_swap_memo(memo.map(|n| vec![b'm'; n])).unwrap();
         f.engine
             .block_on(draft.estimate())
             .map(|e| (e.fee, e.change, e.input_count))
     };
     let half = AMOUNT / 2;
-    let exact: [(&[u64], u64, u32); 4] = [
-        (&[AMOUNT], 19_200, 1),
-        (&[AMOUNT - half, half], 34_000, 2),
-        (&[AMOUNT - 190_000, 190_000], 34_000, 2),
+    type Exact<'a> = (&'a [u64], Option<usize>, u64, u32);
+    let exact: [Exact; 9] = [
+        (&[AMOUNT], None, 19_200, 1),
+        (&[AMOUNT - half, half], None, 34_000, 2),
+        (&[AMOUNT - 190_000, 190_000], None, 34_000, 2),
         // Coins that bring no more than they cost to spend stay out.
-        (&[AMOUNT, 14_800, 1_000], 19_200, 1),
+        (&[AMOUNT, 14_800, 1_000], None, 19_200, 1),
+        // A swap's memo costs its own output (funding.ts `memoFee`).
+        (&[AMOUNT], Some(1), 19_200 + 1_200, 1),
+        (&[AMOUNT], Some(75), 19_200 + 8_600, 1),
+        (&[AMOUNT], Some(76), 19_200 + 8_800, 1),
+        (&[AMOUNT], Some(80), 19_200 + 9_200, 1),
+        (&[AMOUNT - half, half], Some(80), 34_000 + 9_200, 2),
     ];
-    for (coins, fee, inputs) in exact {
+    for (coins, memo, fee, inputs) in exact {
         let mut coins = coins.to_vec();
         coins[0] += fee;
-        assert_eq!(estimate(&coins).unwrap(), (fee, None, inputs), "{coins:?}");
+        assert_eq!(
+            estimate(&coins, memo).unwrap(),
+            (fee, None, inputs),
+            "{coins:?} {memo:?}"
+        );
         coins[0] -= 1;
         assert!(
             matches!(
-                send_failure(estimate(&coins)),
+                send_failure(estimate(&coins, memo)),
                 SendFailure::AmountWithFeeExceedsBalance { .. }
             ),
-            "{coins:?}"
+            "{coins:?} {memo:?}"
         );
     }
 }

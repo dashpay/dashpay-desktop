@@ -1,0 +1,306 @@
+//! How long the wallet's own part of the sync has not moved, while nothing keeps
+//! it from moving: a new block's header is no progress of it.
+
+use std::time::{Duration, Instant, SystemTime};
+
+/// The sync counts as stuck after this long.
+pub(crate) const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
+/// While older filter headers are still to come.
+pub(crate) const STUCK_AFTER_OLDER: Duration = Duration::from_secs(60 * 60);
+/// Nothing looked for this long: the app did not run, or the computer slept.
+const GAP: Duration = Duration::from_secs(10);
+/// After this long the connections from before may be gone, though still listed.
+const STALE_AFTER: Duration = Duration::from_secs(30);
+
+/// How far dash-spv reports the wallet's own part of the sync.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Heights {
+    pub filter_headers: Option<u32>,
+    pub filters: Option<u32>,
+}
+
+/// A time on both clocks: some systems' monotonic one stands still in a sleep.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Now {
+    pub steady: Instant,
+    pub wall: SystemTime,
+}
+
+impl Now {
+    pub(crate) fn read() -> Self {
+        Self {
+            steady: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    fn since(&self, before: Self) -> Duration {
+        let steady = self.steady.saturating_duration_since(before.steady);
+        let wall = self.wall.duration_since(before.wall).unwrap_or_default();
+        steady.max(wall)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Standstill {
+    still: Duration,
+    looked: Option<Now>,
+    /// The last look with the app on screen.
+    seen: Option<Now>,
+    /// Kept while dash-spv is started again, which reports them anew.
+    heights: Heights,
+    /// A phone's app that is not on screen: what it is still allowed to do there
+    /// says nothing.
+    hidden: bool,
+    /// No report of the block headers came since the app was away for long, or
+    /// since there was no peer: the peers known can be those from before.
+    unheard: bool,
+    /// Filter headers below the first stored one are missing: until the next move,
+    /// for a new start of dash-spv does not know of them at first.
+    older: bool,
+}
+
+impl Standstill {
+    /// It moved, or had nothing left to do.
+    pub(crate) fn restart(&mut self) {
+        self.still = Duration::ZERO;
+        self.older = false;
+    }
+
+    /// Filter headers below the first stored one are missing. What was counted
+    /// before stays.
+    pub(crate) fn older_are_missing(&mut self) {
+        self.older = true;
+    }
+
+    /// A phone's app left the screen, or is back on it.
+    pub(crate) fn on_screen(&mut self, visible: bool) {
+        self.hidden = !visible;
+    }
+
+    /// The chain data goes: what is known of it with it.
+    pub(crate) fn chain_reset(&mut self) {
+        let hidden = self.hidden;
+        *self = Self {
+            hidden,
+            ..Self::default()
+        };
+    }
+
+    /// dash-spv reports `heights`; one it has not yet says nothing.
+    pub(crate) fn report(&mut self, heights: Heights) {
+        let moved = |old: &mut Option<u32>, new: Option<u32>| {
+            new.is_some() && old.replace(new.unwrap_or_default()) != new
+        };
+        let headers = moved(&mut self.heights.filter_headers, heights.filter_headers);
+        if moved(&mut self.heights.filters, heights.filters) || headers {
+            self.restart();
+        }
+    }
+
+    /// dash-spv starts anew and has reported nothing yet.
+    pub(crate) fn started(&mut self) {
+        self.unheard = true;
+    }
+
+    /// dash-spv reports the block headers, all there, otherwise than before: a peer
+    /// is there now.
+    pub(crate) fn heard_of_headers(&mut self) {
+        self.unheard = false;
+    }
+
+    /// Looks at the time, with `could_move`: whether all it needs is there, and
+    /// `peers`: whether any is known. Time without that, and a gap, do not count.
+    pub(crate) fn look(&mut self, now: Now, could_move: bool, peers: bool) {
+        let passed = now.since(self.looked.replace(now).unwrap_or(now));
+        let mut away = Duration::ZERO;
+        if !self.hidden {
+            away = now.since(self.seen.replace(now).unwrap_or(now));
+        }
+        self.unheard |= away >= STALE_AFTER || !peers;
+        if could_move && !self.hidden && !self.unheard && passed < GAP {
+            self.still += passed;
+        }
+    }
+
+    pub(crate) fn is_stuck(&self) -> bool {
+        let after = match self.older {
+            true => STUCK_AFTER_OLDER,
+            false => STUCK_AFTER,
+        };
+        !self.unheard && self.still >= after
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: Heights = at(300, 289);
+
+    const fn at(filter_headers: u32, filters: u32) -> Heights {
+        Heights {
+            filter_headers: Some(filter_headers),
+            filters: Some(filters),
+        }
+    }
+
+    struct Sync {
+        clock: Standstill,
+        now: Now,
+    }
+
+    impl Sync {
+        fn started() -> Self {
+            let mut new = Self {
+                clock: Standstill::default(),
+                now: Now::read(),
+            };
+            new.clock.report(AT);
+            new.clock.look(new.now, true, true);
+            new
+        }
+
+        fn passes(&mut self, steady: u64, wall: u64) {
+            self.now.steady += Duration::from_secs(steady);
+            self.now.wall += Duration::from_secs(wall);
+        }
+
+        /// Looks every second for `secs`; the seconds after which it was stuck.
+        fn stands(&mut self, secs: u64, could: bool, peers: bool) -> Option<u64> {
+            let mut stuck = None;
+            for second in 1..=secs {
+                self.passes(1, 1);
+                let was = self.clock.is_stuck();
+                self.clock.look(self.now, could, peers);
+                if !was && self.clock.is_stuck() {
+                    stuck = Some(second);
+                }
+            }
+            stuck
+        }
+
+        /// A visit of `secs` to a phone's app that was off screen for an hour.
+        fn visit(&mut self, secs: u64) -> Option<u64> {
+            self.clock.on_screen(false);
+            self.stands(1_800, true, true);
+            self.passes(1_800, 1_800);
+            self.clock.on_screen(true);
+            assert_eq!(self.stands(30, true, true), None, "nothing new heard");
+            self.clock.heard_of_headers();
+            self.stands(secs, true, true)
+        }
+    }
+
+    #[test]
+    fn it_is_stuck_after_ten_minutes_and_not_before() {
+        let mut s = Sync::started();
+        assert_eq!(s.stands(599, true, true), None);
+        assert!(!s.clock.is_stuck());
+        assert_eq!(s.stands(1, true, true), Some(1));
+        assert!(s.clock.is_stuck());
+    }
+
+    #[test]
+    fn any_move_starts_it_over() {
+        for moved in [at(301, 289), at(300, 290), at(300, 200)] {
+            let mut s = Sync::started();
+            s.stands(700, true, true);
+            s.clock.report(moved);
+            assert!(!s.clock.is_stuck(), "{moved:?}");
+            assert_eq!(s.stands(1_000, true, true), Some(600));
+        }
+    }
+
+    #[test]
+    fn the_time_without_what_it_needs_does_not_count() {
+        let mut s = Sync::started();
+        s.stands(200, true, true);
+        assert_eq!(s.stands(5_000, false, true), None);
+        assert_eq!(s.stands(1_000, true, true), Some(400));
+    }
+
+    #[test]
+    fn short_visits_to_a_phones_app_add_up() {
+        let mut s = Sync::started();
+        for _ in 0..4 {
+            assert_eq!(s.visit(120), None);
+        }
+        assert_eq!(s.visit(119), None);
+        assert_eq!(s.visit(120), Some(1));
+    }
+
+    #[test]
+    fn one_filter_in_any_visit_starts_it_over() {
+        let mut s = Sync::started();
+        for _ in 0..4 {
+            s.visit(140);
+        }
+        s.clock.report(at(300, 290));
+        assert_eq!(s.visit(299), None);
+        assert_eq!(s.visit(299), None);
+        assert_eq!(s.visit(299), Some(2));
+    }
+
+    #[test]
+    fn a_short_time_away_goes_on_at_once_and_a_longer_one_after_new_headers() {
+        for hidden in [true, false] {
+            for (away, at_once) in [(20, true), (29, true), (30, false), (90, false)] {
+                let mut s = Sync::started();
+                s.stands(500, true, true);
+                if hidden {
+                    s.clock.on_screen(false);
+                    s.stands(away - 1, true, true);
+                    s.clock.on_screen(true);
+                    s.passes(1, 1);
+                } else {
+                    s.passes(away, away);
+                }
+                s.clock.look(s.now, true, true);
+                let counted = s.stands(105, true, true).is_some();
+                assert_eq!(counted, at_once, "{away} s, hidden: {hidden}");
+                s.clock.heard_of_headers();
+                assert!(s.stands(105, true, true).is_some() != at_once);
+            }
+        }
+    }
+
+    /// Asleep, or not run: a computer's monotonic clock can stand still meanwhile.
+    #[test]
+    fn a_gap_does_not_count_and_the_count_goes_on_after_it() {
+        for (steady, wall) in [(3_600, 3_600), (0, 3_600), (3_600, 0)] {
+            let mut s = Sync::started();
+            s.stands(599, true, true);
+            s.passes(steady, wall);
+            s.clock.look(s.now, true, true);
+            assert_eq!(
+                s.stands(900, true, true),
+                None,
+                "the peers from before: {steady}, {wall}"
+            );
+            s.clock.heard_of_headers();
+            assert_eq!(s.stands(5, true, true), Some(1), "{steady}, {wall}");
+        }
+    }
+
+    #[test]
+    fn peers_that_come_back_count_once_they_were_heard() {
+        let mut s = Sync::started();
+        s.stands(599, true, true);
+        s.stands(100, false, false);
+        assert_eq!(s.stands(100, true, true), None);
+        s.clock.heard_of_headers();
+        assert_eq!(s.stands(5, true, true), Some(1));
+    }
+
+    #[test]
+    fn a_chain_reset_ends_it_and_off_the_screen_it_stays() {
+        let mut s = Sync::started();
+        s.stands(600, true, true);
+        s.clock.on_screen(false);
+        s.clock.chain_reset();
+        assert!(!s.clock.is_stuck());
+        s.clock.heard_of_headers();
+        assert_eq!(s.stands(5_000, true, true), None);
+    }
+}

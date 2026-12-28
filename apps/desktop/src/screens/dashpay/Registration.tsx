@@ -29,7 +29,7 @@ import { known } from "../../format/homeBalance";
 import { useInstantChecks, useLabelQuote, useNameChecks, useNameCredits, usePlatformSource, useShieldedClosed, useShieldedRead, useUsernameCheck, useUsernameQuoteRead, useVote, useVotePrice } from "../../dashpay/queries";
 import { useDisplay } from "../../format/display";
 import { instantCheck, suggest } from "../../dashpay/instantName";
-import { homographSafe, INSTANT_COPY, voteLeft } from "../../dashpay/instantOffer";
+import { INSTANT_COPY, voteLeft } from "../../dashpay/instantOffer";
 import type { NetworkInfo } from "../../api/generated/types";
 import { nameAnswers, nameRefusal } from "../../dashpay/nameAnswers";
 import { identityShortfall, TOPUP_COPY } from "../../dashpay/topup";
@@ -52,7 +52,7 @@ import {
   type ScreenActionKind,
   type ScreenModel,
 } from "../../dashpay/registration";
-import { isWaitingForSync, READINESS_FAILED, roundedCost, shortfallOf, type CardStep, type StatusInputs } from "../../dashpay/status";
+import { isWaitingForSync, READINESS_FAILED, roundedCost, shortfallOf, voteOn, type CardStep, type StatusInputs } from "../../dashpay/status";
 import type { IdentitiesModel } from "../../dashpay/identities";
 import type { RegistrationWizard } from "../../dashpay/wizard";
 import { useModel } from "../../onboarding/model";
@@ -252,7 +252,7 @@ function NameStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWizard;
   const returnTo = wiz.mode.kind === "credits" ? wiz.mode.returnTo : undefined;
   const limited = wiz.mode.kind === "invitation" && !wiz.mode.contestedAllowed;
   const refused = (instant || limited) && check?.contested === true;
-  const ownVote = inputs.status?.kind === "contestPending" && inputs.status.identity === ownIdentity && homographSafe(inputs.status.label) === check?.normalized ? inputs.status.label : null;
+  const ownVote = inputs.status?.kind === "contestPending" && inputs.status.identity === ownIdentity ? (voteOn(inputs.status, label)?.label ?? null) : null;
   /** Whether `answer` lets this name go on: never into the vote the identity is in already. */
   const goesOn = (answer: NameAvailability | undefined, unread: boolean) => canChoose(check, answer, unread) && !refused && !(answer?.kind === "contestOpen" && ownVote !== null);
   const ok = canChoose(check, availability, pending) && !refused;

@@ -4332,6 +4332,10 @@ impl PumpTarget for SessionPump {
             });
             self.hub.pump.mark_sync();
         }
+        let now = crate::standstill::Now::read();
+        if self.hub.tracker().look_for_a_standstill(now) {
+            self.hub.pump.mark_sync();
+        }
     }
 }
 

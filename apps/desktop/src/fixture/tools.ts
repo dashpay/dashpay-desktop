@@ -486,6 +486,10 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       if (world.tools.inputsHeld) throw fail("coinjoin.inputs_held", "a signed mixing round still holds its inputs");
       world.tools.resets += 1;
       world.tools.historyGap = null;
+      if (world.sync.stuck) {
+        world.sync = { ...world.sync, stuck: false, secondsSinceProgress: 0 };
+        syncChanged(ctx);
+      }
       if (answer) setWait(ctx, answer === "wait");
       return null;
     },

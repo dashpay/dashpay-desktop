@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="36" viewBox="0 0 200 36" role="img" aria-label="Download for macOS">
+  <title>Download for macOS</title>
+  <clipPath id="r"><rect width="200" height="36" rx="6"/></clipPath>
+  <g clip-path="url(#r)"><rect x="0" width="200" height="36" fill="#0b62c4"/></g>
+  <g fill="#fff" font-family="Verdana, Geneva, 'DejaVu Sans', Arial, sans-serif" font-size="14" font-weight="bold" text-anchor="middle"><text x="100" y="23.04">Download for macOS</text></g>
+</svg>

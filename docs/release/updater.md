@@ -163,9 +163,12 @@ stable key is reachable only from `main`, after an approval.
   kept. Candidates with a feed publish one at a time (one concurrency group; GitHub cancels a pending one when a third
   arrives, and that tag's run is then re-run by hand). The write names the file version it replaces, so a feed that changed meanwhile is refused. A candidate signed on the detached path (`DW_SIGN_RC=1`), a signed dispatch and a rehearsal publish
   no feed; a rehearsal still signs with the candidate key, and no copy is ever offered a `-signcheck.N` version.
-- **Candidates up to 1.0.1-rc.2** have no stable manifest URL. They are never offered a stable release: with "Get
-  release candidates" off the card says so and links to the releases page, and with it on they are offered candidates
-  only. They take a stable release by hand, or through a later candidate.
+- **Candidates up to 1.0.1-rc.2** have no stable manifest URL and never offer a stable release. On a copy with
+  the candidate feed, with "Get release candidates" off, the Updates card explains this and links to the
+  [releases page](https://github.com/dashpay/dashpay-desktop/releases/latest). With it on, "up to date" only means
+  the candidate feed has no newer candidate. You can install a stable release by hand once one newer than your
+  candidate is out. You can also update to 1.0.1-rc.3 or later first. Those candidates can offer a newer stable
+  release with "Get release candidates" on or off.
 
 ## Trying it locally
 

@@ -32,6 +32,8 @@ export interface DraftSpec {
   source: CoinSource;
   fee: FeeMode;
   change: ChangePolicy;
+  /** The memo a swap's deposit carries, for what it costs: the swap's own draft writes it, `useDraft`'s writes none. */
+  memo?: string;
 }
 
 export interface UnsignedPayment {
