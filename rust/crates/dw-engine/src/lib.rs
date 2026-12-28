@@ -80,6 +80,7 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod scanned_before;
 mod scanned_block;
 pub(crate) mod send;
 mod session;

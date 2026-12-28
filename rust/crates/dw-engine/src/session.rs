@@ -1119,10 +1119,25 @@ impl NetworkSession {
         let registered =
             tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
                 .await?;
-        let registered = registered.unwrap_or_else(|error| {
-            tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
-            Vec::new()
-        });
+        let registered = match registered {
+            Ok(registered) => {
+                let open: Vec<WalletId> = (registered.iter())
+                    .filter(|id| !store.is_unloaded(id))
+                    .map(|id| WalletId(*id))
+                    .collect();
+                let (db, path) = (Arc::clone(&appdb), data_dir.join(WALLET_DB_FILE));
+                let note = move || crate::scanned_before::note(&db, &path, &open);
+                let noted = tokio::task::spawn_blocking(note).await;
+                if let Err(error) = noted.map_err(EngineError::from).and_then(|noted| noted) {
+                    tracing::warn!(%error, "how far the wallets were scanned before is not noted");
+                }
+                registered
+            }
+            Err(error) => {
+                tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+                Vec::new()
+            }
+        };
         for id in registered {
             let wallet = WalletId(id);
             if !store.is_unloaded(&id) {
