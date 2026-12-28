@@ -1425,13 +1425,22 @@ impl SessionHub {
 
     /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
     /// a block that one of them names may be in that block
-    /// ([`crate::session::NetworkSession::settle_fork_marks`]).
+    /// ([`crate::session::NetworkSession::settle_fork_marks`]). Before them it dropped
+    /// those in blocks above `cut`, which the network replaced.
     pub(crate) fn note_block_spends(
         &self,
         wallet: WalletId,
+        cut: Option<u32>,
         spends: &[platform_wallet::changeset::BlockSpend],
     ) {
-        if (self.history).with_wallet(wallet, |h| h.note_block_spends(spends))
+        let (out, noted) = (self.history).with_wallet(wallet, |h| {
+            let out = cut.map_or(Vec::new(), |height| h.cut_block_spends(height));
+            (out, h.note_block_spends(spends))
+        });
+        if !out.is_empty() {
+            self.pump.mark_history(wallet, Some(&out));
+        }
+        if (noted || !out.is_empty())
             && let Some(reread) = self.balance_reread.get()
         {
             reread(wallet);

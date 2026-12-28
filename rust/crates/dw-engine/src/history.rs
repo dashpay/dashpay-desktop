@@ -1875,6 +1875,10 @@ pub(crate) struct WalletHistory {
     block_spends: BTreeMap<OutPoint, BlockSpend>,
     /// The payments [`Self::mined_by_spends`] put in a block, with its height and hash.
     in_spent_blocks: BTreeMap<Txid, (u32, dashcore::BlockHash)>,
+    /// The lowest height the store dropped the spends above.
+    spends_cut: Option<u32>,
+    /// How often this history was told that blocks were replaced.
+    pub(crate) replacements: u64,
     /// Of [`Self::fork_replaced`], the records the load took out of their
     /// block, with the context they were stored with and whether they were
     /// InstantSend-locked before their mark.
@@ -2069,7 +2073,9 @@ impl WalletHistory {
     /// Notes the spends the store had when the history was read: one noted since is
     /// newer.
     pub(crate) fn load_block_spends(&mut self, spends: &[BlockSpend]) {
-        for spend in spends {
+        // Read before the store dropped it, maybe. A new block's was noted since.
+        let cut = self.spends_cut.unwrap_or(u32::MAX);
+        for spend in spends.iter().filter(|s| s.height <= cut) {
             self.block_spends.entry(spend.outpoint).or_insert(*spend);
         }
         let coins = self.coins_of_unrecorded_blocks();
@@ -2124,9 +2130,8 @@ impl WalletHistory {
         let Some(e) = (self.txs.get_mut(txid)).filter(|e| e.context.block_info().is_none()) else {
             return false;
         };
-        let seen = e.first_seen.and_then(|t| u32::try_from(t).ok());
-        let block = BlockInfo::new(height, hash, seen.unwrap_or(0));
-        e.context = TransactionContext::InBlock(block);
+        // The time of the block is not known.
+        e.context = TransactionContext::InBlock(BlockInfo::new(height, hash, 0));
         self.in_spent_blocks.insert(*txid, (height, hash));
         self.bump_revision();
         true
@@ -2135,6 +2140,7 @@ impl WalletHistory {
     /// The network replaced the blocks above `height`: the payments
     /// [`Self::mined_by_spends`] put in one are out of a block again. Returns those.
     fn out_of_blocks_above(&mut self, height: u32) -> Vec<Txid> {
+        self.replacements += 1;
         let above: Vec<Txid> = (self.in_spent_blocks.iter())
             .filter(|(_, (at, _))| *at > height)
             .map(|(txid, _)| *txid)
@@ -2142,6 +2148,15 @@ impl WalletHistory {
         (above.into_iter())
             .filter(|txid| self.out_of_its_spent_block(txid))
             .collect()
+    }
+
+    /// The store dropped the spends in blocks above `height`, which the network
+    /// replaced, before it heard of any in the new ones: they go here too. Returns the
+    /// payments that are out of a block again.
+    pub(crate) fn cut_block_spends(&mut self, height: u32) -> Vec<Txid> {
+        self.block_spends.retain(|_, s| s.height <= height);
+        self.spends_cut = Some(self.spends_cut.map_or(height, |cut| cut.min(height)));
+        self.out_of_blocks_above(height)
     }
 
     /// The payment `txid`, which [`Self::mined_by_spends`] put in a block, is out of it
@@ -4638,6 +4653,54 @@ mod tests {
 
         h.note_block_spends(&[spend(Txid::from_byte_array([2; 32]), 9)]);
         assert_eq!(h.spent_in_blocks(), [], "spent by another");
+    }
+
+    /// The time a payment was first seen is not the time of its block, and stays the one
+    /// Activity shows.
+    #[test]
+    fn a_block_known_by_spends_has_no_time() {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let payment = tx(vec![input(coin.txid, 0)], vec![out(5, &hash_addr(1))]);
+        let txid = payment.txid();
+        let mut h = WalletHistory::default();
+        let mut e = entry(payment, TransactionContext::Mempool);
+        e.first_seen = Some(500);
+        h.txs.insert(txid, e);
+        assert!(h.mined_by_spends(&txid, 7, BlockHash::from_byte_array([7; 32])));
+        assert_eq!(h.txs[&txid].block_time(), None);
+        assert_eq!(timestamp_of(&h.txs[&txid]), Some(500));
+    }
+
+    /// The spends in replaced blocks go, also those a load read before; one in a new
+    /// block that is noted since counts.
+    #[test]
+    fn spends_in_replaced_blocks_do_not_count() {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let payment = tx(vec![input(coin.txid, 0)], vec![out(5, &hash_addr(1))]);
+        let txid = payment.txid();
+        let spend = |height: u32, n: u8| BlockSpend {
+            outpoint: coin,
+            height,
+            block_hash: BlockHash::from_byte_array([n; 32]),
+            spender_txid: txid,
+        };
+        let mut h = WalletHistory {
+            loaded: true,
+            ..Default::default()
+        };
+        (h.txs).insert(txid, entry(payment, TransactionContext::Mempool));
+        h.note_block_spends(&[spend(7, 1)]);
+        let block = h.spent_in_blocks()[0];
+        assert!(h.mined_by_spends(&txid, block.1, block.2));
+        assert_eq!(h.cut_block_spends(7), [], "a later block");
+        assert_eq!(h.cut_block_spends(6), [txid]);
+        assert_eq!(h.spent_in_blocks(), []);
+        h.load_block_spends(&[spend(7, 1)]);
+        assert_eq!(h.spent_in_blocks(), [], "read before");
+        h.note_block_spends(&[spend(7, 2)]);
+        assert_eq!(h.spent_in_blocks(), [(txid, 7, spend(7, 2).block_hash)]);
+        h.load_block_spends(&[spend(7, 1)]);
+        assert_eq!(h.spent_in_blocks().len(), 1, "the new block's stays");
     }
 
     /// Another's spend of one coin of a payment speaks against it, also when nothing

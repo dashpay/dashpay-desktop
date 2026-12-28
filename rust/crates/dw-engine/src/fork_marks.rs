@@ -278,12 +278,18 @@ impl ForkMarker {
         Ok(())
     }
 
-    /// Once a batch is committed: the wallet's coins its blocks spent.
-    pub(crate) fn note_block_spends(&self, wallet: [u8; 32], spends: &[BlockSpend]) {
-        if !spends.is_empty()
+    /// Once a batch is committed: the wallet's coins its blocks spent, after those in
+    /// blocks above `cut` went.
+    pub(crate) fn note_block_spends(
+        &self,
+        wallet: [u8; 32],
+        cut: Option<u32>,
+        spends: &[BlockSpend],
+    ) {
+        if (cut.is_some() || !spends.is_empty())
             && let Some(hub) = self.hub.upgrade()
         {
-            hub.note_block_spends(WalletId(wallet), spends);
+            hub.note_block_spends(WalletId(wallet), cut, spends);
         }
     }
 

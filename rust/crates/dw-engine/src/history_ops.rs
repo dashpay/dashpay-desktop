@@ -1842,19 +1842,11 @@ impl NetworkSession {
     /// mark (`crate::fork_marks`), and the payments whose coins one block spent,
     /// whose block the stored header chain holds.
     pub(crate) async fn in_a_stored_block(&self, wallet: WalletId) -> Vec<Txid> {
-        let (demoted, spent) = self.back_in_stored_blocks(wallet).await;
-        (demoted.into_iter().chain(spent)).map(|b| b.0).collect()
-    }
-
-    /// [`Self::in_a_stored_block`]: the records, and the payments known by their coins,
-    /// each with its block.
-    async fn back_in_stored_blocks(&self, wallet: WalletId) -> (Vec<InBlock>, Vec<InBlock>) {
         let (demoted, spent) = (self.hub.history)
             .read_wallet(&wallet, |h| (h.fork_demoted_blocks(), h.spent_in_blocks()));
-        (
-            self.on_the_stored_chain(demoted).await,
-            self.on_the_stored_chain(spent).await,
-        )
+        let mut held = self.on_the_stored_chain(demoted).await;
+        held.extend(self.on_the_stored_chain(spent).await);
+        held.into_iter().map(|b| b.0).collect()
     }
 
     async fn on_the_stored_chain(&self, blocks: Vec<InBlock>) -> Vec<InBlock> {
@@ -1875,37 +1867,60 @@ impl NetworkSession {
     /// still name another. It is out of the block again once the chain holds another
     /// there. Returns whether any changed.
     pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
-        let mut replaced = Vec::new();
-        for block in (self.hub.history).read_wallet(&wallet, |h| h.in_spent_blocks()) {
-            if (self.hub.header_hash(block.1).await).is_some_and(|hash| hash != block.2) {
-                replaced.push(block);
+        let mut changed: Vec<Txid> = Vec::new();
+        let held = loop {
+            let (replacements, in_blocks, demoted, spent) =
+                (self.hub.history).read_wallet(&wallet, |h| {
+                    let candidates = (h.fork_demoted_blocks(), h.spent_in_blocks());
+                    (
+                        h.replacements,
+                        h.in_spent_blocks(),
+                        candidates.0,
+                        candidates.1,
+                    )
+                });
+            if in_blocks.is_empty() && demoted.is_empty() && spent.is_empty() {
+                break Vec::new();
             }
-        }
-        if !replaced.is_empty() {
-            (self.hub.history).with_wallet(wallet, |h| {
+            let mut replaced = Vec::new();
+            for block in in_blocks {
+                if (self.hub.header_hash(block.1).await).is_some_and(|hash| hash != block.2) {
+                    replaced.push(block);
+                }
+            }
+            let demoted = self.on_the_stored_chain(demoted).await;
+            let spent = self.on_the_stored_chain(spent).await;
+            let settled = (self.hub.history).with_wallet(wallet, |h| {
+                // The headers read may be of blocks replaced since.
+                if h.replacements != replacements {
+                    return false;
+                }
                 let still = h.in_spent_blocks();
                 for block in replaced.iter().filter(|b| still.contains(b)) {
                     h.out_of_its_spent_block(&block.0);
                 }
+                changed.extend(replaced.iter().map(|b| b.0));
+                // Another block can have it: looked at again.
+                if !replaced.is_empty() {
+                    return false;
+                }
+                for (txid, ..) in &demoted {
+                    h.back_in_its_block(txid);
+                }
+                let still = h.spent_in_blocks();
+                for block in spent.iter().filter(|b| still.contains(b)) {
+                    h.mined_by_spends(&block.0, block.1, block.2);
+                }
+                changed.extend(demoted.iter().chain(&spent).map(|b| b.0));
+                true
             });
-        }
-        let (demoted, spent) = self.back_in_stored_blocks(wallet).await;
-        if demoted.is_empty() && spent.is_empty() && replaced.is_empty() {
+            if settled {
+                break demoted.iter().map(|b| b.0).collect::<Vec<Txid>>();
+            }
+        };
+        if changed.is_empty() {
             return false;
         }
-        (self.hub.history).with_wallet(wallet, |h| {
-            for (txid, ..) in &demoted {
-                h.back_in_its_block(txid);
-            }
-            let still = h.spent_in_blocks();
-            for block in spent.iter().filter(|b| still.contains(b)) {
-                h.mined_by_spends(&block.0, block.1, block.2);
-            }
-        });
-        let held: Vec<Txid> = demoted.iter().map(|b| b.0).collect();
-        let changed: Vec<Txid> = (demoted.iter().chain(&spent).chain(&replaced))
-            .map(|b| b.0)
-            .collect();
         self.hub.pump.mark_history(wallet, Some(&changed));
         if let Ok(live) = self.live() {
             let appdb = Arc::clone(&live.appdb);

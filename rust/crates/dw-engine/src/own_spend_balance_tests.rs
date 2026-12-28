@@ -6126,6 +6126,71 @@ fn a_payment_without_change_waits_for_the_header_of_its_block() {
     header_chain(&session, &[]);
     engine.block_on(session.load_history_for(vec![id])).unwrap();
     is(&session, IN_A_BLOCK, "its history read again");
+    header_chain(&session, &another);
+    engine.block_on(session.reread_balances(id));
+    is(&session, UNCONFIRMED, "another block is there");
+}
+
+/// Its block is replaced while its header is read: the payment stays out of the old
+/// block, whether the wallet's read (`by_read`) or the store is told first, and in the
+/// second case also while the old header is still there.
+#[test]
+fn a_payment_stays_out_of_a_block_replaced_while_its_header_is_read() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for by_read in [true, false] {
+        let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, true);
+        let a = OutPoint::new(paid.txid(), 0);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        spend_stored(&session, id, a, block_of(&p));
+        reconciles_done(&engine, &session);
+        session.hub.settle_rereads();
+        let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
+        let (first, block) = (Arc::new(AtomicBool::new(true)), block_of(&p));
+        let (reached_, release_): (_, Arc<tokio::sync::Notify>) =
+            (Arc::clone(&reached), Arc::clone(&release));
+        session.hub.attach_headers(Arc::new(move |height| {
+            let held = height == TIP + 1 && first.swap(false, Ordering::SeqCst);
+            let (reached, release) = (Arc::clone(&reached_), Arc::clone(&release_));
+            Box::pin(async move {
+                if held {
+                    reached.notify_one();
+                    release.notified().await;
+                }
+                (height == TIP + 1 && (held || !by_read)).then_some(block)
+            })
+        }));
+        let (done, read) = tokio::sync::oneshot::channel();
+        let s = Arc::clone(&session);
+        engine.block_on(async move {
+            tokio::spawn(async move {
+                s.reread_balances(id).await;
+                let _ = done.send(());
+            });
+            reached.notified().await;
+        });
+        if by_read {
+            let none = crate::history::ForkRestorations::Reported(&[]);
+            (session.hub.history).truncate(id, TIP, &[], &[], &[], none);
+        } else {
+            replaced_above(&engine, &session, id, (TIP, false));
+            let persister = Arc::clone(&session.live().unwrap().persister);
+            eventually("the store dropped the spend", || {
+                !persister
+                    .block_spent_outpoints(&id.0)
+                    .unwrap()
+                    .contains_key(&a)
+            });
+            eventually("the history did too", || {
+                (session.hub.history).read_wallet(&id, |h| h.replacements > 0)
+            });
+        }
+        release.notify_one();
+        engine.block_on(read).unwrap();
+        session.hub.settle_rereads();
+        let entry = session.hub.history.get(&id, &p.txid()).unwrap();
+        assert!(entry.context.block_info().is_none(), "by_read {by_read}");
+        assert_eq!(shown(&engine, &session, id, p.txid()), UNCONFIRMED);
+    }
 }
 
 /// Stores that a block at `height` spent `coin` through `spender`.

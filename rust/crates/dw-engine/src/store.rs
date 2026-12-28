@@ -423,7 +423,7 @@ impl PlatformWalletPersistence for WalletStore {
         #[cfg(test)]
         hold_lock(LockHold::Stored);
         self.forks.after_store(wallet_id, mined);
-        self.forks.note_block_spends(wallet_id, &block_spends);
+        self.forks.note_block_spends(wallet_id, fork, &block_spends);
         let highest = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
         self.forks
             .follow(wallet_id, fork, committed, highest.max(height));
