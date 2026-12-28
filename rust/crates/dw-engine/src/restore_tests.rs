@@ -6383,9 +6383,11 @@ fn cut_deletion_child() {
 
 /// The app is killed while dash-spv itself deletes damaged chain data. The
 /// next start finds the filters missing among those left, though the look is
-/// done, and the wallet goes back to them. A kill before the first or after
-/// the last file leaves none missing: then another child is killed. On a file
-/// system that lists its files in order (tmpfs) none ever is.
+/// done, and the wallet goes back to them. The file system decides what goes
+/// first: with the headers gone the wallet goes back over its last blocks
+/// only. A kill before the first or after the last file leaves none missing:
+/// then another child is killed. On a file system that lists its files in
+/// order (tmpfs) none ever is.
 #[test]
 #[ignore = "kills a child process (nightly)"]
 fn kill9_chain_data_deleted_in_part_is_looked_through_again() {
@@ -6429,10 +6431,22 @@ fn kill9_chain_data_deleted_in_part_is_looked_through_again() {
     let (engine, session) = open_spv_engine(dir.path().join("data"));
     let id = WalletId(session.manager().unwrap().list_wallet_ids_blocking()[0]);
     let first = missing * 2_000;
+    let headers = std::fs::read_dir(session.data_dir().join("spv/block_headers"));
+    let headers_left = headers.is_ok_and(|mut files| files.next().is_some());
     start_offline_spv(&engine, &session);
     engine.block_on(session.stop_spv()).unwrap();
-    let back = Some((first - 1, DELETION_FILES * 2_000 - 1));
-    assert_eq!(replay_record(&engine, &session, id), back);
+    let scanned = DELETION_FILES * 2_000 - 1;
+    let back = if headers_left {
+        first - 1
+    } else {
+        scanned - 100
+    };
+    let record = replay_record(&engine, &session, id);
+    assert_eq!(
+        record,
+        Some((back, scanned)),
+        "headers left: {headers_left}"
+    );
     let left = numbers(session.data_dir());
     assert_eq!(hole(&left), None);
     assert!(left.last().is_none_or(|last| last * 2_000 < first));
