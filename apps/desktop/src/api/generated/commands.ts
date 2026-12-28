@@ -3232,6 +3232,13 @@ export function shieldedReceiveAddress(walletId: string): Promise<ShieldedAddres
 }
 
 /**
+ * Another address of the same Shielded balance, for Receive's New address.
+ */
+export function shieldedNewAddress(walletId: string): Promise<ShieldedAddress> {
+  return invoke<ShieldedAddress>("shielded_new_address", { walletId });
+}
+
+/**
  * What moving `amount` of the Core balance into the pool costs and
  * buys.
  */
@@ -6182,6 +6189,7 @@ export type CommandArgs = {
   shielded_sync_info: { walletId: string };
   shielded_sync: { walletId: string };
   shielded_receive_address: { walletId: string };
+  shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
   shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null };
@@ -6839,6 +6847,7 @@ export type CommandResults = {
   shielded_sync_info: ShieldedSyncInfo;
   shielded_sync: ShieldedStatus;
   shielded_receive_address: ShieldedAddress;
+  shielded_new_address: ShieldedAddress;
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
@@ -7498,6 +7507,7 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_sync_info: "identity",
   shielded_sync: "identity",
   shielded_receive_address: "identity",
+  shielded_new_address: "identity",
   shield_quote: "identity",
   shield_payment_quote: "identity",
   shield_payment: "identity",

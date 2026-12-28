@@ -5647,7 +5647,7 @@ select.verbatim,
 }
 
 /* The address and its actions sit centred under the centred QR code. */
-.receive-columns > .receive-card > :is(.address-full, .withdraw-to) {
+.receive-columns > .receive-card > .address-full {
   align-self: center;
   text-align: center;
 }
@@ -5792,7 +5792,7 @@ select.verbatim,
 
 /* The tile says why Copy link waits; while the address or the username setting is read, Create gives no reason of its
    own (`data-reading`). Their reason lines take no room in the row; the button keeps it as its description and title. */
-.receive-card .card-actions > [data-testid="receive-copy-uri"] + .dash-button-why,
+.receive-card .card-actions > :is([data-testid="receive-copy-uri"], [data-testid="shielded-receive-copy-uri"]) + .dash-button-why,
 :where(:root:not([data-layout="compact"])) .request-form .card-actions > [data-reading] + .dash-button-why {
   position: absolute;
   width: 1px;

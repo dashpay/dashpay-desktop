@@ -171,8 +171,12 @@ pub enum ShieldedCmd {
     Status,
     /// Run a sync pass now and show the status, or report a local hold.
     Sync,
-    /// The shielded receive address.
-    Address,
+    /// The shielded receive address, or with `--new` another of the same
+    /// account, new on every call.
+    Address {
+        #[arg(long)]
+        new: bool,
+    },
     /// Core -> Shielded: an asset lock of `--duffs` from the Core balance
     /// into the pool.
     Shield {
@@ -1841,7 +1845,8 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
     match cmd {
         ShieldedCmd::Status => out(ctx.block_on(dp.shielded_status())?),
         ShieldedCmd::Sync => out(ctx.block_on(dp.shielded_sync())?),
-        ShieldedCmd::Address => out(ctx.block_on(dp.shielded_receive_address())?),
+        ShieldedCmd::Address { new: false } => out(ctx.block_on(dp.shielded_receive_address())?),
+        ShieldedCmd::Address { new: true } => out(ctx.block_on(dp.shielded_new_address())?),
         ShieldedCmd::Shield { duffs, quote_only } => {
             let amount = dw_engine::platform::FundAmount::Duffs { duffs };
             let quote = ctx.block_on(dp.shield_quote(amount))?;
@@ -3071,6 +3076,7 @@ mod tests {
         // This build cannot spend from Shielded: no receive address is
         // issued and no way into or out of the pool is quoted.
         ("shielded address", NO_PLATFORM),
+        ("shielded address --new", NO_PLATFORM),
         ("shielded shield --duffs 100000", NO_PLATFORM),
         (
             "shielded shield-resume ab12",
@@ -3320,6 +3326,7 @@ mod tests {
         ("shielded status", "DashPay.shielded_status"),
         ("shielded sync", "DashPay.shielded_sync"),
         ("shielded address", "DashPay.shielded_receive_address"),
+        ("shielded address --new", "DashPay.shielded_new_address"),
         ("shielded shield --duffs 100000", "DashPay.shield_quote"),
         ("shielded shield-resume ab12", "DashPay.resume_shield"),
         (

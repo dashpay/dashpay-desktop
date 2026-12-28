@@ -52,8 +52,8 @@ test.describe("copy feedback", () => {
     await clipboard(page);
     await open(page, "funded");
     await page.getByTestId("sidebar-receive").click();
-    await page.getByTestId("shielded-receive-open").click();
-    const button = page.getByRole("button", { name: "Copy Shielded address" });
+    await page.getByTestId("request-create").click();
+    const button = page.getByTestId("request-uri").getByRole("button", { name: "Copy payment link" });
     await expect(button).toBeVisible();
     await fontsReady(page);
     const before = await button.boundingBox();
@@ -1237,7 +1237,7 @@ test.describe("Shielded", () => {
     await page.getByTestId("shielded-receive-open").click();
     await expect(page.getByTestId("shielded-receive-address")).toContainText("tdash1zq0k8y");
     await expect(page.getByTestId("shielded-receive-qr")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Copy Shielded address" })).toBeVisible();
+    await expect(page.getByTestId("shielded-receive-copy")).toBeVisible();
     await shot(page, "light-shielded-receive");
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("receive-select-dash").click();

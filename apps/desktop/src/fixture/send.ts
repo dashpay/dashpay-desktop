@@ -13,6 +13,7 @@ import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import { mainUsername } from "./dashpay";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { abandonFee } from "./shared";
+import { newShieldedAddress } from "./shielded";
 import { BASE58, FIXTURE_NOW, makeIds, prng, secs, TIP, txDetails, type HistoryVariant } from "./wallet";
 
 /** Where the fixture keeps a wallet's Home figures (the app's database stands in): per network and wallet. */
@@ -1278,10 +1279,10 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       const shieldedOverride = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
       const shieldedSpendsOn = shieldedOverride !== undefined ? shieldedOverride : shielded?.spendsAvailable !== false;
       const available = {
-        platform: !platformOff && platform?.receive.address,
-        shielded: shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && shielded.address,
+        platform: () => !platformOff && platform?.receive.address,
+        shielded: () => shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && newShieldedAddress(shielded),
       };
-      const address = pool === "dash" ? issueAddress(w, label).address : available[pool];
+      const address = pool === "dash" ? issueAddress(w, label).address : available[pool]();
       if (!address) throw fail("platform.unavailable", "Receive address unavailable");
       const request: ReceiveRequest = {
         pool,

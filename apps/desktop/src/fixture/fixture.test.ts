@@ -43,6 +43,7 @@ describe("fixture backend", () => {
       () => b.unshieldQuote(FIXTURE_WALLET_ID, "10000000000", null),
       () => b.unshieldToPlatformQuote(FIXTURE_WALLET_ID, "10000000000", null),
       () => b.shieldedReceiveAddress(FIXTURE_WALLET_ID),
+      () => b.shieldedNewAddress(FIXTURE_WALLET_ID),
       () => b.shieldedSend(FIXTURE_WALLET_ID, "tdash1zq0k8y", "10000000000", null, "g", false),
       () => b.unshieldToCore(FIXTURE_WALLET_ID, "10000000000", null, "g", false),
       () => b.unshieldToPlatform(FIXTURE_WALLET_ID, "10000000000", null, "g", false),
