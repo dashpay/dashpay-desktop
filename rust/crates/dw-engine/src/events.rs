@@ -1196,10 +1196,9 @@ impl SessionHub {
                 .iter()
                 .filter(|t| {
                     txs.get(*t).is_some_and(|e| {
-                        let block = e.context.block_info().map(|b| u64::from(b.timestamp()));
                         e.first_seen
                             .into_iter()
-                            .chain(block)
+                            .chain(e.block_time())
                             .min()
                             .is_none_or(|time| now.saturating_sub(time) <= STAMP_MAX_AGE)
                     })
@@ -1422,6 +1421,21 @@ impl SessionHub {
     /// Sets what reads a wallet's balances again (once).
     pub(crate) fn attach_balance_reread(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
         let _ = self.balance_reread.set(run);
+    }
+
+    /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
+    /// a block that one of them names may be in that block
+    /// ([`crate::session::NetworkSession::settle_fork_marks`]).
+    pub(crate) fn note_block_spends(
+        &self,
+        wallet: WalletId,
+        spends: &[platform_wallet::changeset::BlockSpend],
+    ) {
+        if (self.history).with_wallet(wallet, |h| h.note_block_spends(spends))
+            && let Some(reread) = self.balance_reread.get()
+        {
+            reread(wallet);
+        }
     }
 
     /// Sets what sweeps a redelivered ChainLock defeat again (once).
@@ -3157,6 +3171,10 @@ impl SessionHub {
                 let Some(mined) = entry.context.block_info().map(|b| b.height()) else {
                     continue;
                 };
+                // Key-wallet has no say in it: `HistoryStore::truncate` takes it out.
+                if h.in_a_spent_block(txid) {
+                    continue;
+                }
                 let is_final = matches!(entry.context, TransactionContext::InChainLockedBlock(_))
                     || finalized(txid);
                 let held_here = h.session_held.contains(txid) && !is_final;
@@ -3739,6 +3757,16 @@ impl SessionHub {
                 self.scan_moved.notify_one();
                 self.mark_young(id);
                 self.schedule_reconcile(id);
+                // The new blocks can be of a chain that replaced the block of one, or have
+                // the header one waits for.
+                let by_spends = |h: &crate::history::WalletHistory| {
+                    !h.in_spent_blocks().is_empty() || !h.spent_in_blocks().is_empty()
+                };
+                if (self.history).read_wallet(&id, by_spends)
+                    && let Some(reread) = self.balance_reread.get()
+                {
+                    reread(id);
+                }
             }
             WalletEvent::ChainLockProcessed {
                 chain_lock,

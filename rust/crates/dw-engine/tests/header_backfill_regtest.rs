@@ -35,7 +35,8 @@ use dash_spv::types::HashedBlockHeader;
 use dashcore::Network;
 use dw_engine::{
     CoinFilter, DashNetwork, Engine, EngineConfig, EngineEvent, EventSink, HistoryGap,
-    ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, SyncPhase, WalletId,
+    HistoryQuery, ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, SyncPhase,
+    TxStatusKind, WalletId,
 };
 use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
 use key_wallet::Wallet;
@@ -1279,5 +1280,107 @@ fn a_payment_above_the_last_saved_header_is_found() {
         assert!(Instant::now() < deadline, "missing: {:?}", f.holdings(id));
         std::thread::sleep(Duration::from_millis(100));
     }
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
+/// A payment that sent everything and was mined while the app was closed is confirmed,
+/// and it is at the next start before any connection.
+#[test]
+fn a_payment_of_everything_mined_while_the_app_was_closed_is_confirmed() {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["createwallet", "miner"]);
+    node.mine(149);
+    node.pay(&first_receive_address(HISTORY_PHRASE));
+    node.mine(1);
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(id, node.height());
+    f.wait_caught_up();
+    let draft = f.session.new_tx_draft(id).unwrap();
+    draft
+        .set_recipients(vec![dw_engine::Recipient {
+            address: node.cli(&["-rpcwallet=miner", "getnewaddress"]),
+            amount: COIN,
+            subtract_fee_from_amount: true,
+            label: None,
+            message: None,
+        }])
+        .unwrap();
+    let purpose = dw_vault::GrantPurpose::Spend {
+        max_duffs: 2 * COIN,
+    };
+    let grant = (f.session.vault())
+        .authorize(purpose, Some(&id.0), dw_vault::Credential::None)
+        .unwrap();
+    let prepared = f.engine.block_on(draft.prepare(grant.id)).unwrap();
+    let txid = prepared.summary().txid.clone();
+    // One peer that relays nothing back leaves the outcome unknown.
+    let _ = f.engine.block_on(draft.broadcast(prepared));
+    let deadline = Instant::now() + LOAD_WAIT;
+    while !node.cli(&["getrawmempool"]).contains(&txid) {
+        assert!(Instant::now() < deadline, "the peer never got the payment");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let shown = |f: &Fixture| {
+        let query = HistoryQuery {
+            filter: Default::default(),
+            sort: dw_engine::HistorySort::NewestFirst,
+            cursor: None,
+            limit: 10,
+        };
+        let page = f
+            .engine
+            .block_on(f.session.history_page(id, query))
+            .unwrap();
+        let payment = page.records.into_iter().find(|r| r.txid == txid);
+        payment.map(|r| r.status.kind)
+    };
+    f.reopen_after(&node, |_| node.mine(7));
+    assert_eq!(shown(&f), Some(TxStatusKind::Unconfirmed));
+    f.start_spv();
+    f.wait_scanned(id, node.height());
+    let deadline = Instant::now() + LOAD_WAIT;
+    while shown(&f) != Some(TxStatusKind::Confirmed) {
+        assert!(
+            Instant::now() < deadline,
+            "never confirmed: {:?}",
+            shown(&f)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    f.wait_caught_up();
+    f.reopen(&node);
+    assert_eq!(shown(&f), Some(TxStatusKind::Confirmed), "the next start");
+    assert_eq!(f.session.balances(&id).unwrap().unwrap().total, 0);
+    f.start_spv();
+    f.wait_caught_up();
+    let becomes = |kind: TxStatusKind| {
+        let deadline = Instant::now() + LOAD_WAIT;
+        while shown(&f) != Some(kind) {
+            assert!(Instant::now() < deadline, "{:?}, not {kind:?}", shown(&f));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The new blocks leave it out, and a later one has it again.
+    let replaced = node.height() - 6;
+    node.cli(&[
+        "invalidateblock",
+        &node.cli(&["getblockhash", &replaced.to_string()]),
+    ]);
+    let to = node.cli(&["-rpcwallet=miner", "getnewaddress"]);
+    for _ in 0..9 {
+        node.cli(&["generateblock", &to, "[]"]);
+    }
+    becomes(TxStatusKind::Unconfirmed);
+    node.mine(7);
+    becomes(TxStatusKind::Confirmed);
     f.engine.block_on(f.session.stop_spv()).unwrap();
 }

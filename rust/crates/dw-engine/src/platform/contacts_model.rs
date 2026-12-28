@@ -50,7 +50,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
-use key_wallet::transaction_checking::TransactionContext;
 use platform_wallet::changeset::PendingContactCryptoKind;
 use platform_wallet::wallet::identity::PaymentStatus;
 use platform_wallet::{ContactRequest, ManagedIdentity, PlatformWalletInfo};
@@ -693,12 +692,7 @@ impl NetworkSession {
         let provenance = self.live().map_err(PlatformError::from)?.provenance;
         let names = &self.platform.contacts.names;
         // Block times only (DEC-114): an unconfirmed payment has none yet.
-        let tx_time = |txid: &Txid| match self.hub.history.get(&id, txid)?.context {
-            TransactionContext::InBlock(b) | TransactionContext::InChainLockedBlock(b) => {
-                Some(u64::from(b.timestamp()))
-            }
-            _ => None,
-        };
+        let tx_time = |txid: &Txid| self.hub.history.get(&id, txid)?.block_time();
         let username = |c: &Identifier| names.shown(&id, c);
         // Memory only (m4 §1); the first read of a wallet loads its digests
         // in the background and signals when they land.

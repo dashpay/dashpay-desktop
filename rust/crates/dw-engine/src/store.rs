@@ -404,6 +404,7 @@ impl PlatformWalletPersistence for WalletStore {
         let spends = (changeset.core.as_ref()).is_some_and(|c| {
             !c.block_spends.is_empty() || c.block_spends_truncated_above.is_some()
         });
+        let block_spends = (changeset.core.as_ref()).map_or(Vec::new(), |c| c.block_spends.clone());
         // A claim sweep's note lands before the sweep itself (#797): a stop
         // after the sweep is saved still has the note, and a note written
         // for a sweep that then fails names a parent the store still holds.
@@ -422,6 +423,7 @@ impl PlatformWalletPersistence for WalletStore {
         #[cfg(test)]
         hold_lock(LockHold::Stored);
         self.forks.after_store(wallet_id, mined);
+        self.forks.note_block_spends(wallet_id, &block_spends);
         let highest = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
         self.forks
             .follow(wallet_id, fork, committed, highest.max(height));

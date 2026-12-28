@@ -21,7 +21,7 @@ use std::sync::{Mutex, Weak};
 
 use dashcore::{BlockHash, Txid};
 use dw_appdb::AppDb;
-use platform_wallet::changeset::PlatformWalletChangeSet;
+use platform_wallet::changeset::{BlockSpend, PlatformWalletChangeSet};
 
 use crate::WalletId;
 
@@ -276,6 +276,15 @@ impl ForkMarker {
             return Err("test: stopped once the marks were written".into());
         }
         Ok(())
+    }
+
+    /// Once a batch is committed: the wallet's coins its blocks spent.
+    pub(crate) fn note_block_spends(&self, wallet: [u8; 32], spends: &[BlockSpend]) {
+        if !spends.is_empty()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            hub.note_block_spends(WalletId(wallet), spends);
+        }
     }
 
     /// Once a batch is committed: the records it stored in a block again
