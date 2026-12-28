@@ -4004,14 +4004,16 @@ impl EventHandler for SessionHub {
     }
 
     fn on_progress(&self, progress: &SyncProgress) {
-        let (changed, masternodes_synced, list_height, tip) = {
+        let (changed, headers_synced, masternodes_synced, list_height, tip) = {
             let mut tracker = self.tracker();
             #[cfg(test)]
             if self.pin_progress.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
+            let were_synced = tracker.headers_synced();
             (
                 tracker.on_progress(progress),
+                !were_synced && tracker.headers_synced(),
                 // A stopped run's late progress is not this run's sync.
                 tracker.running() && tracker.masternodes_synced(),
                 tracker
@@ -4032,6 +4034,10 @@ impl EventHandler for SessionHub {
             self.pump.mark_sync();
             self.scan_moved.notify_one();
             self.restore.wake.notify_one();
+        }
+        // A payment can wait for the header of its block.
+        if headers_synced {
+            self.reread_loaded_balances();
         }
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
             let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
