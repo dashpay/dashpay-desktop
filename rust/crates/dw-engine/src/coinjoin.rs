@@ -4937,7 +4937,7 @@ async fn mixing_loop(
     mut stop: watch::Receiver<bool>,
 ) {
     use dw_coinjoin::denoms::{AUTO_TIMEOUT_MAX, AUTO_TIMEOUT_MIN};
-    let mut failed = HashSet::new();
+    let mut failed = None;
     let mut next_run = AUTO_TIMEOUT_MIN;
     let mut tick = 0u64;
     loop {
@@ -4982,10 +4982,11 @@ async fn mixing_loop(
             .unwrap_or_else(|p| p.into_inner())
             .expire(now_secs() as i64);
         if tick >= next_run {
-            if let Err(e) = this.auto_denominate(wallet_id).await {
-                // Tried again every few seconds: each reason once.
-                let reason = e.to_string();
-                if failed.insert(reason) {
+            let step = this.auto_denominate(wallet_id).await;
+            // Tried again every few seconds: a reason that goes on is told once.
+            let told = std::mem::replace(&mut failed, step.as_ref().err().map(|e| e.to_string()));
+            if let Err(e) = step {
+                if told != failed {
                     tracing::warn!(%wallet_id, error = %e, "CoinJoin step failed");
                 }
                 if matches!(e, EngineError::CoinJoin(CoinJoinFailure::VaultLocked)) {

@@ -188,8 +188,8 @@ struct Follow {
     /// it was open, and the height of the highest one.
     on_chain: Option<(Block, u32)>,
     /// The wallet is open with what it knows of a replaced block, as taking it back
-    /// for that could not be stored: it sends nothing until the next load
-    /// has stored it.
+    /// for that could not be stored: it sends nothing until a load has stored it or
+    /// knows that it owes nothing.
     not_taken_back: bool,
 }
 
@@ -461,6 +461,23 @@ struct Known {
     synced: bool,
 }
 
+impl Known {
+    /// Whether each block noted, and the one the wallet was scanned to, is on the
+    /// chain or among `taken_out`. Saved headers can be older than what was noted, so
+    /// only synced ones say what is on the chain.
+    fn settled(&self, taken_out: &[Entry]) -> bool {
+        let Some(note) = &self.note else {
+            return false;
+        };
+        (note.replaced.iter().map(Entry::block))
+            .chain(self.scanned_block.map(|last| last.block))
+            .all(|block| {
+                (self.synced && self.headers.hashes.get(&block.height) == Some(&block.hash))
+                    || taken_out.iter().any(|entry| entry.block() == block)
+            })
+    }
+}
+
 /// Where a wallet is scanned from again, and the entries that hold: `None` when
 /// its store fits the headers saved on the device.
 fn way_back(known: &Known) -> Option<(u32, Vec<Entry>)> {
@@ -503,22 +520,30 @@ fn way_back(known: &Known) -> Option<(u32, Vec<Entry>)> {
 impl Closed<'_> {
     /// [`Self::take_back`]; a wallet that can't be is loaded as it is: the note
     /// stays for the next load, and a coin whose spend went keeps its spent mark.
-    /// Where it knows a replaced block, it sends nothing until then.
+    /// Where it knows a replaced block, it sends nothing until then: a later load
+    /// ends that only by taking it back, or once the headers say it owes nothing.
     pub(crate) async fn take_back_or_log(&self, wallet: WalletId) {
         let mut found = false;
         let taken = self.take_back(wallet, &mut found).await;
-        if let Err(error) = &taken {
-            tracing::error!(%wallet, %error, found, "blocks the network replaced could not be taken out of the wallet: the next load tries again");
-        }
-        (self.forks.followed).set_not_taken_back(wallet, taken.is_err() && found);
+        let followed = &self.forks.followed;
+        let held = followed.not_taken_back(wallet);
+        let holds = match taken {
+            Ok(settled) => held && !settled,
+            Err(error) => {
+                tracing::error!(%wallet, %error, found, "blocks the network replaced could not be taken out of the wallet: the next load tries again");
+                held || found
+            }
+        };
+        followed.set_not_taken_back(wallet, holds);
     }
 
     /// Before `wallet` is loaded: has it scanned again from where the network
     /// replaced blocks its store knows, and takes its records out of them, as a
     /// fork and a restart leave a wallet. Cut short, it is done again at the next
     /// load. `found`: the wallet knows a replaced block, or did when an earlier load
-    /// began.
-    async fn take_back(&self, wallet: WalletId, found: &mut bool) -> Result<(), EngineError> {
+    /// began. Returns whether every block noted was taken out or is known to be on the
+    /// chain ([`Known::settled`]).
+    async fn take_back(&self, wallet: WalletId, found: &mut bool) -> Result<bool, EngineError> {
         let settings = move |db: &AppDb| {
             let scope = local_scope(&wallet.to_string());
             let scanned = db.setting(&scope, crate::scanned_block::KEY)?;
@@ -617,13 +642,14 @@ impl Closed<'_> {
         }
         let way_back = way_back(&known);
         *found = began || (way_back.iter()).any(|(_, holds)| !holds.is_empty());
+        let settled = known.settled(way_back.as_ref().map_or(&[], |(_, holds)| holds));
         let Some((from, holds)) = way_back else {
             // The wallet stands no higher than where that scan was to start.
             let note = known.note.clone().unwrap_or_default().loaded();
             if known.note.is_none() || before.as_ref() != Some(&note) {
                 appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
             }
-            return Ok(());
+            return Ok(settled);
         };
         // A scan that starts no higher covers it, and keeps its place.
         // Unless it could not end: the chain ends below the height it goes up to.
@@ -639,7 +665,7 @@ impl Closed<'_> {
                 let note = note.clone().loaded();
                 appdb_job(Arc::clone(self.appdb), move |db| note.write(db, wallet)).await?;
             }
-            return Ok(());
+            return Ok(settled);
         }
         tracing::warn!(%wallet, from, stored = known.stored, blocks = holds.len(), "the wallet is scanned again from below blocks the network replaced or may have");
         // One that does not read starts over: what it named is found again by
@@ -694,7 +720,7 @@ impl Closed<'_> {
         *found = false;
         crate::chain_files::cut(self.data_dir, "off_chain.stored")?;
         (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
-        Ok(())
+        Ok(settled)
     }
 }
 

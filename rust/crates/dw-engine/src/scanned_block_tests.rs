@@ -483,6 +483,131 @@ fn only_a_wallet_that_knows_a_replaced_block_waits_for_its_repair() {
     assert!(!live.store.forks.followed.not_taken_back(id));
 }
 
+/// What a load can't tell neither ends a hold nor begins one: that it fails before it
+/// has read anything, or that the headers it needs do not read. The next one that can
+/// ends it, and so does another start of the app.
+#[test]
+fn a_load_that_can_not_tell_leaves_the_hold_as_it_was() {
+    let (_dir, engine, session, id, _) = left_over();
+    let held = |session: &NetworkSession| {
+        (session.live().unwrap().store.forks.followed).not_taken_back(id)
+    };
+    let opens = |session: &Arc<NetworkSession>, stores: bool| {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        let replay = Arc::clone(&session.live().unwrap().replay);
+        replay.fail_writes.store(!stores, SeqCst);
+        engine.block_on(session.load_wallet(id)).unwrap();
+        replay.fail_writes.store(false, SeqCst);
+        held(session)
+    };
+    // The first read of the load fails.
+    let fails_to_read = |session: &Arc<NetworkSession>| {
+        let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite")).unwrap();
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let key = (scope, crate::scanned_block::KEY);
+        let bytes =
+            "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, CAST(x'ff' AS TEXT))";
+        db.execute(bytes, (&key.0, key.1)).unwrap();
+        let held = opens(session, true);
+        let gone = "DELETE FROM settings_kv WHERE scope = ?1 AND key = ?2";
+        assert_eq!(db.execute(gone, (&key.0, key.1)).unwrap(), 1);
+        held
+    };
+    let folder = |session: &NetworkSession| session.data_dir().join("spv/block_headers");
+    let hidden = |session: &NetworkSession| session.data_dir().join("spv/elsewhere");
+    let unread = |session: &Arc<NetworkSession>| {
+        std::fs::rename(folder(session), hidden(session)).unwrap();
+        let held = opens(session, true);
+        std::fs::rename(hidden(session), folder(session)).unwrap();
+        held
+    };
+    assert!(!fails_to_read(&session), "never held");
+    assert!(!unread(&session), "never held");
+    assert_eq!(noted(&engine, &session, id).len(), 1, "it is still known");
+
+    assert!(opens(&session, false), "its repair is not stored");
+    assert!(fails_to_read(&session));
+    assert!(unread(&session));
+    assert!(!opens(&session, true), "taken back");
+    assert_eq!(noted(&engine, &session, id), []);
+
+    // The chain has the noted block back. Saved headers say so too, but can be older.
+    let (_dir, engine, session, id, _) = left_over();
+    let note = crate::off_chain::Note {
+        replaced: vec![crate::off_chain::Entry {
+            thing: crate::off_chain::Thing::Scanned { from: BIRTH },
+            height: FUNDED_AT,
+            stored: hash(SAVED),
+            chain: hash(1),
+            followed: false,
+        }],
+        ..Default::default()
+    };
+    let live = session.live().unwrap();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let value = serde_json::to_string(&(1, note)).unwrap();
+    (live
+        .appdb
+        .set_setting(&scope, crate::off_chain::KEY, Some(&value)))
+    .unwrap();
+    live.store.forks.followed.set_not_taken_back(id, true);
+    let opens = || {
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        engine.block_on(session.load_wallet(id)).unwrap();
+        live.store.forks.followed.not_taken_back(id)
+    };
+    assert!(opens(), "by saved headers");
+    // Also at the height it was taken back to: a close stores the block there.
+    let there = [BIRTH - 1, FUNDED_AT, TIP].map(|height| (height, hash(SAVED)));
+    header_chain(&session, &there);
+    headers(&session, SyncState::Synced);
+    assert!(!opens(), "nothing is owed");
+    // One this build can't read says nothing of what was noted.
+    let other = Some("[2,{\"of\":\"another version\"}]");
+    (live.appdb.set_setting(&scope, crate::off_chain::KEY, other)).unwrap();
+    live.store.forks.followed.set_not_taken_back(id, true);
+    assert!(opens(), "not known");
+    assert!(!opens(), "compared anew");
+
+    // The block it was scanned to was replaced while it was closed, and not even that
+    // could be stored.
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    header_chain(&session, &[(at, hash(1))]);
+    headers_up_to(&session, SyncState::Synced, at);
+    assert_eq!(stored(&engine, &session, id), only(block(at, 1)));
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    let live = session.live().unwrap();
+    let loads = || {
+        let closed = crate::off_chain::Closed {
+            appdb: &live.appdb,
+            persister: &live.persister,
+            replay: &live.replay,
+            forks: &live.store.forks,
+            data_dir: session.data_dir(),
+            synced: None,
+        };
+        engine.block_on(closed.take_back_or_log(id));
+        live.store.forks.followed.not_taken_back(id)
+    };
+    refuse_notes(&session, true);
+    assert!(loads());
+    refuse_notes(&session, false);
+    std::fs::rename(folder(&session), hidden(&session)).unwrap();
+    assert!(loads());
+    std::fs::rename(hidden(&session), folder(&session)).unwrap();
+    // As every load of a closed wallet begins.
+    engine.block_on(session.mark_closed(id)).unwrap();
+    assert!(!loads());
+
+    // Another start begins with what it finds itself.
+    let (_dir, engine, session, id, _) = left_over();
+    (session.live().unwrap().store.forks.followed).set_not_taken_back(id, true);
+    std::fs::remove_dir_all(session.data_dir().join("spv/block_headers")).unwrap();
+    let session = reopen(&engine, session);
+    assert!(!(session.live().unwrap().store.forks.followed).not_taken_back(id));
+}
+
 /// What an earlier session noted holds the wallet, too, where its load fails before
 /// it could compare that; without anything noted it does not.
 #[test]
