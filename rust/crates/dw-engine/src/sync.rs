@@ -346,6 +346,8 @@ pub(crate) struct SyncTracker {
     tip_time_height: Option<u32>,
     peers: BTreeMap<SocketAddr, PeerEntry>,
     filters_verified: u32,
+    filters_stored: u32,
+    blocks_downloaded: u32,
     scan: Option<Scan>,
     /// The height the scan was at when it went back below it, until it has
     /// passed it. The abandoned scan's blocks are still queued, all above:
@@ -377,6 +379,8 @@ impl Default for SyncTracker {
             tip_time_height: None,
             peers: BTreeMap::new(),
             filters_verified: 0,
+            filters_stored: 0,
+            blocks_downloaded: 0,
             scan: None,
             went_back_from: None,
             blocks_since: 0,
@@ -487,6 +491,7 @@ impl SyncTracker {
             // previous run must not make it look caught up.
             self.readings = Readings::default();
             self.filters_verified = 0;
+            self.blocks_downloaded = 0;
             self.forget_scan();
             self.tip_time_height = None;
             self.standstill.started();
@@ -502,15 +507,29 @@ impl SyncTracker {
     pub(crate) fn on_progress(&mut self, progress: &SyncProgress) -> bool {
         let was_stuck = self.stuck();
         let new = Readings::from_progress(progress);
-        let verified = progress.filters().map_or(0, |f| f.processed());
+        // What dash-spv has not reported yet stays as it was.
+        let filters = progress.filters().ok();
+        let verified = filters.map_or(self.filters_verified, |f| f.processed());
         let filters_advanced = verified > self.filters_verified;
+        let stored = filters.map(|f| f.stored_height());
+        let stored_to = stored.unwrap_or(self.filters_stored);
+        // Those of older blocks: the others show in the height they are stored to.
+        let older_filters = verified.saturating_sub(self.filters_verified)
+            > stored_to.saturating_sub(self.filters_stored);
         self.filters_verified = verified;
+        self.filters_stored = stored_to;
         let height = |reading: Option<PhaseReading>| reading.map(|r| r.current);
         self.standstill.report(crate::standstill::Heights {
+            headers: height(new.headers),
             filter_headers: height(new.filter_headers),
+            stored_filters: stored,
             filters: height(new.filters),
         });
-        if filters_advanced
+        let downloaded = (progress.blocks()).map_or(self.blocks_downloaded, |b| b.downloaded());
+        let blocks_came = downloaded > self.blocks_downloaded;
+        self.blocks_downloaded = downloaded;
+        if older_filters
+            || blocks_came
             || new.blocks_processed > self.readings.blocks_processed
             || older_missing(&new) < older_missing(&self.readings)
         {
@@ -521,7 +540,7 @@ impl SyncTracker {
         }
         let changed = new != self.readings;
         if !changed && !filters_advanced {
-            return false;
+            return was_stuck != self.stuck();
         }
         let was_caught_up = caught_up(&self.readings);
         let is_caught_up = caught_up(&new);
@@ -1350,6 +1369,135 @@ mod tests {
         assert!(t.on_progress(&checked(306, 1)));
         assert!(!t.snapshot().stuck);
         assert!(!t.on_progress(&checked(306, 2)), "nothing new to tell");
+    }
+
+    /// The filters of a long absence, a batch at a time, before the first range is
+    /// looked through.
+    #[test]
+    fn filters_that_are_stored_in_a_download_are_a_move() {
+        let (mut t, mut now) = stands();
+        for batch in 0..5 {
+            let mut filters = FiltersProgress::default();
+            filters.set_state(SyncState::Syncing);
+            filters.update_committed_height(289);
+            filters.update_stored_height(305 + batch * 1_000);
+            filters.update_target_height(9_000);
+            filters.add_processed(batch * 1_000);
+            let mut p = short_of(9_000);
+            p.update_filter_headers(filter_headers(SyncState::Synced, 9_000, 9_000));
+            p.update_filters(filters);
+            t.on_progress(&p);
+            assert!(!wait(&mut t, &mut now, 590), "{batch}");
+        }
+    }
+
+    /// Every header and filter header up to `tip`, the filters up to `stored`,
+    /// `checked` of them in this run, and the scan at `committed`.
+    fn filters_to(tip: u32, stored: u32, checked: u32, committed: u32) -> SyncProgress {
+        let mut filters = FiltersProgress::default();
+        filters.set_state(SyncState::Syncing);
+        filters.update_committed_height(committed);
+        filters.update_stored_height(stored);
+        filters.update_target_height(tip);
+        filters.add_processed(checked);
+        let mut p = short_of(tip);
+        p.update_filter_headers(filter_headers(SyncState::Synced, tip, tip));
+        p.update_filters(filters);
+        p
+    }
+
+    /// After a short absence the filters come in the ranges dash-spv makes of them:
+    /// 1,000 each, and the rest. The scan stores nothing before the last one.
+    #[test]
+    fn no_range_of_filters_leaves_a_sync_stuck_while_the_next_one_comes() {
+        for (missing, ranges) in [(999, 1), (1_000, 1), (1_001, 2), (1_500, 2)] {
+            let (mut t, mut now) = stands();
+            t.on_progress(&filters_to(305, 305, 5, 304));
+            let tip = 305 + missing;
+            t.on_progress(&filters_to(tip, 305, 5, 304));
+            let ends = (1..).map(|n| (n * 1_000).min(missing));
+            for (n, end) in ends.take(ranges).enumerate() {
+                assert!(!wait(&mut t, &mut now, 590), "{missing}, range {n}");
+                t.on_progress(&filters_to(tip, 305 + end, 5 + end, 304));
+            }
+            assert!(!wait(&mut t, &mut now, 5), "{missing}, the scan");
+            t.on_progress(&filters_to(tip, tip, 5 + missing, tip - 1));
+            assert!(!wait(&mut t, &mut now, 599), "{missing}, stored");
+        }
+    }
+
+    /// A new start knows nothing at first: what it reports then is compared with what
+    /// was known before.
+    #[test]
+    fn an_older_filter_after_an_empty_report_is_a_move() {
+        let (mut t, mut now) = stands();
+        t.on_progress(&filters_to(305, 305, 5, 289));
+        assert!(wait(&mut t, &mut now, 600));
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        t.on_progress(&SyncProgress::default());
+        t.on_progress(&filters_to(305, 305, 0, 289));
+        assert!(t.snapshot().stuck, "as before");
+        t.on_progress(&SyncProgress::default());
+        t.on_progress(&filters_to(305, 305, 1, 289));
+        assert!(!t.snapshot().stuck, "a filter of an older block");
+        assert!(wait(&mut t, &mut now, 600));
+        t.on_progress(&SyncProgress::default());
+        t.on_progress(&filters_to(305, 305, 1, 289));
+        assert!(t.snapshot().stuck, "the same one again");
+    }
+
+    /// Each new block brings its header, its filter header and its filter while the
+    /// scan waits.
+    #[test]
+    fn a_sync_is_stuck_though_new_blocks_filters_come() {
+        let (mut t, mut now) = stands();
+        let tip = |tip, checked| filters_to(tip, tip, checked, 289);
+        t.on_progress(&tip(305, 5));
+        for block in 1..=3 {
+            assert!(!wait(&mut t, &mut now, 150), "{block}");
+            t.on_progress(&tip(305 + block, 5 + block));
+        }
+        assert!(!wait(&mut t, &mut now, 149));
+        assert!(wait(&mut t, &mut now, 1));
+        assert!(t.on_progress(&tip(309, 9)) && t.snapshot().stuck);
+        t.on_progress(&tip(309, 10));
+        assert!(!t.snapshot().stuck, "a filter of an older block");
+    }
+
+    /// The matched blocks of a range can take long before the first is read.
+    #[test]
+    fn a_block_that_came_is_a_move_and_told() {
+        let (mut t, mut now) = stands();
+        let came = |count| {
+            let mut blocks = dash_spv::BlocksProgress::default();
+            blocks.set_state(SyncState::Syncing);
+            blocks.add_requested(9);
+            blocks.add_downloaded(count);
+            let mut p = short_of(305);
+            p.update_blocks(blocks);
+            p
+        };
+        t.on_progress(&came(0));
+        assert!(wait(&mut t, &mut now, 600));
+        assert!(t.on_progress(&came(1)));
+        assert!(!t.snapshot().stuck);
+        for count in 2..9 {
+            assert!(!wait(&mut t, &mut now, 599), "{count}");
+            t.on_progress(&came(count));
+        }
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        t.on_progress(&came(1));
+        assert!(!t.snapshot().stuck, "the first after a new start");
+        assert!(wait(&mut t, &mut now, 600));
+        t.on_progress(&SyncProgress::default());
+        t.on_progress(&came(1));
+        assert!(t.snapshot().stuck, "the same one again");
     }
 
     /// What was counted before a new start of dash-spv, or before a long absence,
