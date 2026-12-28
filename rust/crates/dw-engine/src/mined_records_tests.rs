@@ -413,6 +413,63 @@ fn a_start_puts_locks_stored_without_their_block_back_into_it() {
     fx.reopen().assert_in_their_blocks("a restart later");
 }
 
+/// One of the whole balance, without change, too: it shows in its block at every start,
+/// and is known before a resume, so that nothing sends it again.
+#[test]
+fn a_start_puts_a_lock_without_change_back_into_its_block() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let credit = credit_address(&engine, &session, id);
+    let paid = funding(9, std::slice::from_ref(&to), COIN);
+    let mut whole = lock(OutPoint::new(paid.txid(), 0), COIN, &credit, &to);
+    whole.output.truncate(1);
+    whole.output[0].value = COIN - FEE;
+    let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+        &mut whole.special_transaction_payload
+    else {
+        unreachable!("an asset lock");
+    };
+    payload.credit_outputs[0].value = COIN - FEE;
+    let whole = signed_by_wallet(&engine, &session, id, &to, whole);
+    let [height, _] = HEIGHTS;
+    block(&engine, &session, id, FUNDED_AT, &paid);
+    block(&engine, &session, id, height, &whole);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[whole.txid()]);
+    let session = reopen(&engine, session);
+    let stored = |session: &NetworkSession| {
+        let persister = Arc::clone(&session.live().unwrap().persister);
+        persister.flush(id.0).unwrap();
+        let record = persister.get_core_tx_record(id.0, &whole.txid());
+        let context = record.unwrap().expect("stored").context;
+        (context.block_info()).map(|b| (b.height(), b.block_hash(), b.timestamp()))
+    };
+    let there = stored(&session).expect("in a block");
+    relay(&engine, &session, id, &whole);
+    let mut session = reopen(&engine, session);
+    assert_eq!(stored(&session), None, "what an earlier version left");
+    crate::chain_gaps::tests::write_headers_of(session.data_dir(), &[there]);
+    for start in 1..=2 {
+        session = reopen(&engine, session);
+        assert_eq!(stored(&session), Some(there), "start {start}");
+        let rows = rows(&engine, &session, id);
+        let kind = rows.iter().find(|r| r.0 == whole.txid().to_string());
+        assert_ne!(kind.expect("listed").1, TxStatusKind::Unconfirmed);
+        let extras = engine.block_on(session.tx_detail_extras(id, whole.txid()));
+        assert!(!extras.unwrap().can_resend, "start {start}");
+        assert_eq!(balances(&session, id).total, 0, "start {start}");
+        let (s, txid) = (Arc::clone(&session), whole.txid());
+        let known = engine.block_on(session.on_runtime(async move {
+            let wallet = s.wallet(&id).await?;
+            s.recall(&wallet, txid).await?;
+            let wm = wallet.wallet_manager().read().await;
+            let accounts = &wm.get_wallet_info(&id.0).unwrap().core_wallet.accounts;
+            Ok((accounts.all_accounts().into_iter()).any(|a| a.has_transaction(&txid)))
+        }));
+        assert!(known.unwrap(), "start {start}");
+    }
+}
+
 /// So does the opening of a wallet the start left closed.
 #[test]
 fn opening_a_wallet_puts_its_locks_back_into_their_block() {
