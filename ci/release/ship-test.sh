@@ -259,6 +259,8 @@ not_started_linux() { not_started linux-smoke Linux macos-qa macOS; }
 not_started_rules() {
   to_published; tests success "Windows start"; ship
   check "with neither update test started it waits" 'says 10 "which have not started: the macOS update test before the release: " && [[ $(latest) == v1.0.0 && $(count macos-qa.yml) == 2 && $(count linux-smoke.yml) == 2 ]]'
+  to_published; tests success "update test"; ship
+  check "a Windows start test that has not started is waited for" 'says 10 "waiting for the Windows start test: " && ! grep -q "followed after the promotion" "$work/out" && [[ $(latest) == v1.0.0 ]]'
   # What the open test does while the gate runs: only the gate asks for attestations by then, before it lists the runs.
   mkdir "$work/tools"
   printf '%s\n' '#!/usr/bin/env bash' 'if [[ "$1" == attestation && -e "$FAKE/meanwhile" ]]; then bash "$FAKE/meanwhile"; rm "$FAKE/meanwhile"; fi' "exec '$base/bin/gh' \"\$@\"" > "$work/tools/gh"
