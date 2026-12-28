@@ -231,6 +231,19 @@ impl Fx {
         crate::chain_gaps::tests::write_headers_of(self.session.data_dir(), &self.blocks);
     }
 
+    /// The scan brings every block again.
+    fn scan_again(&self) {
+        let [first, second] = HEIGHTS;
+        for (height, tx) in [
+            (FUNDED_AT, &self.paid),
+            (first, &self.locks[0]),
+            (second, &self.locks[1]),
+        ] {
+            block(&self.engine, &self.session, self.id, height, tx);
+        }
+        mined(&self.engine, &self.session, self.id, TIP, vec![foreign()]);
+    }
+
     fn put_back(&self) -> Result<usize, crate::EngineError> {
         let live = self.session.live().unwrap();
         put_back(
@@ -407,6 +420,13 @@ fn opening_a_wallet_puts_its_locks_back_into_their_block() {
     fx.save_headers();
     fx.engine.block_on(fx.session.unload_wallet(fx.id)).unwrap();
     fx.engine.block_on(fx.session.load_wallet(fx.id)).unwrap();
+    assert_eq!(fx.stored(), fx.blocks.map(Some));
+    // Closed with no block stored that it was scanned to, it is scanned again
+    // before it sends (`crate::off_chain`).
+    assert!(fx.session.rescan_running());
+    fx.scan_again();
+    mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![foreign()]);
+    eventually("it is scanned again", || !fx.session.rescan_running());
     fx.assert_in_their_blocks("opened again");
 }
 
@@ -597,15 +617,7 @@ fn rescanned(chain_locked: bool) -> Fx {
             .await
     });
     fx.engine.block_on(rescan).unwrap();
-    let [first, second] = HEIGHTS;
-    for (height, tx) in [
-        (FUNDED_AT, &fx.paid),
-        (first, &fx.locks[0]),
-        (second, &fx.locks[1]),
-    ] {
-        block(&fx.engine, &fx.session, id, height, tx);
-    }
-    mined(&fx.engine, &fx.session, id, TIP, vec![foreign()]);
+    fx.scan_again();
     fx
 }
 
@@ -693,4 +705,27 @@ fn abandoning_the_payment_that_spent_the_change_gives_it_back() {
         .unwrap();
     fx.engine.block_on(fx.session.stop_spv()).unwrap();
     assert!(fx.reopen().holds_the_change(), "abandoned");
+}
+
+/// The network replaced both blocks while the wallet was closed, and the saved
+/// headers still show the old ones: the opening puts the locks back into them, and
+/// then takes them out as it does every other payment.
+#[test]
+fn a_lock_put_back_into_a_replaced_block_is_taken_out_again() {
+    let fx = Fx::new([0, 1]).lose_their_blocks();
+    fx.save_headers();
+    let [first, second] = fx.blocks.map(|b| (b.0, b.1));
+    header_chain(
+        &fx.session,
+        &[first, second, (TIP, BlockHash::from_byte_array([0x11; 32]))],
+    );
+    super::scanned_block_tests::headers(&fx.session, dash_spv::SyncState::Synced);
+    fx.engine.block_on(fx.session.unload_wallet(fx.id)).unwrap();
+    let other = [first.0, second.0, TIP].map(|h| (h, BlockHash::from_byte_array([0xee; 32])));
+    header_chain(&fx.session, &other);
+    fx.engine.block_on(fx.session.load_wallet(fx.id)).unwrap();
+    assert_eq!(fx.stored(), fx.blocks.map(Some), "put back");
+    fx.wait_marked(&[0, 1]);
+    assert_eq!(fx.kinds(), [TxStatusKind::Unconfirmed; 2]);
+    assert!(!fx.pays(OutPoint::new(fx.locks[1].txid(), 1)));
 }

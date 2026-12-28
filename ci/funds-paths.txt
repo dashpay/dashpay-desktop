@@ -30,6 +30,7 @@ scripts/sign-stable-release*.sh
 ci/macos-qa/**
 ci/rc-smoke/**
 ci/linux-smoke/**
+ci/update-test/**
 
 # What decides that a commit is tested: stable signing relies on these runs, and on the Platform fee tests.
 .github/workflows/ci.yml

@@ -1398,7 +1398,7 @@
   white-space: nowrap;
 }
 
-[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > :is(.receive-username, .receive-address-copy, .withdraw-to, .receive-status, .receive-primary, .shielded-receive-scan, .form-problem, .field-hint) {
+[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > :is(.receive-username, .receive-address-copy, .receive-status, .receive-primary, .shielded-receive-scan, .form-problem, .field-hint) {
   order: 2;
 }
 
@@ -1751,32 +1751,8 @@
   line-height: var(--dw-type-subhead-line);
 }
 
-/* Shielded on a phone: the address is the AddressCopy row above; the rest (the first scan's progress)
-   stays under Share. */
-[data-layout="compact"] .page-receive .receive-shielded-rest:not(:has(> :not(.withdraw-to))) {
-  display: none;
-}
-
-[data-layout="compact"] .page-receive .receive-shielded-rest {
-  order: 3;
-  align-self: stretch;
-  text-align: center;
-}
-
-[data-layout="compact"] .page-receive .receive-shielded-rest > .withdraw-to {
-  display: none;
-}
-
-/* The Shielded address: long, so smaller, centred, with its copy button. */
-[data-layout="compact"] .page-receive .receive-card > .withdraw-to {
-  max-width: 100%;
-  font-size: var(--dw-type-footnote-size);
-  line-height: var(--dw-type-footnote-line);
-  text-align: center;
-}
-
 /* The rows under the card, one grouped list (compact-list.css): Request an amount, then New address on
-   Dash. The column keeps two rows' room on every kind, so a kind with one row moves nothing under it
+   Dash and Shielded. The column keeps two rows' room on every kind, so a kind with one row moves nothing under it
    (B-02). */
 [data-layout="compact"] .page-receive .receive-request {
   display: flex;

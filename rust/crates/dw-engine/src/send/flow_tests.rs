@@ -5844,6 +5844,7 @@ fn a_wallet_opened_mid_session_refuses_spends_until_its_history_is_loaded() {
         ..Default::default()
     });
     f.advance(1_000);
+    (f.engine).block_on(f.session.store_scanned_block(f.wallet));
     f.engine
         .block_on(f.session.unload_wallet(f.wallet))
         .unwrap();
@@ -5886,6 +5887,7 @@ impl Fixture {
 
     /// The wallet closed and opened again in the session.
     fn reopen_wallet(&self) {
+        (self.engine).block_on(self.session.store_scanned_block(self.wallet));
         (self.engine)
             .block_on(self.session.unload_wallet(self.wallet))
             .unwrap();

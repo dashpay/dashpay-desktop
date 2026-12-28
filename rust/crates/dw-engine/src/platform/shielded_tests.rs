@@ -1440,7 +1440,11 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn owns_address(&self, address: [u8; 43]) -> Option<bool> {
-        self.address().await.map(|own| own == address)
+        let keys = OrchardKeySet::from_seed(&[7; 64], Network::Regtest, 0).unwrap();
+        let ivk = keys.viewing_keys().incoming_viewing_key;
+        let own = OrchardAddress::from_raw_bytes(&address)
+            .is_ok_and(|a| ivk.diversifier_index(a.inner()).is_some());
+        self.bound.then_some(own)
     }
 
     async fn kept_rows(&self) -> (Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>) {
@@ -3517,6 +3521,33 @@ fn history_reads_every_text_memo() {
     });
     let shown: Vec<_> = shown.into_iter().map(|a| a.memo).collect();
     assert_eq!(shown, cases.map(|(_, text)| text));
+}
+
+/// A send to a new address of the wallet's own reads so at once, before a
+/// pass stores its notes.
+#[test]
+fn a_send_to_a_new_address_of_the_wallet_is_a_self_transfer_at_once() {
+    let fx = Fixture::new(0);
+    let keys = OrchardKeySet::from_seed(&[7; 64], Network::Regtest, 0).unwrap();
+    let new = keys.address_at(7).to_raw_address_bytes();
+    assert_ne!(new, payee().to_raw_bytes());
+    let sent = |to: [u8; 43], amount| ShieldedActivityEntry {
+        counterparty: Some(to.to_vec()),
+        created_at_ms: 1_700_000_000_000,
+        ..entry(Kind::Sent, amount, Status::Pending)
+    };
+    let lib = Arc::new(FakeShielded {
+        activity: vec![sent(new, 100), sent(stranger().to_raw_bytes(), 50)],
+        ..FakeShielded::default()
+    });
+    let shown = run(&fx, &lib, |_, lib| async move {
+        pool::history(&*lib, 0, 500).await.unwrap()
+    });
+    let directions: Vec<_> = shown.iter().map(|a| a.direction).collect();
+    assert_eq!(
+        directions,
+        [ShieldedDirection::SelfTransfer, ShieldedDirection::Out]
+    );
 }
 
 #[test]
@@ -7405,6 +7436,39 @@ fn the_facade_shows_the_mobile_wallets_address_for_the_abandon_wallet() {
         .unwrap();
     assert_eq!(address.address, ABANDON_MAINNET);
     assert_eq!(address.account, 0);
+}
+
+#[test]
+fn a_new_address_is_another_one_of_the_same_account() {
+    use super::journal_tests::{ABANDON_12, Recorder, engine};
+    use super::topup_tests::options;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), Arc::new(Recorder::default()));
+    let s = engine
+        .block_on(engine.open_network(DashNetwork::Mainnet, options()))
+        .unwrap();
+    engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+    let wallet = engine
+        .block_on(s.import_wallet(
+            Zeroizing::new(ABANDON_12.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    let dp = s.dashpay(wallet);
+    let fresh = [(); 2].map(|()| engine.block_on(dp.shielded_new_address()).unwrap());
+    assert_ne!(fresh[0].address, fresh[1].address);
+    for new in &fresh {
+        assert_ne!(new.address, ABANDON_MAINNET);
+        assert_eq!(new.account, 0);
+        assert!(new.address.starts_with("dash1z"));
+        let parsed = dpp::address_funds::OrchardAddress::from_bech32m_string(&new.address);
+        let raw = parsed.unwrap().to_raw_bytes().to_vec();
+        let owned = engine.block_on(pool::owns_shielded_address(&s, wallet, &[], raw));
+        assert_eq!(owned.unwrap(), Some(true));
+    }
+    let default = engine.block_on(dp.shielded_receive_address()).unwrap();
+    assert_eq!(default.address, ABANDON_MAINNET);
 }
 
 /// The shipped switch is on for mainnet and testnet. Devnet and regtest stay

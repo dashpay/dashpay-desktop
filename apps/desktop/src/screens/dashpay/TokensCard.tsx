@@ -30,13 +30,13 @@ export interface TokenShow {
 /** The list a token the user removed is marked in, for its row to collapse (components/leavingRows.tsx). */
 const REMOVED_TOKENS = "tokens";
 
-export function WalletTokens({ walletId, network, receive = false }: { walletId: string; network: NetworkInfo; receive?: boolean }) {
+export function WalletTokens({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
-      <DashButton variant="tintedBlue" size="small" data-testid={receive ? "receive-tokens" : "pay-tokens"} onClick={() => setOpen(true)}>
-        {receive ? t("tokens.manage") : t("tokens.pay")}
+      <DashButton variant="tintedBlue" size="small" data-testid="pay-tokens" onClick={() => setOpen(true)}>
+        {t("tokens.pay")}
       </DashButton>
       {open && <WalletTokensSheet key={walletId} walletId={walletId} network={network} onClose={() => setOpen(false)} />}
     </>

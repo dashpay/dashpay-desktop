@@ -1271,6 +1271,13 @@ commands! {
         Ok(dashpay.shielded_receive_address().await?.into())
     }
 
+    /// Another address of the same Shielded balance, for Receive's New address.
+    #[facade("DashPay::shielded_new_address")]
+    fn shielded_new_address(state, wallet_id: String) -> ShieldedAddress {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.shielded_new_address().await?.into())
+    }
+
     /// What moving `amount` of the Core balance into the pool costs and
     /// buys.
     #[facade("DashPay::shield_quote")]

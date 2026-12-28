@@ -8788,6 +8788,7 @@ fn opening_a_wallet_without_sent_marks_reads_stored_records_once() {
     wait_stored(&session, id, &[paid.txid()]);
     assert!(sent_marks(&session, id).is_empty());
 
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     crate::history_ops::RECORD_READ_PASSES
         .lock()
@@ -8816,6 +8817,7 @@ fn opening_a_wallet_without_sent_marks_reads_stored_records_once() {
         true,
     );
     assert!(!sent_marks(&session, id).is_empty());
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     engine.block_on(session.load_wallet(id)).unwrap();
     assert!(

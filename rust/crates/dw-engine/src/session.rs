@@ -637,6 +637,10 @@ pub struct NetworkSession {
     /// Test seam: the sync loop counts as ended.
     #[cfg(test)]
     pub(crate) spv_ended: std::sync::atomic::AtomicBool,
+    /// Held while what is known of the wallets' blocks is read and stored
+    /// (`crate::scanned_block`, `crate::off_chain`): the loop, a close and an
+    /// open would undo each other's.
+    pub(crate) scanned_blocks: tokio::sync::Mutex<()>,
     /// Tests: how often SPV was started again by itself.
     #[cfg(test)]
     pub(crate) spv_revived: AtomicU64,
@@ -965,7 +969,14 @@ impl NetworkSession {
                         let every: std::collections::BTreeSet<WalletId> =
                             registered.iter().copied().map(WalletId).collect();
                         let (appdb, stored) = (Arc::clone(&appdb), every.clone());
+                        // An empty list names no wallet that was closed: the removal
+                        // of the only one leaves it.
+                        let closed = !list.is_empty();
+                        let wallet_db = data_dir.join(WALLET_DB_FILE);
                         if let Err(e) = tokio::task::spawn_blocking(move || {
+                            for wallet in stored.iter().filter(|_| closed) {
+                                crate::off_chain::mark_closed(&appdb, &wallet_db, *wallet)?;
+                            }
                             crate::multiwallet::write_startup_list(&appdb, &stored)
                         })
                         .await?
@@ -1099,6 +1110,28 @@ impl NetworkSession {
         );
         if hub.trust.set(Arc::clone(&trust)).is_err() {
             tracing::warn!("the session hub already had a quorum provider");
+        }
+        let closed = crate::off_chain::Closed {
+            appdb: &appdb,
+            persister: &persister,
+            replay: &replay,
+            forks: &store.forks,
+            data_dir: &data_dir,
+            synced: None,
+        };
+        let db_path = data_dir.join(WALLET_DB_FILE);
+        let registered =
+            tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
+                .await?;
+        let registered = registered.unwrap_or_else(|error| {
+            tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+            Vec::new()
+        });
+        for id in registered {
+            let wallet = WalletId(id);
+            if !store.is_unloaded(&id) {
+                closed.take_back_or_log(wallet).await;
+            }
         }
         let loaded = manager
             .load_from_persistor()
@@ -1281,6 +1314,7 @@ impl NetworkSession {
             spv_wanted: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             spv_ended: std::sync::atomic::AtomicBool::new(false),
+            scanned_blocks: tokio::sync::Mutex::default(),
             #[cfg(test)]
             spv_revived: AtomicU64::new(0),
             #[cfg(test)]
@@ -1353,6 +1387,7 @@ impl NetworkSession {
         session.attach_sweep_resend();
         session.attach_rebroadcast_rebuild(rebuild_requests);
         session.attach_spv_watch();
+        session.attach_scanned_blocks();
         session.attach_balance_reread();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
@@ -1925,6 +1960,7 @@ impl NetworkSession {
     pub(crate) async fn stop_spv_inner(&self, manager: &Manager) -> Result<(), EngineError> {
         self.leases.spv_stopped();
         self.abort_resends();
+        self.write_scanned_blocks().await;
         let stopped = manager.spv().stop().await;
         if stopped.is_ok() {
             self.hub.end_rebroadcast_holds();

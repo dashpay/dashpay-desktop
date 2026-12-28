@@ -54,8 +54,7 @@ test("B-02, B2-03: Dash, Shielded and Platform put Share, the rows and the list 
   await settle(page);
   const shielded = await at("shielded-receive-share");
   // B2-03: nothing about tokens on a phone's Receive (they are in My profile and Send's options).
-  await expect(page.getByTestId("receive-tokens")).toHaveCount(0);
-  await expect(page.getByTestId("shielded-token-hint")).toHaveCount(0);
+  await expect(page.getByTestId("page-receive")).not.toContainText(/token/i);
   await page.getByTestId("platform-receive-toggle").tap();
   await page.getByTestId("platform-receive-share").waitFor();
   await settle(page);

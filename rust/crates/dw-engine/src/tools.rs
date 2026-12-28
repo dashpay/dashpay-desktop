@@ -346,9 +346,23 @@ impl NetworkSession {
         floor: u32,
     ) -> Result<u32, EngineError> {
         self.refuse_while_restored()?;
+        self.refuse_until_taken_back(wallet_id)?;
         let replay = self.replay_wait(wallet_id, floor).await;
         self.hub.check_fork_spend(wallet_id)?;
         replay
+    }
+
+    /// A wallet that knows a block the network replaced, and could not be taken back
+    /// for it at its load, may hold coins that are none any more, or offer one a
+    /// payment spends: no rescan ends that, only a load that stores it. Asked by
+    /// [`Self::replay_guard`], and where a masternode's kept inputs are signed.
+    pub(crate) fn refuse_until_taken_back(&self, wallet: WalletId) -> Result<(), EngineError> {
+        match self.live()?.store.forks.followed.not_taken_back(wallet) {
+            false => Ok(()),
+            true => Err(EngineError::Storage(
+                "blocks the network replaced could not be taken out of the wallet".into(),
+            )),
+        }
     }
 
     /// [`Self::replay_guard`] without the money gate: what waits for a
@@ -1227,7 +1241,12 @@ impl NetworkSession {
             .chain(self.live()?.store.unloaded().into_iter().map(WalletId))
             .collect();
         self.appdb_op(move |db| {
-            (every.iter()).try_for_each(|w| crate::tx_actions::forget_spend_notes(db, *w))
+            (every.iter()).try_for_each(|w| {
+                // Each is scanned again from its birth, on whatever chain comes.
+                let scope = dw_appdb::local_scope(&w.to_string());
+                db.set_setting(&scope, crate::scanned_block::KEY, None)?;
+                crate::tx_actions::forget_spend_notes(db, *w)
+            })
         })
         .await
     }

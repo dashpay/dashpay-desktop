@@ -4371,6 +4371,7 @@ impl RegistrationLib for PwLib {
             Err(crate::EngineError::RescanInProgress) => Some(PlatformError::ContextUnavailable),
             Err(crate::EngineError::RescanInterrupted) => Some(PlatformError::RescanInterrupted),
             Err(crate::EngineError::Restored) => Some(PlatformError::Restored),
+            Err(e @ crate::EngineError::Storage(_)) => Some(e.into()),
             _ => None,
         }
     }

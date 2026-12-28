@@ -126,13 +126,14 @@ fn repairs(
         blocks.len() == 1 && !replaced(&forked, t, block) && !abandoned.contains(t)
     });
     let heights = lost.values().flatten().map(|b| b.0).collect();
-    let headers = crate::chain_gaps::saved_headers_at(data_dir, &heights)
+    let headers = crate::chain_gaps::saved_headers(data_dir, &heights)
         .map_err(|e| storage("the saved headers", e))?;
     for (txid, blocks) in &lost {
         let Some(&(height, hash)) = blocks.first() else {
             continue;
         };
-        let Some(&(_, time)) = headers.get(&height).filter(|(saved, _)| *saved == hash) else {
+        let there = headers.hashes.get(&height) == Some(&hash);
+        let Some(&time) = headers.times.get(&height).filter(|_| there) else {
             continue;
         };
         let record = (persister.get_core_tx_record(wallet.0, txid))

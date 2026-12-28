@@ -117,6 +117,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::shielded_move_finish` | dw-engine/src/platform/shielded.rs | `shielded_move_finish` |
 | `DashPay::shielded_move_quote` | dw-engine/src/platform/shielded.rs | `shielded_move_quote` |
 | `DashPay::shielded_moves` | dw-engine/src/platform/shielded.rs | `shielded_moves` |
+| `DashPay::shielded_new_address` | dw-engine/src/platform/shielded.rs | `shielded_new_address` |
 | `DashPay::shielded_receive_address` | dw-engine/src/platform/shielded.rs | `shielded_receive_address` |
 | `DashPay::shielded_send` | dw-engine/src/platform/shielded.rs | `cardsrelay_gift_card_pay_shielded`, `shielded_send` |
 | `DashPay::shielded_send_quote` | dw-engine/src/platform/shielded.rs | `shielded_send_quote` |
