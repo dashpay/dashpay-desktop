@@ -5452,7 +5452,7 @@ mod tests {
     }
 
     #[test]
-    fn late_verified_lock_restores_a_forked_out_coinjoins_rounds() {
+    fn a_forked_out_coinjoin_keeps_its_rounds() {
         use crate::history::ForkRestorations;
         use key_wallet::transaction_checking::BlockInfo;
 
@@ -5514,10 +5514,7 @@ mod tests {
                     .rounds
             };
             let mark = session.hub.coin_mark(&f.wallet);
-            assert_eq!(
-                rounds_of(session.read_mix_view(f.wallet).await.unwrap()),
-                rounds::ROUNDS_UNKNOWN_TX,
-            );
+            assert_eq!(rounds_of(session.read_mix_view(f.wallet).await.unwrap()), 0);
             let (restored, _) =
                 history.note_instant_lock(&coin.txid, Some(&[previous]), |_| false, |_| false);
             assert_eq!(restored, vec![f.wallet]);

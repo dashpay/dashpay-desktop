@@ -940,13 +940,20 @@ impl NetworkSession {
             // hold back the payment itself.
             let claim = hardware::device_claim(&psbt);
             for (id, w, _, fence) in &owning {
-                let snapshot = this.coin_snapshot_exempt(fence, w, Some(claim)).await?;
-                let recovery_excluded = {
+                let snapshot = (this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx))).await?;
+                let (mut recovery_excluded, own, taken) = {
                     let state = crate::wallet_read::info_of(w).await?;
-                    this.hub.recovery_exclusions(*id, &state.core_wallet)
+                    let core = &state.core_wallet;
+                    let excluded = this.hub.recovery_exclusions(*id, core);
+                    let own = this.hub.free_for_itself(*id, core, &tx, false);
+                    (excluded, own, this.hub.input_gone(*id, core, &tx))
                 };
+                recovery_excluded.retain(|coin, _| !own.contains(coin));
                 let unresolved = this.leases.unresolved_lock_inputs(*id);
                 check_held_inputs(&tx, &snapshot, &recovery_excluded, &unresolved)?;
+                if let Some(coin) = taken {
+                    return Err(super::SendFailure::OutpointUnavailable(coin).into());
+                }
             }
             held_lock_input(&tx, &this.leases.unresolved_lock_inputs_of_any())?;
             if seam.is_none() && !started {

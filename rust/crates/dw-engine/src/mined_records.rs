@@ -8,8 +8,8 @@
 //! ([`crate::platform::lease`]).
 //! - [`recall`] gives key-wallet the stored record of such a lock first, so
 //!   that the send changes nothing.
-//! - [`put_back`] puts the records earlier versions stored without their block
-//!   back into it, before their wallet loads.
+//! - [`put_back`] puts the records that need it, and that earlier versions stored
+//!   without their block, back into it, before their wallet loads.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -20,7 +20,7 @@ use key_wallet::managed_account::transaction_record::{OutputRole, TransactionRec
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::changeset::{
-    CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
+    BlockSpend, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet_storage::SqlitePersister;
 
@@ -104,8 +104,8 @@ fn read_only(db_path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
 /// The records of `wallet` that lost their block, in it again, where the header
 /// saved on this device at that height is the block's: one without a saved
 /// header waits for a later start. A record a fork took out of its block, or
-/// that is abandoned, stays as it is, and so does one the wallet knows without
-/// ([`needs_its_block`]). A coin such a record pays that another
+/// that is abandoned, stays as it is, and so does one whose block its spends already
+/// show ([`needs_its_block`]). A coin such a record pays that another
 /// one spends is spent, one that still waits for its block too.
 fn repairs(
     persister: &SqlitePersister,
@@ -129,6 +129,9 @@ fn repairs(
     let heights = lost.values().flatten().map(|b| b.0).collect();
     let headers = crate::chain_gaps::saved_headers(data_dir, &heights)
         .map_err(|e| storage("the saved headers", e))?;
+    let spends = (persister.block_spent_outpoints(&wallet.0))
+        .inspect_err(|error| tracing::error!(%wallet, %error, "the coins blocks spent do not read"))
+        .ok();
     for (txid, blocks) in &lost {
         let Some(&(height, hash)) = blocks.first() else {
             continue;
@@ -143,8 +146,8 @@ fn repairs(
             tracing::error!(%wallet, %txid, %error, "a payment stored without its block does not read");
             None
         });
-        if let Some(mut record) =
-            (record).filter(|r| r.context.block_info().is_none() && needs_its_block(r))
+        if let Some(mut record) = (record)
+            .filter(|r| r.context.block_info().is_none() && needs_its_block(r, spends.as_ref()))
         {
             let block = BlockInfo::new(height, hash, time);
             record.update_context(TransactionContext::InBlock(block));
@@ -203,14 +206,26 @@ pub(crate) fn put_back(
 /// Whether the wallet needs `record` to name its block: it pays the wallet, or is
 /// an asset lock, which [`NetworkSession::recall`] looks up. The spends of any other
 /// payment say which block it is in
-/// ([`crate::history::WalletHistory::mined_by_spends`]).
-fn needs_its_block(record: &TransactionRecord) -> bool {
+/// ([`crate::history::WalletHistory::spent_in_blocks`]), but not where `spends` lack a
+/// coin of the wallet; where another spent one, the payment is in none. Without `spends`,
+/// which did not read, such a payment waits for a later start.
+fn needs_its_block(
+    record: &TransactionRecord,
+    spends: Option<&BTreeMap<OutPoint, BlockSpend>>,
+) -> bool {
     use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
     let pays = |role| matches!(role, OutputRole::Received | OutputRole::Change);
     matches!(
         record.transaction.special_transaction_payload,
         Some(TransactionPayload::AssetLockPayloadType(_))
     ) || (record.output_details.iter()).any(|o| pays(o.role))
+        || spends.is_some_and(|spends| {
+            let by: Vec<Option<Txid>> = (record.input_details.iter())
+                .filter_map(|own| record.transaction.input.get(own.index as usize))
+                .map(|input| (spends.get(&input.previous_output)).map(|s| s.spender_txid))
+                .collect();
+            by.contains(&None) && by.iter().flatten().all(|txid| *txid == record.txid)
+        })
 }
 
 /// Whether a fork took the record `txid` out of `block`.
@@ -320,4 +335,80 @@ impl NetworkSession {
 
 fn block_of(context: &TransactionContext) -> Option<Block> {
     context.block_info().map(|b| (b.height(), b.block_hash()))
+}
+
+#[cfg(test)]
+mod tests {
+    use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::managed_account::transaction_record::{InputDetail, TransactionDirection};
+    use key_wallet::transaction_checking::TransactionType;
+
+    use super::*;
+
+    fn coin(n: u8) -> OutPoint {
+        OutPoint::new(Txid::from_byte_array([n; 32]), 0)
+    }
+
+    /// A payment of the wallet's `coins`, without change.
+    fn payment(coins: [u8; 2]) -> TransactionRecord {
+        let address = dashcore::Address::p2pkh(
+            &dashcore::PublicKey::from_slice(&[2; 33]).unwrap(),
+            dashcore::Network::Regtest,
+        );
+        let input = coins.map(|n| dashcore::TxIn {
+            previous_output: coin(n),
+            ..Default::default()
+        });
+        let own = [0, 1].map(|index| InputDetail {
+            index,
+            value: 5,
+            address: address.clone(),
+        });
+        TransactionRecord::new(
+            dashcore::Transaction {
+                version: 2,
+                lock_time: 0,
+                input: input.into(),
+                output: Vec::new(),
+                special_transaction_payload: None,
+            },
+            AccountType::Standard {
+                index: 0,
+                standard_account_type: StandardAccountType::BIP44Account,
+            },
+            TransactionContext::Mempool,
+            TransactionType::Standard,
+            TransactionDirection::Outgoing,
+            own.into(),
+            Vec::new(),
+            -10,
+        )
+    }
+
+    /// Of payments beside each other, each is judged by its own coins: the first two
+    /// overlap, the last two are alike.
+    #[test]
+    fn a_payment_needs_its_block_whatever_the_others_beside_it_do() {
+        let all = [[1, 2], [2, 3], [4, 5], [6, 7]].map(payment);
+        let needs = |spent: &[(u8, usize)]| {
+            let spends = (spent.iter()).map(|(n, by)| {
+                let spend = BlockSpend {
+                    outpoint: coin(*n),
+                    height: 9,
+                    block_hash: BlockHash::from_byte_array([9; 32]),
+                    spender_txid: all[*by].txid,
+                };
+                (coin(*n), spend)
+            });
+            let spends = spends.collect();
+            all.each_ref().map(|r| needs_its_block(r, Some(&spends)))
+        };
+        assert_eq!(needs(&[(1, 0)]), [true; 4], "nothing against any");
+        assert_eq!(needs(&[(2, 0)]), [true, false, true, true]);
+        assert_eq!(needs(&[(2, 1)]), [false, true, true, true]);
+        assert_eq!(needs(&[(1, 0), (2, 0)]), [false, false, true, true]);
+        assert_eq!(needs(&[(4, 2), (5, 2)]), [true, true, false, true]);
+        assert_eq!(needs(&[(6, 3), (7, 3)]), [true, true, true, false]);
+        assert!(!(all.iter()).any(|r| needs_its_block(r, None)), "unread");
+    }
 }

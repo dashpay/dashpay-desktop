@@ -1699,7 +1699,7 @@ fn pays_and_signs(
 }
 
 /// Another wallet of the session, with one coin in a block, and what paid it.
-fn second_wallet(
+pub(super) fn second_wallet(
     engine: &Engine,
     session: &Arc<NetworkSession>,
 ) -> (WalletId, dashcore::Transaction) {
@@ -2548,15 +2548,15 @@ fn refuse_notes(session: &NetworkSession, refused: bool) {
     refuse_setting(session, crate::off_chain::KEY, refused);
 }
 
-fn refuse_setting(session: &NetworkSession, key: &str, refused: bool) {
+pub(super) fn refuse_setting(session: &NetworkSession, key: &str, refused: bool) {
     let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite")).unwrap();
     db.execute_batch(&if refused {
         format!(
-            "CREATE TRIGGER refuse_{key} BEFORE INSERT ON settings_kv \
+            "CREATE TRIGGER \"refuse_{key}\" BEFORE INSERT ON settings_kv \
              WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
         )
     } else {
-        format!("DROP TRIGGER refuse_{key};")
+        format!("DROP TRIGGER \"refuse_{key}\";")
     })
     .unwrap();
 }

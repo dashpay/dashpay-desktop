@@ -1404,6 +1404,7 @@ impl NetworkSession {
         session.attach_spv_watch();
         session.attach_scanned_blocks();
         session.attach_balance_reread();
+        session.attach_replaced_claims();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
         session.attach_lock_rerun();

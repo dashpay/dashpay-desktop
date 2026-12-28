@@ -1722,18 +1722,23 @@ fn r1_f3_the_real_spv_dispatch_stops_at_the_permit_deadline() {
             .await
             .unwrap();
         let wallet = f.session.wallet(&f.wallet).await.unwrap();
-        let held = wallet.state_mut().await;
+        let pause = Arc::new(crate::coins::TestPause::default());
+        *f.session.hub.pause_hand_off.lock().unwrap() = Some(Arc::clone(&pause));
         let task = tokio::spawn({
             let d = Arc::clone(&d);
             async move { d.broadcast(p).await }
         });
         tokio::time::timeout(Duration::from_secs(5), async {
-            while l.view().unwrap().in_flight == 0 {
+            while !pause.reached.load(std::sync::atomic::Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
         .unwrap();
+        assert!(l.view().unwrap().in_flight > 0);
+        let held = wallet.state_mut().await;
+        pause.release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
         f.session.lock_vault().await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         // The library call is dropped at the deadline and the attempt

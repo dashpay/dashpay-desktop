@@ -570,9 +570,9 @@ fn test_recovery_excludes_a_reservation_held_by_a_fork_kept_lock() {
     assert_abandon_cannot_spend(&f, &id);
 }
 
-#[test]
-fn test_recovery_excludes_a_pending_unproven_reservation() {
-    let f = fx(3, true);
+/// A participant whose reserved coin comes from a payment in a block, once its signed
+/// copy is out: the session, that payment and the coin.
+fn funded_by_a_payment(f: &Fx) -> (String, Transaction, OutPoint) {
     let value = 300 * COIN + 50_000;
     let parent = f.credit(1, 40, value + 10_000);
     let template = f.credit(1, 41, value);
@@ -601,10 +601,168 @@ fn test_recovery_excludes_a_pending_unproven_reservation() {
         e.context =
             TransactionContext::InBlock(BlockInfo::new(1, dashcore::BlockHash::all_zeros(), 0));
     });
-    let id = three_approved_after_b(&f, COIN, RewardChoice::Refund, 1);
+    let id = three_approved_after_b(f, COIN, RewardChoice::Refund, 1);
     f.imported(1, &f.message(0, &id));
     f.sign(1, &id, 301 * COIN).unwrap();
-    assert_eq!(reserved_coins(&f, 1, &id), [coin]);
+    assert_eq!(reserved_coins(f, 1, &id), [coin]);
+    (id, payment, coin)
+}
+
+/// The payment `txid` is out of its block, as a fork leaves it.
+fn out_of_its_block(f: &Fx, w: usize, txid: Txid) {
+    (f.session.hub.history).with_wallet(f.wallets[w], |h| {
+        assert_eq!(h.truncate(&[txid], &[], &[], false), [txid]);
+    });
+}
+
+/// Whether the recovery offers the saved spend back again; the call agrees, and sends the
+/// same transaction or nothing.
+fn goes_again(f: &Fx, id: &str, what: &str) -> bool {
+    let offered = (f.recovery(1, id).actions).contains(&RecoveryAction::ResendAbandon {
+        charge: spend_fee(1),
+    });
+    let (saved, sent) = (f.row(1, id).abandon_tx, f.net.sent().len());
+    let result = f.resend_abandon(1, id, COIN);
+    assert_eq!(result.is_ok(), offered, "{what}: {:?}", result.map(drop));
+    let after = f.net.sent();
+    assert_eq!(after.len(), sent + usize::from(offered), "{what}");
+    if offered {
+        let last = dashcore::consensus::serialize(after.last().unwrap());
+        assert_eq!(Some(last), saved, "{what}");
+    }
+    assert_eq!(f.row(1, id).abandon_tx, saved, "{what}: still saved");
+    offered
+}
+
+/// A spend back saved and not known as sent stays offered while the payment its coin comes
+/// from is out of its block. A refusal by the network leaves it saved and offered. Every
+/// other hold keeps it back.
+#[test]
+fn test_a_saved_spend_back_stays_offered_while_its_coins_payment_is_out_of_its_block() {
+    let f = fx(3, true);
+    let (id, payment, coin) = funded_by_a_payment(&f);
+    f.spv(true, 1);
+    f.net.unconfirm_next();
+    f.abandon(1, &id).unwrap();
+    assert!(f.net.sent().is_empty(), "saved, not known as sent");
+    out_of_its_block(&f, 1, payment.txid());
+    assert_reserved_coin_excluded(&f, coin, ExclusionReason::PendingUnproven);
+    f.net.reject_next();
+    let _ = f.resend_abandon(1, &id, COIN);
+    assert!(f.net.sent().is_empty(), "refused by the network");
+    assert!(goes_again(&f, &id, "after that"));
+
+    let wallet = f.wallets[1];
+    let history = &f.session.hub.history;
+    let hold = crate::rescan_hold::RescanHold::new(0, 100);
+    history.with_wallet(wallet, |h| h.rescan_holds.insert(coin, hold));
+    assert!(!goes_again(&f, &id, "a rescan"));
+    history.with_wallet(wallet, |h| h.rescan_holds.remove(&coin));
+    assert!(goes_again(&f, &id, "no rescan"));
+    let other = crate::send::SpendOwner::Tx(Txid::from_byte_array([9; 32]));
+    f.session.spends.reserve(wallet, other, [coin]);
+    assert!(!goes_again(&f, &id, "another spend"));
+    f.session.spends.release(&wallet, other);
+    assert!(goes_again(&f, &id, "no other spend"));
+    let beside = foreign_spend(&[coin], 1);
+    history.with_wallet(wallet, |h| {
+        let entry = crate::history::TxEntry {
+            tx: beside.clone(),
+            ..h.txs[&payment.txid()].clone()
+        };
+        h.txs.insert(beside.txid(), entry);
+        let mark = h.fork_replaced[&payment.txid()];
+        h.fork_replaced.insert(beside.txid(), mark);
+    });
+    assert!(!goes_again(&f, &id, "another payment out of its block"));
+    history.with_wallet(wallet, |h| {
+        h.fork_replaced.remove(&beside.txid());
+        h.txs.remove(&beside.txid());
+    });
+    assert!(goes_again(&f, &id, "no other payment"));
+    let locked = foreign_spend(&[coin], 2).txid();
+    history.note_instant_lock(&locked, Some(&[coin]), |_| false, |_| false);
+    assert!(!goes_again(&f, &id, "a locked payment"));
+}
+
+/// Nothing is free for a spend whose coin's payment was abandoned.
+#[test]
+fn test_a_saved_spend_back_has_no_way_past_an_abandoned_payment() {
+    let f = fx(3, true);
+    let (id, payment, coin) = funded_by_a_payment(&f);
+    f.spv(true, 1);
+    f.net.unconfirm_next();
+    f.abandon(1, &id).unwrap();
+    let bytes = f.row(1, &id).abandon_tx.unwrap();
+    let saved: Transaction = dashcore::consensus::deserialize(&bytes).unwrap();
+    out_of_its_block(&f, 1, payment.txid());
+    let free = || {
+        let (session, wallet, saved) = (Arc::clone(&f.session), f.wallets[1], saved.clone());
+        f.run(f.session.on_runtime(async move {
+            let w = session.wallet(&wallet).await?;
+            let state = crate::wallet_read::info_of(&w).await?;
+            let hub = &session.hub;
+            Ok(hub.free_for_itself(wallet, &state.core_wallet, &saved, true))
+        }))
+        .unwrap()
+    };
+    assert_eq!(free(), [coin].into());
+    f.history_edit(1, payment.txid(), |e| e.abandoned = true);
+    assert_eq!(free(), [].into());
+}
+
+/// Before a spend back is signed, Abandon waits for the payment its coin comes from.
+#[test]
+fn test_a_first_spend_back_waits_for_its_coins_payment() {
+    let f = fx(3, true);
+    let (id, payment, coin) = funded_by_a_payment(&f);
+    f.spv(true, 1);
+    let offered = Some((spend_fee(1), true, None));
+    assert_eq!(abandon_action(&f.recovery(1, &id)), offered);
+    out_of_its_block(&f, 1, payment.txid());
+    assert_reserved_coin_excluded(&f, coin, ExclusionReason::PendingUnproven);
+    assert_abandon_cannot_spend(&f, &id);
+    f.history_edit(1, payment.txid(), |e| {
+        e.context =
+            TransactionContext::InBlock(BlockInfo::new(3, dashcore::BlockHash::all_zeros(), 0));
+    });
+    f.session.hub.history.with_wallet(f.wallets[1], |h| {
+        h.fork_replaced.remove(&payment.txid());
+    });
+    assert_eq!(abandon_action(&f.recovery(1, &id)), offered);
+}
+
+/// A registration out of its block can be sent again, or abandoned in Activity first.
+#[test]
+fn test_a_registration_out_of_its_block_keeps_its_ways_out() {
+    let f = fx(3, true);
+    let id = three_approved(&f);
+    f.both_signed(&id);
+    f.send(0, &id, 400 * COIN + FEE).unwrap();
+    let registration = f.net.sent()[0].clone();
+    f.record(0, &registration);
+    f.spv(true, 1);
+    f.history_edit(0, registration.txid(), |e| {
+        e.context =
+            TransactionContext::InBlock(BlockInfo::new(2, dashcore::BlockHash::all_zeros(), 0));
+    });
+    out_of_its_block(&f, 0, registration.txid());
+    let charge = f.session_of(0, &id).debit.unwrap();
+    let txid = registration.txid().to_string();
+    let r = f.recovery(0, &id);
+    assert_eq!(
+        r.actions,
+        [
+            RecoveryAction::Resend { charge },
+            RecoveryAction::AbandonWalletTx { txid }
+        ]
+    );
+}
+
+#[test]
+fn test_recovery_excludes_a_pending_unproven_reservation() {
+    let f = fx(3, true);
+    let (id, payment, coin) = funded_by_a_payment(&f);
     f.history_edit(1, payment.txid(), |e| {
         e.context = TransactionContext::Mempool
     });

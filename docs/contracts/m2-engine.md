@@ -142,6 +142,16 @@ where noted. **R2 (§2.6–2.8) works**: see the status notes under those tables
 | `export_history_csv(id, filter, sort, unit, type_names, utc_offset_secs)` | async | dash-qt §4.7 bytes: columns `Confirmed`, `Watch-only` (watch-only wallets only), `Date` (`yyyy-MM-ddTHH:mm:ss` at `utc_offset_secs`), `Type`, `Label`, `Address`, `Amount (<unit name>)`, `ID`. Every field quoted, `"` doubled, `,` separators, `\n` line ends, signed amounts with no separators. `type_names` = 19 localized `TxType` strings in enum order; empty = dash-qt English. Golden vectors: `testdata/csv_export.json` (R1 adds them). | `history.invalid_query` (filter, or `type_names` count not 0 or 19) | QT-093 |
 | `tx_notices(id, txids)` | async | `[TxNotice { txid, record_index, amount, timestamp, tx_type, address, label, coinjoin_internal }]` for a `NewTransactions` event: one per dash-qt record. Unknown txids are skipped. | — | QT-031…033, IOS-116 |
 
+A payment that is out of its block stays in Activity as unconfirmed, in the open session as after a restart: one
+that spends the wallet's coins, whoever made it, and one an earlier session stored. Its coins stay spent for it.
+Its change is neither counted nor offered until a block has it, or a lock once the wallet has the payment again,
+also once it was sent again; nor is a received payment that an earlier session stored. Desktop learns of it from
+dash-spv or from the synced headers. `abandon_transaction` gives the
+coins back. It answers `RescanFirst` when the payment's coins were claimed in this session, as at a start, and a
+block had it since. A payment without change is abandoned there too, and its coins can come back only at the next
+start. A signed payment that needs the change of a payment out of its block, or a coin an earlier session received that is
+out of its block, is refused before it is sent: `send.prepared_tx_spent`, a PSBT with `send.outpoint_unavailable`.
+
 When a fork removes a payment whose verified InstantSend lock this wallet learned during the session, Desktop
 keeps its Activity record pending and locked. It excludes any inputs returned to the wallet from balances and
 coin selection, and `abandon_transaction` applies the InstantSend refusal and its ChainLock exception. This
