@@ -798,7 +798,7 @@ struct LoadedHistory {
     /// The wallet's coins processed blocks spent, and the saved headers at those of the
     /// payments no record has in that block.
     block_spends: Vec<platform_wallet::changeset::BlockSpend>,
-    spend_headers: BTreeMap<u32, dashcore::BlockHash>,
+    spend_headers: crate::chain_gaps::SavedHeaders,
     /// The payments this app sent (#88).
     sent: crate::tx_actions::Sent,
     /// Every stored record was listed and read, and so were the abandoned
@@ -1053,11 +1053,11 @@ impl NetworkSession {
                         .map(|s| s.height)
                         .collect();
                     let spend_headers = match heights.is_empty() {
-                        true => BTreeMap::new(),
+                        true => Default::default(),
                         false => crate::chain_gaps::saved_headers(&data_dir, &heights).unwrap_or_else(|e| {
                             tracing::warn!(%wallet, error = %e, "could not read the headers of the blocks that spent the wallet's coins");
                             Default::default()
-                        }).hashes,
+                        }),
                     };
                     LoadedHistory {
                         wallet,
@@ -1360,8 +1360,9 @@ impl NetworkSession {
             // Not before the claims, which are of payments out of a block.
             (self.hub.history).with_wallet(wallet, |h| {
                 for (txid, height, hash) in h.spent_in_blocks() {
-                    if spend_headers.get(&height) == Some(&hash) {
-                        h.mined_by_spends(&txid, height, hash);
+                    if spend_headers.hashes.get(&height) == Some(&hash) {
+                        let time = spend_headers.times.get(&height).copied();
+                        h.mined_by_spends(&txid, height, hash, time.unwrap_or(0));
                     }
                 }
             });
@@ -1909,7 +1910,8 @@ impl NetworkSession {
                 }
                 let still = h.spent_in_blocks();
                 for block in spent.iter().filter(|b| still.contains(b)) {
-                    h.mined_by_spends(&block.0, block.1, block.2);
+                    // The next start reads the time of its header.
+                    h.mined_by_spends(&block.0, block.1, block.2, 0);
                 }
                 changed.extend(demoted.iter().chain(&spent).map(|b| b.0));
                 true
