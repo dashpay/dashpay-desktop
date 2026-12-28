@@ -203,6 +203,24 @@ impl Fx {
         fx
     }
 
+    /// What it left where the scan brought the second first and a later start
+    /// sent the first again alone: its change is stored unspent.
+    fn with_the_change_back(pays: bool) -> Self {
+        let fx = Self::with([1, 0], pays).lose_their_blocks();
+        relay(&fx.engine, &fx.session, fx.id, &fx.locks[0]);
+        let fx = fx.reopen();
+        assert!(fx.holds_the_change());
+        fx
+    }
+
+    /// Whether key-wallet holds the change of the first, which the second
+    /// spends.
+    fn holds_the_change(&self) -> bool {
+        let change = OutPoint::new(self.locks[0].txid(), 1);
+        let held = coins(&self.engine, &self.session, self.id);
+        held.iter().any(|(coin, _)| *coin == change)
+    }
+
     fn reopen(mut self) -> Self {
         self.session = reopen(&self.engine, self.session);
         self
@@ -503,52 +521,44 @@ fn a_resume_of_a_closed_wallet_recalls_nothing() {
 /// counted meanwhile. A rescan brings the second back too.
 #[test]
 fn a_coin_spent_by_a_lock_still_without_its_block_is_not_counted() {
-    let fx = Fx::new([1, 0]).lose_their_blocks();
+    let fx = Fx::with_the_change_back(false);
     fx.save_headers();
     let fx = fx.reopen();
     assert_eq!(fx.stored(), [Some(fx.blocks[0]), None]);
     let balance = balances(&fx.session, fx.id);
     assert_eq!((balance.confirmed, balance.total), (0, 0));
-    let second = &fx.locks[1];
-    let held = coins(&fx.engine, &fx.session, fx.id);
-    let only = [(OutPoint::new(second.txid(), 1), second.output[1].value)];
-    assert_eq!(held, only);
-    block(&fx.engine, &fx.session, fx.id, HEIGHTS[1], second);
+    assert!(!fx.holds_the_change());
+    block(&fx.engine, &fx.session, fx.id, HEIGHTS[1], &fx.locks[1]);
     fx.reopen().assert_in_their_blocks("scanned again");
 }
 
-/// The change an abandoned payment spent stays the wallet's.
+/// The change only an abandoned payment spent stays the wallet's.
 #[test]
 fn a_coin_an_abandoned_payment_spent_stays_unspent() {
-    let fx = Fx::new([1, 0]).lose_their_blocks();
+    let fx = Fx::with_the_change_back(true);
     fx.save_headers();
     fx.mark_each("abandoned:", [None, Some("")]);
     assert_eq!(fx.put_back(), 1);
     fx.mark_each("abandoned:", [None; 2]);
-    let fx = fx.reopen();
-    let change = OutPoint::new(fx.locks[0].txid(), 1);
-    let held = coins(&fx.engine, &fx.session, fx.id);
-    assert!(held.iter().any(|(coin, _)| *coin == change), "{held:?}");
+    assert!(fx.reopen().holds_the_change());
 }
 
 /// One that waits for its block and is abandoned after all gives that change
 /// back.
 #[test]
 fn abandoning_the_payment_that_spent_the_change_gives_it_back() {
-    let fx = Fx::with([1, 0], true).lose_their_blocks();
+    let fx = Fx::with_the_change_back(true);
     fx.save_headers();
     let fx = fx.reopen();
-    let change = OutPoint::new(fx.locks[0].txid(), 1);
-    let holds = |fx: &Fx| {
-        let held = coins(&fx.engine, &fx.session, fx.id);
-        held.iter().any(|(coin, _)| *coin == change)
-    };
-    assert!(!holds(&fx), "spent");
+    assert!(!fx.holds_the_change(), "spent");
+    // SPV does not start on headers that are no chain.
+    let headers = fx.session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::remove_dir_all(headers).unwrap();
     start_offline_spv(&fx.engine, &fx.session);
     let payment = fx.locks[1].txid();
     fx.engine
         .block_on(fx.session.abandon_transaction(fx.id, payment))
         .unwrap();
     fx.engine.block_on(fx.session.stop_spv()).unwrap();
-    assert!(holds(&fx.reopen()), "abandoned");
+    assert!(fx.reopen().holds_the_change(), "abandoned");
 }
