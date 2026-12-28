@@ -300,6 +300,8 @@ pub(crate) struct SignedLock {
     pub(crate) inputs: Vec<OutPoint>,
     /// Its `signed_lock` row landed (or was loaded).
     pub(crate) durable: bool,
+    /// Its place among the wallets' signed locks: a later one's is higher.
+    pub(crate) seq: u64,
 }
 
 /// One of Repair's self-spends of a funding step, standing against its
@@ -1570,6 +1572,16 @@ impl LeaseTable {
                     .fence
                     .signed_lock_txids_where(&wallet, |step| step.starts_with("shield/pay-"))
             })
+        })
+    }
+
+    /// The order in which the wallet's payments to Shielded addresses were
+    /// signed, by their locks: a later one's number is higher. `None` until
+    /// the dispatch journal is read.
+    pub(crate) fn shield_payment_order(&self, wallet: WalletId) -> Option<HashMap<Txid, u64>> {
+        self.with_j(|inner, _| {
+            (inner.fence.journal == JournalState::Ready)
+                .then(|| inner.fence.shield_payment_order(wallet))
         })
     }
 
