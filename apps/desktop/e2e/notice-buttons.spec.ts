@@ -1,7 +1,8 @@
 // A window's notice lines with their own buttons (Home's transfers and moves): no button is drawn over
 // the line's words, at the narrowest window and the usual one, left to right and right to left.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { LANGS } from "./languageFit";
 import { authorize, buttonsOverText, fixtureUrl, openTransfer, SHELL_WIDTHS } from "./helpers";
 
 async function home(page: Page, scenario: string, extra: string) {
@@ -39,6 +40,69 @@ for (const lang of ["en", "ar"])
           expect.soft(b.offCentre, `${testId}: ${b.button}`).toBeLessThanOrEqual(1);
         }
       }
+    });
+
+/** The line's text, button and ×, and the reason under them, as they lie; the text's height in lines. */
+const layout = (row: Locator) =>
+  row.evaluate((el) => {
+    const box = (sel: string) => el.querySelector(sel)?.getBoundingClientRect();
+    const [text, button, why, x] = [box(".transfer-attention-text")!, box(".dash-button")!, box(".dash-button-why")!, box(".transfer-attention-dismiss")];
+    const line = parseFloat(getComputedStyle(el.querySelector(".transfer-attention-text")!).lineHeight);
+    const beside = [button, ...(x ? [x] : [])];
+    return {
+      lines: Math.round(text.height / line),
+      overlap: beside.some((b) => b.left < text.right && b.right > text.left),
+      apart: beside.some((b) => b.top >= text.bottom || b.bottom <= text.top),
+      reasonUnder: why.top >= Math.max(text.bottom, ...beside.map((b) => b.bottom)) - 1,
+      wider: el.scrollWidth > el.clientWidth,
+    };
+  });
+
+for (const size of [{ width: 1000, height: 760 }, SHELL_WIDTHS.narrow])
+  for (const [testId, open] of [
+    [
+      "pending-checking",
+      async (page: Page) => {
+        await home(page, "shielded-checking", "");
+        await page.getByTestId("pending-checking-action").click();
+      },
+    ],
+    [
+      "shielded-move-needsUser",
+      async (page: Page) => {
+        await home(page, "shielded-nine-notes-stops", "");
+        await openTransfer(page, "shieldedToCore");
+        await page.getByTestId("transfer-max").click();
+        await page.getByTestId("transfer-continue").click();
+        await authorize(page, page.getByTestId("shielded-go"));
+        await page.getByTestId("shielded-move-needsUser").waitFor();
+        await page.evaluate(() => {
+          const f = window.__dwFixture!;
+          f.world.wallets[0].summary = { ...f.world.wallets[0].summary, watchOnly: true };
+          f.emit({ kind: "walletsChanged", network: f.world.launch.network.dirName });
+        });
+      },
+    ],
+  ] as const)
+    test(`why a line's button is off stands under the line, which keeps its room, in every language (${testId}, ${size.width} wide)`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await open(page);
+      const row = page.getByTestId(testId);
+      const why = row.locator(".dash-button-why");
+      await expect(why).not.toBeEmpty();
+      const english = await why.textContent();
+      for (const lang of ["en", ...LANGS]) {
+        await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
+        await (lang === "en" ? expect(why).toHaveText(english!) : expect(why).not.toHaveText(english!));
+        const { lines, ...rest } = await layout(row);
+        expect.soft(rest, lang).toEqual({ overlap: false, apart: false, reasonUnder: true, wider: false });
+        expect.soft(lines, lang).toBeLessThanOrEqual(3);
+      }
+      // A text of several lines too: the button and the × stay beside it.
+      await row.locator(".transfer-attention-text").evaluate((el) => (el.textContent = "Dash ".repeat(80)));
+      const { lines, ...rest } = await layout(row);
+      expect(rest).toEqual({ overlap: false, apart: false, reasonUnder: true, wider: false });
+      expect(lines).toBeGreaterThan(1);
     });
 
 const shell = (page: Page, route: "settings" | "home") => page.evaluate((route) => window.__dwFixture!.shellCommand({ kind: "navigate", route }), route);
