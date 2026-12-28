@@ -5393,6 +5393,123 @@ fn a_recovered_payment_takes_no_note_from_another() {
     }
 }
 
+/// Looks at the used payment by `at` as "Check again" does; whether it is
+/// settled now.
+fn looked_at(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint) -> bool {
+    use crate::platform::shield_used::{Scan, check};
+    let wallet = fx.wallet;
+    run(fx, lib, move |s, lib| async move {
+        check(&s, wallet, &*lib, at, Scan::Now).await.1
+    })
+}
+
+/// A payment proved to have made no note is never settled by another one's,
+/// whichever of the two is looked at first, whichever was made first, and
+/// whether or not the notes from before it were kept. The other one is settled
+/// by its own. Where that is not proved, each waits for a note of its own.
+#[test]
+fn a_payment_that_made_no_note_takes_none_from_another() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    for n in 0..16 {
+        let [refused_first, looks_first, kept, proved] = [1, 2, 4, 8].map(|bit| n & bit != 0);
+        let case = format!(
+            "made first: {refused_first}, looked at first: {looks_first}, \
+             kept: {kept}, proved: {proved}"
+        );
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let (one, two) = (used_payment(&fx, &lib), used_payment(&fx, &lib));
+        let (refused, open) = match refused_first {
+            true => (one, two),
+            false => (two, one),
+        };
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            if proved {
+                record_remaining(&s, wallet, LockKindId::Shielded, refused, 5_000_000).await;
+            }
+            if !kept {
+                forget_before(&s, wallet, refused.txid).await;
+            }
+        });
+        let add = |cmx: u8| {
+            let note = delivered(&lib, open, cmx);
+            lib.sent.lock().unwrap().push(note);
+        };
+        let order = match looks_first {
+            true => [refused, open],
+            false => [open, refused],
+        };
+        lib.spent_asked.lock().unwrap().clear();
+        assert!(!looked_at(&fx, &lib, refused), "no note at all: {case}");
+        // Its own look has proved its lock used: a second read could fail.
+        let asked = lib.spent_asked.lock().unwrap().clone();
+        let again = asked.iter().filter(|at| **at == refused).count();
+        assert_eq!(again, 1, "{case}");
+        add(1);
+        for at in order {
+            let settled = looked_at(&fx, &lib, at);
+            assert_eq!(settled, proved && at == open, "one note: {case}");
+        }
+        let linked: Vec<_> = {
+            let linked = lib.linked.lock().unwrap();
+            (linked.iter())
+                .map(|(txid, row)| (*txid, row.note_cmxs.clone()))
+                .collect()
+        };
+        match proved {
+            true => assert_eq!(linked, [(open.txid, vec![[1; 32]])], "{case}"),
+            false => assert_eq!(linked, [], "{case}"),
+        }
+        // Another note of theirs is not the refused one's either.
+        add(2);
+        assert_eq!(looked_at(&fx, &lib, refused), !proved, "two notes: {case}");
+    }
+}
+
+/// Alone, or beside a payment that is settled, a payment proved to have made
+/// no note stays open too, whatever notes there are.
+#[test]
+fn a_payment_that_made_no_note_stays_open_beside_a_settled_one() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    for n in 0..8 {
+        let [beside, linked, kept] = [1, 2, 4].map(|bit| n & bit != 0);
+        let case = format!("beside: {beside}, linked: {linked}, kept: {kept}");
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let refused = used_payment(&fx, &lib);
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            record_remaining(&s, wallet, LockKindId::Shielded, refused, 5_000_000).await;
+            if !kept {
+                forget_before(&s, wallet, refused.txid).await;
+            }
+        });
+        let add = |cmx: u8| {
+            let note = delivered(&lib, refused, cmx);
+            lib.sent.lock().unwrap().push(note);
+        };
+        if beside && linked {
+            let other = used_payment(&fx, &lib);
+            add(1);
+            assert!(looked_at(&fx, &lib, other), "set up: {case}");
+        } else if beside {
+            proved_payment(&fx, &lib);
+            add(1);
+        }
+        for cmx in 2..=4 {
+            assert!(!looked_at(&fx, &lib, refused), "before note {cmx}: {case}");
+            add(cmx);
+        }
+        assert!(!looked_at(&fx, &lib, refused), "{case}");
+        let links = lib.linked.lock().unwrap();
+        assert!(
+            links.iter().all(|(txid, _)| *txid != refused.txid),
+            "{case}"
+        );
+    }
+}
+
 /// A payment settled without its note being named leaves a note that
 /// is not taken for another payment like it.
 #[test]

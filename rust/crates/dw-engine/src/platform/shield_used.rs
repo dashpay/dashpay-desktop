@@ -253,16 +253,22 @@ async fn payment(
     let settled = lib.settled_locks().await;
     let order = (session.leases.shield_payment_order(wallet)).ok_or(PlatformError::Unavailable)?;
     let locks = lib.shield_locks().await;
-    let Some(amount) = (locks.iter().find(|l| l.outpoint == at)).map(|l| l.amount) else {
+    let Some(own) = locks.iter().find(|l| l.outpoint == at) else {
         return Ok(Shown::Unscanned);
     };
-    let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
-    let before = kept_before(session, wallet, at.txid).await?;
+    let amount = own.amount;
     let left = remaining_of(session, wallet, LockKindId::Shielded).await;
     let left = left.unwrap_or_else(|error| {
         tracing::warn!(%wallet, %error, "what is left of partly used locks could not be read");
         HashMap::new()
     });
+    // Its lock is used up now, and had a rest before: it made no note, and any
+    // there is another's.
+    if had_rest(own, &left) {
+        return Ok(Shown::Nothing);
+    }
+    let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
+    let before = kept_before(session, wallet, at.txid).await?;
     let mut alike = Alike::default();
     for lock in &locks {
         let txid = lock.outpoint.txid;
@@ -315,6 +321,12 @@ pub(super) fn signed_after(order: &HashMap<Txid, u64>, lock: Txid, other: Txid) 
     matches!((order.get(&lock), order.get(&other)), (Some(lock), Some(other)) if lock > other)
 }
 
+/// Whether Platform proved a rest of `lock` (`left`).
+fn had_rest(lock: &LockInfo, left: &HashMap<OutPoint, u64>) -> bool {
+    let whole = lock.amount.saturating_mul(CREDITS_PER_DUFF);
+    (left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left))
+}
+
 /// Whether the payment by `lock` made no note of what it was to deliver:
 /// Platform proved a rest of the lock (`left`), and proves it used up now. In
 /// Platform at 5ababe452b, rs-drive's `action_convert_to_operations/shielded/
@@ -327,8 +339,7 @@ async fn made_no_note(
     lock: &LockInfo,
     left: &HashMap<OutPoint, u64>,
 ) -> bool {
-    let whole = lock.amount.saturating_mul(CREDITS_PER_DUFF);
-    if !(left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left)) {
+    if !had_rest(lock, left) {
         return false;
     }
     let read = tokio::time::timeout(NOTES_WAIT, lib.spent(lock.outpoint)).await;
