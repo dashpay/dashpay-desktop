@@ -5593,6 +5593,43 @@ fn a_payment_that_made_no_note_takes_none_from_another() {
     }
 }
 
+/// What Platform says of several payments like the one looked at is waited for
+/// once, not once each. Without an answer they count, so nothing is settled;
+/// with one, the payment is settled by its own note.
+#[test]
+fn a_silent_platform_holds_a_look_up_once() {
+    use crate::platform::shield_used::RESTS_WAIT;
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    const MANY: u32 = 6;
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let refused: Vec<_> = (0..MANY).map(|_| used_payment(&fx, &lib)).collect();
+    let open = used_payment(&fx, &lib);
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, _| async move {
+        for at in refused {
+            record_remaining(&s, wallet, LockKindId::Shielded, at, 5_000_000).await;
+        }
+    });
+    // Known used from here on: its own look asks nothing.
+    checked_open(&fx, &lib, &Arc::default());
+    let note = delivered(&lib, open, 1);
+    lib.sent.lock().unwrap().push(note);
+
+    lib.spent_hangs.store(true, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    checked_open(&fx, &lib, &Arc::default());
+    let took = began.elapsed();
+    assert!(took >= RESTS_WAIT, "set up: {took:?}");
+    assert!(took < RESTS_WAIT * (MANY - 1), "{took:?}");
+    assert!(lib.settles.lock().unwrap().is_empty());
+    assert!(lib.linked.lock().unwrap().is_empty());
+
+    lib.spent_hangs.store(false, Ordering::SeqCst);
+    checked_open(&fx, &lib, &Arc::default());
+    assert_eq!(*lib.settles.lock().unwrap(), [open.txid]);
+}
+
 /// Alone, or beside a payment that is settled, a payment proved to have made
 /// no note stays open too, whatever notes there are.
 #[test]

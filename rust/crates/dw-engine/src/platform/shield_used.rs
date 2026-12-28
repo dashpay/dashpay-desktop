@@ -47,6 +47,13 @@ const BEFORE_WAIT: Duration = Duration::from_secs(2);
 /// How long a check waits for the wallet's notes.
 const NOTES_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a check waits, in all, for what Platform says of the payments
+/// like the one looked at.
+pub(super) const RESTS_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(5),
+};
+
 /// The mark, in the wallet's shield dispatch scope, of a payment whose lock
 /// Platform proved used and whose recipient is not known to be paid.
 pub(super) fn used_key(txid: Txid) -> String {
@@ -270,7 +277,7 @@ async fn payment(
     }
     let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
     let before = kept_before(session, wallet, at.txid).await?;
-    let mut alike = Alike::default();
+    let mut like = Vec::new();
     for lock in &locks {
         let txid = lock.outpoint.txid;
         if lock.amount != amount || !order.contains_key(&txid) || named.contains(&txid) {
@@ -284,15 +291,27 @@ async fn payment(
             Err(_) if before.is_none() => return Ok(Shown::Nothing),
             Err(_) => true,
         };
-        if theirs && (before.is_none() || !made_no_note(lib, lock, &left).await) {
-            if !settled.contains(&txid) {
-                alike.open += 1;
-            } else if before.is_none() || signed_after(&order, txid, at.txid) {
-                alike.later += 1;
-            } else {
-                let before = kept_before(session, wallet, txid).await?;
-                alike.settled.push(before.unwrap_or_default());
-            }
+        if theirs {
+            like.push(lock);
+        }
+    }
+    let without = match before {
+        Some(_) => made_no_note(lib, &like, &left).await,
+        None => HashSet::new(),
+    };
+    let mut alike = Alike::default();
+    for lock in like {
+        let txid = lock.outpoint.txid;
+        if without.contains(&lock.outpoint) {
+            continue;
+        }
+        if !settled.contains(&txid) {
+            alike.open += 1;
+        } else if before.is_none() || signed_after(&order, txid, at.txid) {
+            alike.later += 1;
+        } else {
+            let before = kept_before(session, wallet, txid).await?;
+            alike.settled.push(before.unwrap_or_default());
         }
     }
     let read = tokio::time::timeout(NOTES_WAIT, async {
@@ -333,23 +352,26 @@ fn had_rest(lock: &LockInfo, left: &HashMap<OutPoint, u64>) -> bool {
     (left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left))
 }
 
-/// Whether the payment by `lock` made no note of what it was to deliver:
-/// Platform proved a rest of the lock (`left`), and proves it used up now. In
-/// Platform at 5ababe452b, rs-drive's `action_convert_to_operations/shielded/
+/// Those of `locks` whose payment made no note of what it was to deliver:
+/// Platform proved a rest of the lock (`left`), and proves it used up now,
+/// within [`RESTS_WAIT`] for all of them together. In Platform at 5ababe452b,
+/// rs-drive's `action_convert_to_operations/shielded/
 /// shield_from_asset_lock_transition.rs`, versions 0 (`:43`) and 1 (`:109`), a
 /// shield that executes leaves no rest and adds its note in the same batch. So
 /// none had executed when a rest was proved, and one of that rest delivers
 /// less, at that version's fees.
 async fn made_no_note(
     lib: &impl ShieldedLib,
-    lock: &LockInfo,
+    locks: &[&LockInfo],
     left: &HashMap<OutPoint, u64>,
-) -> bool {
-    if !had_rest(lock, left) {
-        return false;
-    }
-    let read = tokio::time::timeout(NOTES_WAIT, lib.spent(lock.outpoint)).await;
-    read == Ok(SpentRead::Consumed)
+) -> HashSet<OutPoint> {
+    let until = tokio::time::Instant::now() + RESTS_WAIT;
+    let reads = (locks.iter().filter(|lock| had_rest(lock, left))).map(|lock| async {
+        let read = tokio::time::timeout_at(until, lib.spent(lock.outpoint)).await;
+        (read == Ok(SpentRead::Consumed)).then_some(lock.outpoint)
+    });
+    let made_none = futures_util::future::join_all(reads).await;
+    made_none.into_iter().flatten().collect()
 }
 
 /// This install's payments of one amount to one recipient whose note is not
