@@ -56,6 +56,15 @@ it.each(["platform", "shielded"] as const)("keeps a %s request and routes its li
   expect(await cmd.receiveRequests(W)).toEqual([]);
 });
 
+it("gives a different Shielded address each time, as long as the wallet's own", async () => {
+  const own = (await cmd.shieldedReceiveAddress(W)).address;
+  const seen = new Set([own]);
+  for (let i = 0; i < 40; i++) seen.add((await cmd.shieldedNewAddress(W)).address);
+  seen.add((await cmd.createReceiveRequest(W, null, null, null, null, "shielded")).address);
+  expect(seen.size).toBe(42);
+  expect([...seen].every((a) => a.length === own.length)).toBe(true);
+});
+
 describe("fixture receive username (DP3-03)", () => {
   it("is the main name, and a stored request follows it when read", async () => {
     expect(await cmd.receiveUsername(W)).toBeNull();

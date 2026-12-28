@@ -793,7 +793,9 @@ impl DashPay {
     /// a payer who should not see the last one. A scan finds what is paid to
     /// it as it does the default address, a restore's from the phrase alone
     /// included, so nothing is stored. The refusals of
-    /// [`Self::shielded_receive_address`].
+    /// [`Self::shielded_receive_address`]. As
+    /// `platform_wallet_manager_shielded_fresh_address`
+    /// (`rs-platform-wallet-ffi/src/shielded_sync.rs`).
     pub async fn shielded_new_address(&self) -> Result<ShieldedAddress, ShieldedError> {
         self.shielded_receive_address().await?;
         pool::on_wallet(&self.session, self.wallet_id, |_, pw| async move {
