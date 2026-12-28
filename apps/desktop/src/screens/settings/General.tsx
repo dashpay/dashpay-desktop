@@ -365,18 +365,17 @@ function GeneralMore({ network, prefs, save, problem }: { network: NetworkInfo }
 }
 
 /** Reset Options (QT-141, D8): every display setting back to its default, after a confirmation on
- * every platform (audit C-02). The early-release notice once acknowledged stays acknowledged. */
+ * every platform (audit C-02). */
 function ResetCard({ save, problem }: Pick<ReturnType<typeof useSavePrefs>, "save" | "problem">) {
   const t = useT();
   const compact = useCompact();
   const client = useQueryClient();
   const [resetting, setResetting] = useState(false);
   const [resetDone, setResetDone] = useState(false);
-  // The early-release notice once acknowledged is not an option: Reset leaves it acknowledged.
-  const noticeSeen = useUi((s) => s.prefs.preReleaseNoticeDismissed);
+  const legacyNoticeDismissed = useUi((s) => s.prefs.preReleaseNoticeDismissed);
   // A failed save keeps the sheet open with the problem.
   const reset = () =>
-    void save({ ...DEFAULT_PREFS, preReleaseNoticeDismissed: noticeSeen }).then((saved) => {
+    void save({ ...DEFAULT_PREFS, preReleaseNoticeDismissed: legacyNoticeDismissed }).then((saved) => {
       if (!saved) return;
       invalidateExperimentalQueries(client);
       setResetting(false);

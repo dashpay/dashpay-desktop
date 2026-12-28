@@ -53,8 +53,7 @@ goes without the list). Follow [`1.0.1-notes.md`](1.0.1-notes.md):
       system (in a "stable" block: a candidate's file names differ). Everything else is in `<details>` sections by area,
       with a blank line after `<summary>` and before `</details>`.
 - [ ] **One line per paragraph and list item.** GitHub shows every line break in a release body, so don't wrap the text.
-- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is, and the bold warning while there is no
-      completed security review ("No third-party security audit has been done. Use small amounts only.").
+- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is.
 - [ ] **What is in X.Y**: by area, as the user sees it.
 - [ ] **Known limitations**: what does not work or behaves surprisingly, in the user's words; signing and
       notarization state (section 6).

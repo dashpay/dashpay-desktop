@@ -33,7 +33,6 @@ import { TrezorPromptHost } from "../components/TrezorPrompt";
 import { bootAgain, takeSwitchNote } from "../network/switch";
 import { LockScreen, UnlockSheet } from "../screens/LockScreen";
 import { Onboarding } from "../screens/Onboarding";
-import { PreReleaseNotice } from "../screens/PreReleaseNotice";
 import { StorageInUseScreen, StoreNotPrivateScreen, StoreRefusalScreen, StoreRestoreScreen, StoreRetryScreen } from "../screens/StoreRefusal";
 import { walletConnectNetworkSupported, walletConnectPlatformSupported } from "../walletconnect/model";
 import { ReceivedToaster } from "../screens/notifications/Received";
@@ -93,7 +92,6 @@ import { useThemeAttribute } from "./theme";
 import { useStatusBarAppearance } from "./statusBar";
 import { usePhraseBackupMigration } from "./phraseBackup";
 import { t, useLanguageAttributes, useT } from "../i18n";
-import { savePrefs } from "../settings/prefs";
 import { updatesModel, useAutomaticUpdateCheck } from "../settings/updates";
 import { useModel } from "../onboarding/model";
 import { clearWelcomeIntent } from "../onboarding/welcomeIntent";
@@ -527,11 +525,6 @@ function Shell() {
   // Either sheet that starts on the lock screen and stays over the open wallet.
   const forgot = useUi((s) => s.forgotPassphrase || s.startOver);
   const secretShown = useCapturesOff();
-  // The first-run notice stays up until it is dismissed; the save that keeps it dismissed may
-  // fail (the notice then shows again next start), so it does not wait for it.
-  const noticeSaved = useUi((s) => s.prefs.preReleaseNoticeDismissed);
-  const [noticeClosed, setNoticeClosed] = useState(false);
-  const notice = !noticeSaved && !noticeClosed;
   const lock = useLockStatus();
   // Closed until a status says the vault is not locked, and from the lock's event until a status
   // read says so again (api/lockGate.ts). Before the first status there is nothing to show.
@@ -679,15 +672,14 @@ function Shell() {
 
   const sheet = !!(detail && wallet) && !opening;
   const layered = useLayeredSheet();
-  // A sign-in request waits while locked, during onboarding and behind the notice; it opens once
-  // a wallet is open.
+  // A sign-in request waits while locked or during onboarding, until a wallet is open.
   const connect = useUi((s) => s.appConnect);
   // A request that came over WalletConnect opens only for the wallet its session was approved for.
   const connectScope = connect?.walletConnect?.walletId;
   const connectTarget = connectScope ? wallets.data?.find((w) => w.walletId === connectScope) : wallet;
-  const connectWallet = connect && connectTarget && !locked && !opening && !onboarding && !notice ? connectTarget : null;
+  const connectWallet = connect && connectTarget && !locked && !opening && !onboarding ? connectTarget : null;
   const sign = useUi((s) => s.appSign);
-  const signWallet = sign && wallet && !connectWallet && !locked && !opening && !onboarding && !notice ? wallet : null;
+  const signWallet = sign && wallet && !connectWallet && !locked && !opening && !onboarding ? wallet : null;
   const connectOrphaned = !!connect && !!connectScope && !locked && !!wallets.data && !connectTarget;
   useEffect(() => {
     if (!connect || !connectOrphaned) return;
@@ -703,14 +695,14 @@ function Shell() {
     lostPinClosed.current = true;
     closeDialog();
   };
-  const lostPinDue = deviceUnlock?.newPinDue === true && !!wallet && !locked && !covered && !notice;
+  const lostPinDue = deviceUnlock?.newPinDue === true && !!wallet && !locked && !covered;
   useEffect(() => {
     if (lostPinDue && !lostPinClosed.current) ui.set({ dialog: "lostPin" });
   }, [lostPinDue]);
   // Said again after a lock that took it down, until it is closed.
   const unsent = useUnsent(wallet?.walletId);
   const scanOpen = useScanOpen();
-  const unsentDue = unsent !== null && !locked && !covered && !notice && !scanOpen;
+  const unsentDue = unsent !== null && !locked && !covered && !scanOpen;
   useEffect(() => {
     if (unsentDue) ui.set({ dialog: "unsent" });
     else if (unsent === null && ui.get().dialog === "unsent") closeDialog();
@@ -725,7 +717,7 @@ function Shell() {
   const overScreens = dialog === "about" && !(forgot && !onboarding);
   // A new PIN for a lost key opens over the sheet whose prompt asked for it, which then takes the new PIN.
   const overSheets = dialog === "lostPin";
-  const shown = notice || ((locked || onboarding) && !overScreens) || (!overSheets && (sheet || layered || connectWallet || signWallet)) ? null : dialog;
+  const shown = ((locked || onboarding) && !overScreens) || (!overSheets && (sheet || layered || connectWallet || signWallet)) ? null : dialog;
   useEffect(() => {
     if (dialog !== shown) closeDialog();
   }, [dialog, shown]);
@@ -745,8 +737,8 @@ function Shell() {
           walletsLoading={walletsLoading}
           walletsError={walletsError}
           sheet={sheet}
-          inert={notice || onboarding || forgot || sheet || layered || shown !== null || connectWallet !== null || signWallet !== null}
-          layerInert={notice || onboarding}
+          inert={onboarding || forgot || sheet || layered || shown !== null || connectWallet !== null || signWallet !== null}
+          layerInert={onboarding}
           veiled={opening !== null}
           canLock={canLock}
           onLock={lockNow}
@@ -821,8 +813,8 @@ function Shell() {
         </SheetErrorBoundary>
       )}
       {onboarding && (
-        <SheetErrorBoundary scope="sheet:onboarding" inert={notice || shown === "about"} onClose={noWallet ? null : closeOnboarding}>
-          <Onboarding network={network} inert={notice || shown === "about"} onCancel={noWallet ? null : closeOnboarding} onDone={finishOnboarding} />
+        <SheetErrorBoundary scope="sheet:onboarding" inert={shown === "about"} onClose={noWallet ? null : closeOnboarding}>
+          <Onboarding network={network} inert={shown === "about"} onCancel={noWallet ? null : closeOnboarding} onDone={finishOnboarding} />
         </SheetErrorBoundary>
       )}
       {/* In place of the wallet's views, not over them: a locked window holds nothing of the wallet. Once
@@ -832,7 +824,7 @@ function Shell() {
           key={lockKey}
           network={network}
           walletId={lastWalletId}
-          covered={opening !== null || forgot || notice || shown === "about"}
+          covered={opening !== null || forgot || shown === "about"}
           opening={opening !== null}
           epoch={gateOpens.current}
           onTrying={(on, epoch) => {
@@ -851,25 +843,14 @@ function Shell() {
         </SheetErrorBoundary>
       )}
       {/* Over the lock screen, and still open once the recovery unlocked the vault (U-02 D11). */}
-      {startOver && !onboarding && !notice && (
+      {startOver && !onboarding && (
         <SheetErrorBoundary scope="sheet:startOver" onClose={closeStartOver}>
           <StartOverSheet onClose={closeStartOver} />
         </SheetErrorBoundary>
       )}
-      {forgot && !startOver && !onboarding && !notice && (
+      {forgot && !startOver && !onboarding && (
         <SheetErrorBoundary scope="sheet:forgotPassphrase" onClose={closeForgot}>
           <ForgotPassphraseSheet onClose={closeForgot} />
-        </SheetErrorBoundary>
-      )}
-      {/* Over everything, the lock screen too: the first thing a new install shows. */}
-      {notice && (
-        <SheetErrorBoundary scope="sheet:preReleaseNotice" onClose={() => setNoticeClosed(true)}>
-          <PreReleaseNotice
-            onDismiss={() => {
-              setNoticeClosed(true);
-              void savePrefs(backend, launch, { preReleaseNoticeDismissed: true }).catch(() => undefined);
-            }}
-          />
         </SheetErrorBoundary>
       )}
     </PictureScope.Provider>
@@ -913,7 +894,7 @@ function useShellProtection(backend: Backend, discreet: boolean, canLock: boolea
   );
 }
 
-/** A first run before its network is chosen (issue 1867): Welcome and the first-run notice, with no
+/** A first run before its network is chosen (issue 1867): Welcome with no
  * network open, so nothing syncs and no network's folder is made until the choice opens one. */
 function FirstRun() {
   const backend = useBackend();
@@ -921,25 +902,10 @@ function FirstRun() {
   const discreet = useUi((s) => s.discreet);
   const secretShown = useCapturesOff();
   useShellProtection(backend, discreet, false, secretShown);
-  const [noticeClosed, setNoticeClosed] = useState(false);
-  const noticeSaved = useUi((s) => s.prefs.preReleaseNoticeDismissed);
-  const notice = !noticeSaved && !noticeClosed;
   return (
-    <>
-      <SheetErrorBoundary scope="sheet:onboarding" inert={notice} onClose={null}>
-        <Onboarding network={launch.network} inert={notice} onCancel={null} onDone={() => undefined} />
-      </SheetErrorBoundary>
-      {notice && (
-        <SheetErrorBoundary scope="sheet:preReleaseNotice" onClose={() => setNoticeClosed(true)}>
-          <PreReleaseNotice
-            onDismiss={() => {
-              setNoticeClosed(true);
-              void savePrefs(backend, launch, { preReleaseNoticeDismissed: true }).catch(() => undefined);
-            }}
-          />
-        </SheetErrorBoundary>
-      )}
-    </>
+    <SheetErrorBoundary scope="sheet:onboarding" onClose={null}>
+      <Onboarding network={launch.network} onCancel={null} onDone={() => undefined} />
+    </SheetErrorBoundary>
   );
 }
 
