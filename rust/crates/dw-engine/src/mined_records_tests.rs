@@ -729,3 +729,65 @@ fn a_lock_put_back_into_a_replaced_block_is_taken_out_again() {
     assert_eq!(fx.kinds(), [TxStatusKind::Unconfirmed; 2]);
     assert!(!fx.pays(OutPoint::new(fx.locks[1].txid(), 1)));
 }
+
+/// A store that does not write is no base to send from: the wallet does not
+/// load. What it holds is as before, and the next load repairs it.
+#[test]
+fn a_repair_that_fails_for_good_is_an_error() {
+    let fx = Fx::new([0, 1]).lose_their_blocks();
+    fx.save_headers();
+    fx.engine.block_on(fx.session.unload_wallet(fx.id)).unwrap();
+    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let other = rusqlite::Connection::open(db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON core_transactions \
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    other.execute_batch(refuse).unwrap();
+    assert!(fx.engine.block_on(fx.session.load_wallet(fx.id)).is_err());
+    assert_eq!(fx.stored(), [None; 2]);
+    other.execute_batch("DROP TRIGGER refuse").unwrap();
+    fx.engine.block_on(fx.session.load_wallet(fx.id)).unwrap();
+    assert_eq!(fx.stored(), fx.blocks.map(Some));
+}
+
+/// Saved headers that do not read do not keep the wallet closed.
+#[test]
+fn saved_headers_that_do_not_read_leave_the_wallet_open() {
+    let fx = Fx::new([0, 1]).lose_their_blocks();
+    let headers = fx.session.data_dir().join("spv/block_headers");
+    std::fs::create_dir_all(headers.parent().unwrap()).unwrap();
+    std::fs::write(&headers, b"no folder").unwrap();
+    let fx = fx.reopen();
+    assert_eq!(fx.stored(), [None; 2]);
+    assert_eq!(fx.kinds(), [TxStatusKind::Unconfirmed; 2]);
+    std::fs::remove_file(&headers).unwrap();
+    fx.save_headers();
+    fx.reopen().assert_in_their_blocks("put back");
+}
+
+/// One record that does not read does not keep the other lock out of its block.
+#[test]
+fn a_record_that_does_not_read_is_left_out_of_the_repair() {
+    let fx = Fx::new([0, 1]).lose_their_blocks();
+    fx.save_headers();
+    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let other = rusqlite::Connection::open(db).unwrap();
+    let txid = fx.locks[0].txid();
+    let blob = |value: &[u8]| {
+        let set = "UPDATE core_transactions SET record_blob = ?1 WHERE txid = ?2";
+        let row = rusqlite::params![value, AsRef::<[u8]>::as_ref(&txid)];
+        assert_eq!(other.execute(set, row).unwrap(), 1);
+    };
+    let whole: Vec<u8> = other
+        .query_row(
+            "SELECT record_blob FROM core_transactions WHERE txid = ?1",
+            [AsRef::<[u8]>::as_ref(&txid)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    blob(b"damaged");
+    assert_eq!(fx.put_back().unwrap(), 1);
+    blob(&whole);
+    assert_eq!(fx.stored(), [None, Some(fx.blocks[1])]);
+    assert_eq!(fx.put_back().unwrap(), 1);
+    assert_eq!(fx.stored(), fx.blocks.map(Some));
+}

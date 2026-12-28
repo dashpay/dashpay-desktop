@@ -136,8 +136,12 @@ fn repairs(
         let Some(&time) = headers.times.get(&height).filter(|_| there) else {
             continue;
         };
-        let record = (persister.get_core_tx_record(wallet.0, txid))
-            .map_err(|e| storage("a record without a block", e))?;
+        let record = persister.get_core_tx_record(wallet.0, txid);
+        // The load has its own rule for a damaged row; here it is only left out.
+        let record = record.unwrap_or_else(|error| {
+            tracing::error!(%wallet, %txid, %error, "a payment stored without its block does not read");
+            None
+        });
         if let Some(mut record) = record.filter(|r| r.context.block_info().is_none()) {
             let block = BlockInfo::new(height, hash, time);
             record.update_context(TransactionContext::InBlock(block));
@@ -154,21 +158,18 @@ fn repairs(
 }
 
 /// Stores the [`repairs`] of the closed `wallet`; returns how many records are
-/// back in their block. What does not read, or cannot be stored, is logged, and
-/// the next load tries again. An error means that the store keeps the repairs
-/// and may write them later: the wallet must not load without them.
+/// back in their block. What does not read is logged, and the next load tries
+/// again. An error means that the store does not write: it may keep the repairs
+/// for later, and the wallet must not load without them.
 pub(crate) fn put_back(
     persister: &SqlitePersister,
     appdb: &AppDb,
     data_dir: &Path,
     wallet: WalletId,
 ) -> Result<usize, EngineError> {
-    let busy = |e| storage("payments put back into their block", e);
+    let unwritten = |e| storage("payments put back into their block", e);
     // What an earlier attempt left in it.
-    match persister.flush(wallet.0) {
-        Err(e) if e.is_transient() => return Err(busy(e)),
-        _ => {}
-    }
+    persister.flush(wallet.0).map_err(unwritten)?;
     let core = match repairs(persister, appdb, data_dir, wallet) {
         Ok(core) => core,
         Err(error) => {
@@ -191,17 +192,9 @@ pub(crate) fn put_back(
         }
         stored = persister.flush(wallet.0);
     }
-    match stored {
-        Ok(()) => {
-            tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
-            Ok(back)
-        }
-        Err(e) if e.is_transient() => Err(busy(e)),
-        Err(error) => {
-            tracing::error!(%wallet, %error, "payments could not be put back into their block");
-            Ok(0)
-        }
-    }
+    stored.map_err(unwritten)?;
+    tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
+    Ok(back)
 }
 
 /// Whether a fork took the record `txid` out of `block`.
