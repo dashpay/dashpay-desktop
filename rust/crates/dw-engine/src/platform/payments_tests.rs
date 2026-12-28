@@ -491,6 +491,34 @@ fn activity_is_the_pairs_payments_newest_first() {
     assert!(other_owner.unwrap().items.is_empty());
 }
 
+/// A payment that only its spends put in a block sorts as one without a block time,
+/// whenever it was first seen, and keeps that date.
+#[test]
+fn a_first_seen_time_does_not_order_activity_as_a_block_time() {
+    let mut p = Pure::new();
+    let newer = p.received(1, BOB, 70_000, 3_000);
+    let coin = Txid::from_byte_array([0xF1; 32]);
+    let payment = tx(5, vec![input(coin, 5)], vec![out(90_000, external(BOB))]);
+    let txid = payment.txid();
+    let mut payment = ours(entry(payment, TransactionContext::Mempool), 100_000);
+    payment.first_seen = Some(1_000);
+    let mut h = crate::history::WalletHistory::default();
+    h.txs.insert(txid, payment);
+    assert!(h.mined_by_spends(&txid, 10, BlockHash::all_zeros()));
+    p.add(h.txs.remove(&txid).unwrap());
+    let items = p.page(BOB, ActivityFilter::All, None).0;
+    let rows: Vec<_> = (items.into_iter())
+        .map(|i| (i.txid, i.height, i.timestamp))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (txid.to_string(), Some(10), Some(1_000)),
+            (newer.to_string(), Some(10), Some(3_000)),
+        ]
+    );
+}
+
 /// Pages of [`ACTIVITY_PAGE`] items; each cursor is 64 characters of
 /// `[0-9a-f]` plus the direction; pages never repeat or skip an item, and a
 /// payment that lands between pages does not move later pages. A
