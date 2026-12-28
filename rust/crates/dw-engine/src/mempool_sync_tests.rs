@@ -42,6 +42,8 @@ mod islock_spendable_tests;
 #[cfg(unix)]
 #[path = "kill9_abandon_tests.rs"]
 mod kill9_abandon_tests;
+#[path = "mined_records_tests.rs"]
+mod mined_records_tests;
 #[path = "own_spend_balance_tests.rs"]
 mod own_spend_balance_tests;
 #[path = "own_spend_disk_tests.rs"]

@@ -1,5 +1,6 @@
 //! How long the wallet's own part of the sync has not moved, while nothing keeps
-//! it from moving: a new block's header is no progress of it.
+//! it from moving: neither a new block's header nor its filter header or filter is
+//! progress of it.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,11 +13,43 @@ const GAP: Duration = Duration::from_secs(10);
 /// After this long the connections from before may be gone, though still listed.
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
+/// So many block headers ahead are no new blocks but a download, which moves:
+/// dash-spv asks for the filters by the 1,000, so with fewer to come there is
+/// only one range of them.
+const DOWNLOAD: u32 = 1_000;
+
 /// How far dash-spv reports the wallet's own part of the sync.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Heights {
+    pub headers: Option<u32>,
     pub filter_headers: Option<u32>,
+    pub stored_filters: Option<u32>,
     pub filters: Option<u32>,
+}
+
+/// A height that is a move only until it has reached the block headers: then it
+/// follows each new block, whether or not the rest stands still.
+#[derive(Debug, Default)]
+struct Follower {
+    height: Option<u32>,
+    follows: bool,
+}
+
+impl Follower {
+    /// Whether the height reported now is a move.
+    fn report(&mut self, headers: Option<u32>, new: Option<u32>) -> bool {
+        let Some(new) = new else {
+            return false;
+        };
+        let old = self.height.replace(new);
+        let far = (headers.zip(old))
+            .is_some_and(|(headers, old)| headers.saturating_sub(old) >= DOWNLOAD);
+        let back = old.is_some_and(|old| new < old);
+        self.follows &= !far && !back;
+        let moved = old != Some(new) && !self.follows;
+        self.follows |= headers.is_some_and(|headers| new >= headers);
+        moved
+    }
 }
 
 /// A time on both clocks: some systems' monotonic one stands still in a sleep.
@@ -48,7 +81,9 @@ pub(crate) struct Standstill {
     /// The last look with the app on screen.
     seen: Option<Now>,
     /// Kept while dash-spv is started again, which reports them anew.
-    heights: Heights,
+    filters: Option<u32>,
+    filter_headers: Follower,
+    stored_filters: Follower,
     /// A phone's app that is not on screen: what it is still allowed to do there
     /// says nothing.
     hidden: bool,
@@ -89,11 +124,13 @@ impl Standstill {
 
     /// dash-spv reports `heights`; one it has not yet says nothing.
     pub(crate) fn report(&mut self, heights: Heights) {
-        let moved = |old: &mut Option<u32>, new: Option<u32>| {
-            new.is_some() && old.replace(new.unwrap_or_default()) != new
-        };
-        let headers = moved(&mut self.heights.filter_headers, heights.filter_headers);
-        if moved(&mut self.heights.filters, heights.filters) || headers {
+        let headers = heights.headers;
+        let filters = heights
+            .filters
+            .is_some_and(|new| self.filters.replace(new) != Some(new));
+        let filter_headers = self.filter_headers.report(headers, heights.filter_headers);
+        let stored_filters = self.stored_filters.report(headers, heights.stored_filters);
+        if filters || filter_headers || stored_filters {
             self.restart();
         }
     }
@@ -140,6 +177,8 @@ mod tests {
 
     const fn at(filter_headers: u32, filters: u32) -> Heights {
         Heights {
+            headers: Some(305),
+            stored_filters: Some(filters),
             filter_headers: Some(filter_headers),
             filters: Some(filters),
         }
@@ -209,6 +248,100 @@ mod tests {
             s.clock.report(moved);
             assert!(!s.clock.is_stuck(), "{moved:?}");
             assert_eq!(s.stands(1_000, true, true), Some(600));
+        }
+    }
+
+    /// `headers`, `filter_headers` and `stored_filters`; the filters stay at 289.
+    fn all(headers: u32, filter_headers: u32, stored_filters: u32) -> Heights {
+        Heights {
+            headers: Some(headers),
+            filter_headers: Some(filter_headers),
+            stored_filters: Some(stored_filters),
+            filters: Some(289),
+        }
+    }
+
+    #[test]
+    fn what_only_follows_new_blocks_is_no_move() {
+        for stored in [true, false] {
+            let at = |tip| match stored {
+                true => all(tip, tip, tip),
+                false => all(tip, tip, 289),
+            };
+            let blocks = |s: &mut Sync| {
+                (305..=310).find_map(|tip| {
+                    s.clock.report(at(tip));
+                    s.stands(150, true, true).map(|after| (tip, after))
+                })
+            };
+            let mut s = Sync::started();
+            s.stands(500, true, true);
+            assert_eq!(blocks(&mut s), Some((308, 150)), "{stored}");
+            s.clock.started();
+            s.clock.heard_of_headers();
+            s.clock.report(at(311));
+            assert!(s.clock.is_stuck(), "a new start changes nothing: {stored}");
+            s.clock.report(all(311, 303, 289));
+            assert!(!s.clock.is_stuck(), "a replaced block: {stored}");
+            assert_eq!(blocks(&mut s), Some((308, 150)), "{stored}");
+        }
+    }
+
+    /// Both had reached the headers before; then so many came that it is a download.
+    #[test]
+    fn a_download_after_a_long_absence_is_a_move_again() {
+        let mut s = Sync::started();
+        s.clock.report(all(305, 305, 305));
+        for filter_headers in (305..60_000).step_by(2_000) {
+            s.clock.report(all(60_000, filter_headers + 2_000, 305));
+            assert_eq!(s.stands(590, true, true), None, "{filter_headers}");
+        }
+        for stored in (305..60_000).step_by(1_000) {
+            s.clock.report(all(60_000, 60_000, stored + 1_000));
+            assert_eq!(s.stands(590, true, true), None, "{stored}");
+        }
+    }
+
+    /// The headers come by the 2,000, and the rest reaches them each time.
+    #[test]
+    fn a_first_download_moves_with_each_of_its_steps() {
+        let mut s = Sync::started();
+        s.clock.report(all(4_000, 4_000, 4_000));
+        for headers in (6_000..40_000).step_by(2_000) {
+            s.clock
+                .report(all(headers, headers - 2_000, headers - 2_000));
+            s.clock.report(all(headers, headers, headers - 2_000));
+            assert_eq!(s.stands(590, true, true), None, "{headers}");
+            s.clock.report(all(headers, headers, headers));
+            assert_eq!(s.stands(590, true, true), None, "{headers}");
+        }
+    }
+
+    /// Its last part is shorter than the ones before, and both had just reached the
+    /// headers.
+    #[test]
+    fn the_last_part_of_a_first_download_is_a_move() {
+        let mut s = Sync::started();
+        s.clock.report(all(4_000, 4_000, 4_000));
+        s.clock.report(all(5_999, 4_000, 4_000));
+        for (filter_headers, stored) in [(4_000, 4_000), (5_999, 4_000), (5_999, 5_000)] {
+            s.clock.report(all(5_999, filter_headers, stored));
+            assert_eq!(s.stands(590, true, true), None, "{stored}");
+        }
+        s.clock.report(all(5_999, 5_999, 5_999));
+        assert_eq!(s.stands(590, true, true), None);
+    }
+
+    #[test]
+    fn filters_that_come_slowly_while_blocks_do_are_never_stuck() {
+        let mut s = Sync::started();
+        for step in 0..30 {
+            let headers = Some(305 + step * 4);
+            s.clock.report(Heights {
+                headers,
+                ..at(305 + step * 4, 289 + step)
+            });
+            assert_eq!(s.stands(590, true, true), None, "{step}");
         }
     }
 

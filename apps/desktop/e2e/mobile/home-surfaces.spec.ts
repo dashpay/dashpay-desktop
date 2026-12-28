@@ -151,12 +151,16 @@ test("Activity's failed history is the card its loading one is: the same height,
   const height = async (extra: string, testId: string) => {
     await openPhone(page, "funded", "light", `&safeTop=47&safeBottom=34${extra}`);
     await page.getByTestId("hero-amount").waitFor();
-    if (testId === "tx-loading") await page.evaluate(() => window.__dwFixture!.hold("history_page" as never));
+    if (testId === "tx-loading") {
+      // As above: Home's own read takes the first hold, however late it comes.
+      await page.getByTestId("history-loading").waitFor();
+      await page.evaluate(() => window.__dwFixture!.hold("history_page" as never));
+    }
     await tab(page, "activity");
     await page.getByTestId(testId).waitFor();
     return page.getByTestId(testId).evaluate((el) => Math.round(el.getBoundingClientRect().height));
   };
-  const loading = await height("", "tx-loading");
+  const loading = await height("&hold=history_page", "tx-loading");
   const failed = await height("&fail=history_page:rpc", "tx-error");
   expect(failed).toBe(loading);
 });

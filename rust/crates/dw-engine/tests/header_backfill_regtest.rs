@@ -23,7 +23,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
@@ -35,7 +35,8 @@ use dash_spv::types::HashedBlockHeader;
 use dashcore::Network;
 use dw_engine::{
     CoinFilter, DashNetwork, Engine, EngineConfig, EngineEvent, EventSink, HistoryGap,
-    ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, WalletId,
+    HistoryQuery, ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, SyncPhase,
+    TxStatusKind, WalletId,
 };
 use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
 use key_wallet::Wallet;
@@ -84,6 +85,10 @@ fn free_port() -> u16 {
 
 impl Dashd {
     fn start(dashd: &Path, datadir: &Path) -> Self {
+        Self::start_with(dashd, datadir, &[])
+    }
+
+    fn start_with(dashd: &Path, datadir: &Path, more: &[&str]) -> Self {
         let (p2p_port, rpc_port) = (free_port(), free_port());
         let log = std::fs::File::create(datadir.join("dashd.stdout")).unwrap();
         let child = Command::new(dashd)
@@ -107,6 +112,7 @@ impl Dashd {
                 "-rpcpassword=dw".into(),
                 "-fallbackfee=0.00001".into(),
             ])
+            .args(more)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
@@ -1027,6 +1033,107 @@ fn payments_mined_again_only_after_a_restart_count() {
     f.engine.block_on(f.session.stop_spv()).unwrap();
 }
 
+/// The port of a proxy to the node at `port`, which must not encrypt, that passes no
+/// block on while `held`.
+fn without_blocks(port: u16, held: Arc<AtomicBool>) -> u16 {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap().port();
+    let passes = move |mut from: TcpStream, mut to: TcpStream| -> std::io::Result<()> {
+        loop {
+            let mut header = [0; 24];
+            from.read_exact(&mut header)?;
+            let size = u32::from_le_bytes(header[16..20].try_into().unwrap());
+            let mut message = header.to_vec();
+            message.resize(24 + size as usize, 0);
+            from.read_exact(&mut message[24..])?;
+            if &header[4..10] != b"block\0" || !held.load(Ordering::SeqCst) {
+                to.write_all(&message)?;
+            }
+        }
+    };
+    std::thread::spawn(move || {
+        for peer in listener.incoming().map_while(Result::ok) {
+            let node = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (mut asks, mut asked) = (peer.try_clone().unwrap(), node.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut asks, &mut asked);
+                let _ = asked.shutdown(std::net::Shutdown::Both);
+            });
+            let passes = passes.clone();
+            std::thread::spawn(move || {
+                let end = peer.try_clone().unwrap();
+                let _ = passes(node, peer);
+                let _ = end.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    at
+}
+
+/// A block with a payment never comes, while new ones do, with their filters: the
+/// scan stands below it, however far the rest gets.
+#[test]
+fn the_scan_stands_below_a_block_that_does_not_come() {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start_with(&dashd, &node_dir, &["-v2transport=0"]);
+    node.cli(&["createwallet", "miner"]);
+    node.mine(300);
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    let held = Arc::new(AtomicBool::new(false));
+    let options = SessionOptions {
+        spv_peers: vec![format!(
+            "127.0.0.1:{}",
+            without_blocks(node.p2p_port, Arc::clone(&held))
+        )],
+        ..session_options(&node)
+    };
+    f.reopen_with(options, |_| {});
+    f.start_spv();
+    f.wait_scanned(id, 300);
+    f.wait_caught_up();
+    let height = |f: &Fixture, phase: SyncPhase| {
+        let snapshot = f.session.sync_snapshot().unwrap();
+        let phase = snapshot.phases.into_iter().find(|p| p.phase == phase);
+        phase.and_then(|p| p.current_height)
+    };
+    // dash-spv replaces it as a whole.
+    let filters = (f.session.data_dir()).join("spv/filters/segment_000000.dat");
+    let written = || std::fs::metadata(&filters).map_or(0, |file| file.len());
+    held.store(true, Ordering::SeqCst);
+    let paid = node.pay(&first_receive_address(HISTORY_PHRASE));
+    let mut before = written();
+    for tip in 302..=304 {
+        node.mine(1);
+        let deadline = Instant::now() + LOAD_WAIT;
+        while height(&f, SyncPhase::FilterHeaders) != Some(tip) || written() <= before {
+            assert!(Instant::now() < deadline, "no filter came with {tip}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        before = written();
+        let scan = (
+            height(&f, SyncPhase::Filters),
+            f.session.wallet_scan_height(&id),
+        );
+        assert_eq!(scan, (Some(300), Some(300)), "at {tip}");
+        assert!(!f.session.sync_snapshot().unwrap().caught_up);
+    }
+    held.store(false, Ordering::SeqCst);
+    f.reopen(&node);
+    f.start_spv();
+    f.wait_scanned(id, 304);
+    assert_eq!(f.holdings(id), (vec![paid], COIN));
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
 /// A wallet opened later has the payments in the chain's blocks and no others, in
 /// that session and after the next start.
 #[test]
@@ -1173,5 +1280,107 @@ fn a_payment_above_the_last_saved_header_is_found() {
         assert!(Instant::now() < deadline, "missing: {:?}", f.holdings(id));
         std::thread::sleep(Duration::from_millis(100));
     }
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
+/// A payment that sent everything and was mined while the app was closed is confirmed,
+/// and it is at the next start before any connection.
+#[test]
+fn a_payment_of_everything_mined_while_the_app_was_closed_is_confirmed() {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["createwallet", "miner"]);
+    node.mine(149);
+    node.pay(&first_receive_address(HISTORY_PHRASE));
+    node.mine(1);
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(id, node.height());
+    f.wait_caught_up();
+    let draft = f.session.new_tx_draft(id).unwrap();
+    draft
+        .set_recipients(vec![dw_engine::Recipient {
+            address: node.cli(&["-rpcwallet=miner", "getnewaddress"]),
+            amount: COIN,
+            subtract_fee_from_amount: true,
+            label: None,
+            message: None,
+        }])
+        .unwrap();
+    let purpose = dw_vault::GrantPurpose::Spend {
+        max_duffs: 2 * COIN,
+    };
+    let grant = (f.session.vault())
+        .authorize(purpose, Some(&id.0), dw_vault::Credential::None)
+        .unwrap();
+    let prepared = f.engine.block_on(draft.prepare(grant.id)).unwrap();
+    let txid = prepared.summary().txid.clone();
+    // One peer that relays nothing back leaves the outcome unknown.
+    let _ = f.engine.block_on(draft.broadcast(prepared));
+    let deadline = Instant::now() + LOAD_WAIT;
+    while !node.cli(&["getrawmempool"]).contains(&txid) {
+        assert!(Instant::now() < deadline, "the peer never got the payment");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let shown = |f: &Fixture| {
+        let query = HistoryQuery {
+            filter: Default::default(),
+            sort: dw_engine::HistorySort::NewestFirst,
+            cursor: None,
+            limit: 10,
+        };
+        let page = f
+            .engine
+            .block_on(f.session.history_page(id, query))
+            .unwrap();
+        let payment = page.records.into_iter().find(|r| r.txid == txid);
+        payment.map(|r| r.status.kind)
+    };
+    f.reopen_after(&node, |_| node.mine(7));
+    assert_eq!(shown(&f), Some(TxStatusKind::Unconfirmed));
+    f.start_spv();
+    f.wait_scanned(id, node.height());
+    let deadline = Instant::now() + LOAD_WAIT;
+    while shown(&f) != Some(TxStatusKind::Confirmed) {
+        assert!(
+            Instant::now() < deadline,
+            "never confirmed: {:?}",
+            shown(&f)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    f.wait_caught_up();
+    f.reopen(&node);
+    assert_eq!(shown(&f), Some(TxStatusKind::Confirmed), "the next start");
+    assert_eq!(f.session.balances(&id).unwrap().unwrap().total, 0);
+    f.start_spv();
+    f.wait_caught_up();
+    let becomes = |kind: TxStatusKind| {
+        let deadline = Instant::now() + LOAD_WAIT;
+        while shown(&f) != Some(kind) {
+            assert!(Instant::now() < deadline, "{:?}, not {kind:?}", shown(&f));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The new blocks leave it out, and a later one has it again.
+    let replaced = node.height() - 6;
+    node.cli(&[
+        "invalidateblock",
+        &node.cli(&["getblockhash", &replaced.to_string()]),
+    ]);
+    let to = node.cli(&["-rpcwallet=miner", "getnewaddress"]);
+    for _ in 0..9 {
+        node.cli(&["generateblock", &to, "[]"]);
+    }
+    becomes(TxStatusKind::Unconfirmed);
+    node.mine(7);
+    becomes(TxStatusKind::Confirmed);
     f.engine.block_on(f.session.stop_spv()).unwrap();
 }

@@ -2449,6 +2449,10 @@ impl Resumer for SessionTracked {
             Ok(None) => return Resumed::Suppressed,
             Err(_) => return Resumed::NotRun,
         };
+        if let Err(e) = session.recall(&w, txid).await {
+            tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
+            return Resumed::NotRun;
+        }
         drop(session);
         match await_asset_lock_resume(gate, async move {
             w.asset_locks().resume_asset_lock(&out_point, None).await
@@ -2490,6 +2494,7 @@ impl NetworkSession {
         else {
             return Ok(None);
         };
+        self.recall(&wallet, outpoint.txid).await?;
         await_asset_lock_resume(gate, async move {
             wallet
                 .asset_locks()

@@ -3195,7 +3195,7 @@ impl Facts {
     fn resend_refusal(&self) -> Option<TxActionRefusal> {
         if self.abandoned || self.abandon_marked {
             Some(TxActionRefusal::AlreadyAbandoned)
-        } else if self.depth > 0 || self.chain_locked {
+        } else if self.depth > 0 || self.chain_locked || self.in_a_stored_block {
             Some(TxActionRefusal::Confirmed)
         } else if self.coinbase {
             Some(TxActionRefusal::Coinbase)

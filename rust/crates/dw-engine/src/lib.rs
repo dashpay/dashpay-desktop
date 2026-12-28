@@ -62,6 +62,7 @@ pub mod masternode_keys;
 pub mod masternodes;
 #[cfg(test)]
 mod mempool_sync_tests;
+mod mined_records;
 mod multiwallet;
 mod network;
 pub mod network_choice;
@@ -80,6 +81,7 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod scanned_before;
 mod scanned_block;
 pub(crate) mod send;
 mod session;

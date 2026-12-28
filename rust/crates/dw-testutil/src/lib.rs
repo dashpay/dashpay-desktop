@@ -33,11 +33,15 @@ pub fn private_dir(path: &std::path::Path) {
 }
 
 /// Copies the directory `from` with all it holds to `to`, which must not exist,
-/// each directory owner-only ([`private_dir`]).
+/// each directory owner-only ([`private_dir`]). Its lock files stay behind: they
+/// hold no data, a start makes its own, and Windows reads none that is held.
 pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     private_dir(to);
     for entry in std::fs::read_dir(from).expect("a directory to copy") {
         let entry = entry.expect("its entry");
+        if entry.path().extension().is_some_and(|e| e == "lock") {
+            continue;
+        }
         let to = to.join(entry.file_name());
         if entry.file_type().expect("its type").is_dir() {
             copy_dir(&entry.path(), &to);
@@ -47,14 +51,29 @@ pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn a_directory_in_use_is_copied_without_its_lock_files() {
+        let dir = super::private_tempdir();
+        let from = dir.path().join("from");
+        super::private_dir(&from);
+        super::private_dir(&from.join("net"));
+        std::fs::write(from.join("net/data"), b"data").unwrap();
+        let held = std::fs::File::create(from.join("net/a.sqlite.lock")).unwrap();
+        held.lock().unwrap();
+        let to = dir.path().join("to");
+        super::copy_dir(&from, &to);
+        assert_eq!(std::fs::read(to.join("net/data")).unwrap(), b"data");
+        assert_eq!(std::fs::read_dir(to.join("net")).unwrap().count(), 1);
+    }
 
+    #[cfg(unix)]
     #[test]
     fn private_tempdir_is_owner_only_under_a_permissive_umask() {
+        use std::os::unix::fs::PermissionsExt;
         // SAFETY: umask only swaps the process file-mode mask and cannot fail;
-        // this crate has no other test that creates files meanwhile.
+        // no other test of this crate depends on it.
         let old = unsafe { libc::umask(0o002) };
         let dir = super::private_tempdir();
         unsafe { libc::umask(old) };

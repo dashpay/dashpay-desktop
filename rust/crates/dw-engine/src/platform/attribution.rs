@@ -333,7 +333,7 @@ fn payments_of(txid: &Txid, entry: &TxEntry, view: &ChainView<'_>) -> Vec<(Side,
 
 /// The block time of a mined transaction (DEC-114: authoritative only).
 fn block_time(entry: &TxEntry) -> Option<u64> {
-    entry.context.block_info().map(|b| u64::from(b.timestamp()))
+    entry.block_time()
 }
 
 /// Where an activity item sorts, newest first: mined ones by block time,

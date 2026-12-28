@@ -24,7 +24,7 @@ fn block(height: u32, byte: u8) -> Block {
     Block { height, hash }
 }
 
-fn headers(session: &NetworkSession, state: SyncState) {
+pub(super) fn headers(session: &NetworkSession, state: SyncState) {
     headers_up_to(session, state, TIP);
 }
 
@@ -1449,6 +1449,135 @@ fn without_a_scanned_block() -> (
     super::own_spend_disk_tests::eventually("it is stored", || height() == Some(at));
     crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
     (dir, engine, session, id, at)
+}
+
+/// What an earlier version left: nothing says how far a wallet was scanned before.
+fn forget_the_first_start(session: &NetworkSession) {
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let noted = crate::scanned_before::NOTED;
+    (appdb.set_setting(dw_appdb::GLOBAL_SCOPE, noted, None)).unwrap();
+}
+
+fn scanned_before(session: &NetworkSession, id: WalletId) -> Option<String> {
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let scope = dw_appdb::local_scope(&id.to_string());
+    appdb.setting(&scope, crate::scanned_before::KEY).unwrap()
+}
+
+/// The first start notes how far a wallet of an earlier version was scanned, before
+/// it has a block of its own. Later ones leave that alone, however far it goes, and
+/// so do a rescan and closing the wallet; a chain data reset takes it away.
+#[test]
+fn how_far_an_earlier_version_scanned_a_wallet_is_noted_once() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    assert_eq!(scanned_before(&session, id), None);
+    forget_the_first_start(&session);
+    let mut session = reopen(&engine, session);
+    let noted = Some(format!("1:{at}"));
+    assert_eq!(scanned_before(&session, id), noted);
+    assert_eq!(engine.block_on(session.scanned_block(id)).unwrap(), None);
+    // The app ends before a block is stored, though the wallet was scanned on, and
+    // then after one is.
+    mined(&engine, &session, id, at + 3, vec![foreign()]);
+    let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
+    super::own_spend_disk_tests::eventually("it is stored", || {
+        crate::store::stored_heights(&db, &id.0).unwrap().0 == Some(at + 3)
+    });
+    session = reopen(&engine, session);
+    assert_eq!(scanned_before(&session, id), noted);
+    let blocks = [7, 400].map(|more| (at + more, hash(SAVED)));
+    for (at, _) in blocks {
+        mined(&engine, &session, id, at, vec![foreign()]);
+        header_chain(&session, &blocks);
+        headers_up_to(&session, SyncState::Synced, at);
+        super::own_spend_disk_tests::eventually("its block is stored", || {
+            stored(&engine, &session, id) == only(block_at(at))
+        });
+        session = reopen(&engine, session);
+        assert_eq!(scanned_before(&session, id), noted, "at {at}");
+    }
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(scanned_before(&session, id), noted, "closed and opened");
+    let (this, from) = (Arc::clone(&session), BIRTH);
+    let rescan = async move { this.start_rescan(vec![id], from, |_| from).await };
+    engine.block_on(session.on_runtime(rescan)).unwrap();
+    assert_eq!(scanned_before(&session, id), noted, "a rescan");
+    engine.block_on(session.reset_chain_data()).unwrap();
+    assert_eq!(scanned_before(&session, id), None, "a reset");
+    let session = reopen(&engine, session);
+    assert_eq!(scanned_before(&session, id), None);
+}
+
+/// Only a wallet that was there and open at that start has it: not one that came
+/// since, though its first scan was cut short, nor one that was closed.
+#[test]
+fn only_an_open_wallet_of_an_earlier_version_has_its_height_noted() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), None);
+    assert_eq!(scanned_before(&session, id), None, "it came since");
+
+    forget_the_first_start(&session);
+    let (other, _) = second_wallet(&engine, &session);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    (engine.block_on(session.set_load_on_startup(id, false))).unwrap();
+    let session = reopen(&engine, session);
+    assert!(session.live().unwrap().store.is_unloaded(&id.0));
+    assert!(scanned_before(&session, other).is_some(), "one beside it");
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(scanned_before(&session, id), None, "it was closed");
+    let looks_back = reached(&engine, &session, id);
+    assert_eq!(looks_back, Some(at - 100), "opened, it is looked through");
+
+    let (_dir, engine, session, id) = engine_wallet();
+    forget_the_first_start(&session);
+    let session = reopen(&engine, session);
+    assert_eq!(scanned_before(&session, id), None, "never scanned");
+}
+
+/// A scan the earlier version had under way starts lower, and goes on: what is noted
+/// is how far the wallet was.
+#[test]
+fn a_scan_under_way_does_not_lower_the_height_that_is_noted() {
+    let (_dir, engine, session, id, at) = without_a_scanned_block();
+    let replay = Arc::clone(&session.live().unwrap().replay);
+    // To a target it has not reached yet, so the close leaves it.
+    (engine.block_on(replay.note_rewind(id, at - 50, at + 9, 0))).unwrap();
+    drop(replay);
+    forget_the_first_start(&session);
+    let session = reopen(&engine, session);
+    assert_eq!(reached(&engine, &session, id), Some(at - 50));
+    assert_eq!(scanned_before(&session, id), Some(format!("1:{at}")));
+}
+
+/// A height that can't be stored changes nothing for the wallet, and the next start
+/// tries again as long as it has no block.
+#[test]
+fn a_height_that_can_not_be_noted_is_tried_again_without_a_block() {
+    for scanned_since in [false, true] {
+        let (_dir, engine, session, id, at) = without_a_scanned_block();
+        let to = fresh_address(&engine, &session, id);
+        let paid = funding(7, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, at + 1, vec![paid.clone()]);
+        wait_stored(&session, id, &[paid.txid()]);
+        forget_the_first_start(&session);
+        refuse_setting(&session, crate::scanned_before::KEY, true);
+        let session = reopen(&engine, session);
+        assert_eq!(scanned_before(&session, id), None);
+        assert_eq!(reached(&engine, &session, id), None);
+        let sends = pays_and_signs(&engine, &session, id, &paid);
+        assert_eq!(sends, [Ok(()), Ok(())]);
+        refuse_setting(&session, crate::scanned_before::KEY, false);
+        if scanned_since {
+            header_chain(&session, &[(at + 1, hash(SAVED))]);
+            headers_up_to(&session, SyncState::Synced, at + 1);
+            assert_eq!(stored(&engine, &session, id), only(block_at(at + 1)));
+        }
+        let session = reopen(&engine, session);
+        let expected = (!scanned_since).then(|| format!("1:{}", at + 1));
+        assert_eq!(scanned_before(&session, id), expected);
+    }
 }
 
 /// Nothing is stored of the block a wallet was scanned to. Closed until now, it is

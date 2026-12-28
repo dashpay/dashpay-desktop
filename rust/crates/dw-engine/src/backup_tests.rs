@@ -368,7 +368,11 @@ fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
     let dir = dw_testutil::private_tempdir();
     let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
     let id = import(&engine, &session, PHRASE);
-    let keys = [crate::scanned_block::KEY, crate::off_chain::KEY];
+    let keys = [
+        crate::scanned_block::KEY,
+        crate::off_chain::KEY,
+        crate::scanned_before::KEY,
+    ];
     let scope = dw_appdb::local_scope(&id.to_string());
     let stored = |session: &NetworkSession| {
         let appdb = Arc::clone(&session.live().unwrap().appdb);
@@ -381,7 +385,7 @@ fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
         }],
         "done": [], "compared": null, "awaited": [], "closed": 5,
     }]);
-    let own = [format!("1:5:{block}"), note.to_string()];
+    let own = [format!("1:5:{block}"), note.to_string(), "1:5".into()];
     let appdb = Arc::clone(&session.live().unwrap().appdb);
     for (key, value) in keys.iter().zip(&own) {
         appdb.set_setting(&scope, key, Some(value)).unwrap();
@@ -407,7 +411,7 @@ fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
     let (engine_b, session_b) = open(dir.path().join("b"), Arc::new(Notices::default()));
     let restored = engine_b.block_on(session_b.restore_backup(file.clone(), passphrase()));
     assert_eq!(restored.unwrap(), [id]);
-    assert_eq!(stored(&session_b), [None, None], "a new device");
+    assert_eq!(stored(&session_b), [None, None, None], "a new device");
 
     let again = engine.block_on(session.restore_backup(file.clone(), passphrase()));
     assert!(
@@ -430,9 +434,9 @@ fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
         .unwrap()
         .id;
     engine.block_on(session.remove_wallet(id, wipe)).unwrap();
-    assert_eq!(stored(&session), [None, None], "removed");
+    assert_eq!(stored(&session), [None, None, None], "removed");
     assert_eq!(import(&engine, &session, PHRASE), id);
-    assert_eq!(stored(&session), [None, None], "added again");
+    assert_eq!(stored(&session), [None, None, None], "added again");
 }
 
 /// A backup whose TEXT values are all UTF-8 is still version 1, which

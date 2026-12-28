@@ -348,10 +348,17 @@ impl Fx {
     }
 
     fn can_abandon(&self) -> bool {
+        self.detail().can_abandon
+    }
+
+    fn can_resend(&self) -> bool {
+        self.detail().can_resend
+    }
+
+    fn detail(&self) -> crate::TxDetailExtras {
         (self.engine)
             .block_on(self.session.tx_detail_extras(self.id, self.p.txid()))
             .unwrap()
-            .can_abandon
     }
 
     fn try_abandon(&self) -> Result<BTreeSet<dashcore::Txid>, crate::EngineError> {
@@ -500,16 +507,25 @@ fn mined_again_in_the_forks_batch() -> (Fx, dashcore::BlockHash) {
     (fx.reopen(), new)
 }
 
-/// A payment marked with the block it is in is not abandoned, while the stored
+/// A payment marked with the block it is in is not abandoned or resent, while the stored
 /// chain holds that block and nothing has put the payment back. A ChainLock
 /// does.
 #[test]
-fn a_payment_in_its_marked_block_is_not_abandoned() {
+fn a_payment_in_its_marked_block_is_not_abandoned_or_resent() {
     use crate::tx_actions::TxActionRefusal;
     let (fx, block) = mined_again_in_the_forks_batch();
     super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
+    assert!(fx.can_resend(), "its header is not known");
     super::own_spend_disk_tests::header_chain(&fx.session, &[(TIP + 1, block)]);
     fx.assert_change_withheld("no ChainLock yet");
+    assert!(!fx.can_resend(), "Resend is offered");
+    let resent = (fx.engine).block_on(fx.session.resend_transaction(fx.id, fx.p.txid()));
+    assert!(matches!(
+        resent,
+        Err(crate::EngineError::TxActionRefused(
+            TxActionRefusal::Confirmed
+        ))
+    ));
     assert!(!fx.can_abandon(), "Abandon is offered");
     let abandoned = (fx.engine).block_on(fx.session.abandon_transaction(fx.id, fx.p.txid()));
     assert!(matches!(
@@ -551,6 +567,7 @@ fn a_payment_not_in_a_stored_block_can_be_abandoned_offline() {
         super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
         super::own_spend_disk_tests::header_chain(&fx.session, chain);
         assert!(fx.can_abandon(), "Abandon is not offered");
+        assert!(fx.can_resend(), "Resend is not offered");
         (fx.engine)
             .block_on(fx.session.abandon_transaction(fx.id, fx.p.txid()))
             .unwrap();

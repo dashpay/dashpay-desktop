@@ -995,6 +995,7 @@ impl NetworkSession {
         // is swept when it is opened.
         let dropped_holds = {
             let (persister, appdb) = (Arc::clone(&persister), Arc::clone(&appdb));
+            let dir = data_dir.to_path_buf();
             let db_path = data_dir.join(WALLET_DB_FILE);
             let closed = unloaded.clone();
             tokio::task::spawn_blocking(move || {
@@ -1004,6 +1005,9 @@ impl NetworkSession {
                     .filter(|id| !closed.contains(id))
                     .map(WalletId)
                     .collect();
+                for wallet in &wallets {
+                    crate::mined_records::put_back(&persister, &appdb, &dir, *wallet)?;
+                }
                 crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &wallets)
             })
             .await??
@@ -1119,10 +1123,25 @@ impl NetworkSession {
         let registered =
             tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
                 .await?;
-        let registered = registered.unwrap_or_else(|error| {
-            tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
-            Vec::new()
-        });
+        let registered = match registered {
+            Ok(registered) => {
+                let open: Vec<WalletId> = (registered.iter())
+                    .filter(|id| !store.is_unloaded(id))
+                    .map(|id| WalletId(*id))
+                    .collect();
+                let (db, path) = (Arc::clone(&appdb), data_dir.join(WALLET_DB_FILE));
+                let note = move || crate::scanned_before::note(&db, &path, &open);
+                let noted = tokio::task::spawn_blocking(note).await;
+                if let Err(error) = noted.map_err(EngineError::from).and_then(|noted| noted) {
+                    tracing::warn!(%error, "how far the wallets were scanned before is not noted");
+                }
+                registered
+            }
+            Err(error) => {
+                tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+                Vec::new()
+            }
+        };
         for id in registered {
             let wallet = WalletId(id);
             if !store.is_unloaded(&id) {

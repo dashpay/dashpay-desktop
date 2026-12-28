@@ -569,6 +569,7 @@ impl Closed<'_> {
                 Some(SavedHeaders {
                     last: hub.tracker().tip_height(),
                     hashes: hashes.into_iter().collect(),
+                    ..SavedHeaders::default()
                 })
             }
             None => None,
@@ -1349,6 +1350,7 @@ mod tests {
             headers: SavedHeaders {
                 last: Some(300),
                 hashes: hashes.iter().copied().collect(),
+                ..SavedHeaders::default()
             },
             ..known(None)
         };
