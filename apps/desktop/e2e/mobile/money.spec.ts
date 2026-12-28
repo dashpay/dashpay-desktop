@@ -222,6 +222,16 @@ for (const theme of ["light", "dark"] as Theme[]) {
       // The username shows only where the wallet puts it in its requests (Settings ▸ Privacy).
       await expect(page.getByTestId("receive-username")).toHaveCount(0);
       await expect(page.getByTestId("receive-copy-address")).toBeVisible();
+      // The card has the code's room without the code: it never grows while a code is being drawn.
+      const card = await page.getByTestId("receive-card").evaluate((el) => {
+        const code = el.querySelector<SVGElement>("[data-testid=receive-qr]")!;
+        const drawn = el.getBoundingClientRect().height;
+        code.style.display = "none";
+        const without = el.getBoundingClientRect().height;
+        code.style.display = "";
+        return { drawn, without };
+      });
+      expect(card.without).toBe(card.drawn);
       await page.getByTestId("receive-share").tap();
       expect(await page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared.length)).toBe(1);
       expect(await horizontalOverflow(page)).toEqual([]);

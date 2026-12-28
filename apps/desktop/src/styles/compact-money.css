@@ -1426,6 +1426,12 @@
   background: none;
 }
 
+/* The code's room is the box's own: a code just drawn has no height in WebKit's first layout, and the card
+   would jump by it while it is measured. */
+[data-layout="compact"] .page-receive .receive-qr:not(:has(> .qr-problem)) {
+  min-height: var(--receive-qr-side);
+}
+
 [data-layout="compact"] .page-receive .receive-qr.is-used {
   opacity: 1;
 }
