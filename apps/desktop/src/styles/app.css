@@ -9223,6 +9223,19 @@ button.bell-row-open:focus-visible {
   flex: 1 1 auto;
 }
 
+/* Why the line's button is off: under them all, the text still beside the button and its ×. */
+.transfer-attention-line:has(> .dash-button-why) {
+  flex-wrap: wrap;
+}
+
+.transfer-attention-line:has(> .dash-button-why) > .transfer-attention-text {
+  flex: 1 1 0;
+}
+
+.transfer-attention-line > .dash-button-why {
+  order: 1;
+}
+
 .transfer-attention-dismiss {
   display: grid;
   flex: none;
