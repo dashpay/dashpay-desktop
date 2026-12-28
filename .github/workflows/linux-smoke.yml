@@ -3,10 +3,13 @@
 # ci/linux-smoke/flow.py installs and drives them on testnet. The run spends fees from the shared testnet fixture.
 # Screenshots, the app logs and the step table land in the artifact linux-smoke-<tag>.
 # With update_to, only that the release's AppImage is offered that newer version, installs it and restarts into it.
+# With `build` it tests the .deb and the AppImage of that Release run before anything is published. They are the ones that are
+# published later. Only the PGP signature of SHA256SUMS does not exist yet. With `manifest`, too, the update runs
+# before the newer version is Latest: a stand-in for github.com on the runner (ci/update-test/) serves its signed files.
 #   gh workflow run linux-smoke.yml -f tag=v1.0.0 -f sha=<commit the tag points at> [-f sums=<SHA-256 of its SHA256SUMS>]
 name: Linux release smoke
 # promotion-gate.sh and ship.sh find the run by this title. A run of only some steps gets another one.
-run-name: ${{ inputs.sums && format('Linux app test{0} of {1}, SHA256SUMS {2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('Linux update test{0} from {1} to v{2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('Linux release smoke of {0}', inputs.tag) }}
+run-name: ${{ inputs.build && format('Linux app test{0} of {1}, build {2}, files {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.build, inputs.files) || inputs.manifest && format('Linux update test before release{0} from {1} to v{2}, update manifest {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to, inputs.manifest) || inputs.sums && format('Linux app test{0} of {1}, SHA256SUMS {2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('Linux update test{0} from {1} to v{2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('Linux release smoke of {0}', inputs.tag) }}
 
 on:
   workflow_dispatch:
@@ -31,9 +34,26 @@ on:
         description: Test only the update from this release's AppImage to this newer version, X.Y.Z
         type: string
         default: ""
+      build:
+        description: ID of the tag's Release run. Tests that build's files instead of the published ones, before signing (docs/release/STABLE-SIGNING.md)
+        type: string
+        default: ""
+      files:
+        description: With build, the checksum over its files that ci/release/build-files.sh prints
+        type: string
+        default: ""
+      manifest:
+        description: With update_to, the SHA-256 of that version's stable-update.json. Tests the update before that version is Latest
+        type: string
+        default: ""
+      signing:
+        description: With manifest, the ID of the run that signed the newer version's files, while they are not published yet
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
   attestations: read
 
 # As macos-qa.yml: a run spends from the one testnet fixture wallet, so one at a time, never cancelled midway. The update
@@ -52,6 +72,10 @@ env:
   EXPECTED_SHA: ${{ inputs.sha }}
   EXPECTED_SUMS: ${{ inputs.sums }}
   UPDATE_TO: ${{ inputs.update_to }}
+  BUILD: ${{ inputs.build }}
+  FILES: ${{ inputs.files }}
+  MANIFEST: ${{ inputs.manifest }}
+  SIGNING: ${{ inputs.signing }}
   REPO: ${{ github.repository }}
 
 jobs:
@@ -64,21 +88,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: What this run tests
+        run: ci/release/app-test-inputs.sh linux
       - name: Download the .deb and the AppImage and verify them as the release notes describe
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           out=$RUNNER_TEMP/linux-smoke; mkdir -p "$out" "$RUNNER_TEMP/assets"
           echo "OUT=$out" >> "$GITHUB_ENV"
-          [[ -z "$EXPECTED_SUMS" || -z "$UPDATE_TO" ]] || { echo "::error::a run with update_to tests only the update, so it is no app test of sums"; exit 1; }
           # When no update can be found, as after the only version was taken back, the app must say that nothing is published.
           feed=$(ci/github/stable-feed.sh "$REPO"); echo "stable updates: $feed"
-          [[ "$feed" == usable ]] || echo "NO_FEED=1" >> "$GITHUB_ENV"
+          [[ "$feed" == usable || "$KIND" == signed ]] || echo "NO_FEED=1" >> "$GITHUB_ENV"
           tag_sha=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
           [[ "$tag_sha" == "$EXPECTED_SHA" ]] || { echo "::error::$TAG points at $tag_sha, not $EXPECTED_SHA"; exit 1; }
           cd "$RUNNER_TEMP/assets"
           version=${TAG#v}
           deb=dashpay-desktop-$version-linux-amd64.deb appimage=dashpay-desktop-$version-linux-x86_64.AppImage
+          if [[ "$KIND" == build ]]; then
+            "$GITHUB_WORKSPACE/ci/release/build-files.sh" --tag "$TAG" --sha "$EXPECTED_SHA" --run-id "$BUILD" --repo "$REPO" --files "$FILES" \
+              --system linux --out "$PWD" 2>&1 | tee "$out/verify.txt"
+            echo "NOT CHECKED: the PGP signature of SHA256SUMS, which is made after this test" | tee -a "$out/verify.txt"
+            echo "::notice::Before signing: this run tests build $BUILD. The PGP signature of SHA256SUMS does not exist yet and was not checked"
+            cp BUILD-FILES "$out/"
+            { echo "DEB=$PWD/$deb"; echo "APPIMAGE=$PWD/$appimage"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
           gh release download "$TAG" -R "$REPO" -p "$deb" -p "$appimage" -p SHA256SUMS -p SHA256SUMS.asc
           got=$(sha256sum SHA256SUMS | cut -d' ' -f1)
           [[ -z "$EXPECTED_SUMS" || "$got" == "$EXPECTED_SUMS" ]] || { echo "::error::this release's SHA256SUMS is $got, not $EXPECTED_SUMS"; exit 1; }
@@ -107,7 +141,7 @@ jobs:
       - name: Install what drives the app
         run: ci/linux-smoke/setup.sh
       - name: The newer version's AppImage, to compare the installed file with
-        if: ${{ inputs.update_to }}
+        if: ${{ inputs.update_to && !inputs.manifest }}
         env:
           GH_TOKEN: ${{ github.token }}
           NEW: ${{ inputs.update_to }}
@@ -118,6 +152,15 @@ jobs:
           gh release download "v$NEW" -R "$REPO" -p "$file" -p SHA256SUMS
           grep -E "  $file\$" SHA256SUMS | sha256sum -c -
           { echo "NEW=$NEW"; echo "NEW_FILE=$PWD/$file"; } >> "$GITHUB_ENV"
+      - name: The signed files of the newer version, as Latest on this machine's github.com
+        if: ${{ inputs.manifest }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/release/signed-files.sh --tag "v$UPDATE_TO" --repo "$REPO" ${SIGNING:+--signing "$SIGNING"} \
+            --manifest "$MANIFEST" --system linux --out "$RUNNER_TEMP/signed" 2>&1 | tee "$OUT/signed.txt"
+          ci/update-test/start.sh "$REPO" "$RUNNER_TEMP/signed" "v$UPDATE_TO" "$OUT/served.log"
+          { echo "NEW=$UPDATE_TO"; echo "NEW_FILE=$RUNNER_TEMP/signed/dashpay-desktop-$UPDATE_TO-linux-x86_64.AppImage"; } >> "$GITHUB_ENV"
       - name: Testnet flow on the installed app (WebKitWebDriver)
         timeout-minutes: 45
         env:
@@ -127,14 +170,20 @@ jobs:
           [[ -z "${NO_FEED:-}" ]] || args+=(--no-feed)
           if [[ -n "${NEW:-}" ]]; then args+=(--update-to "$NEW" --update-file "$NEW_FILE"); else args+=(--deb "$DEB"); fi
           python3 ci/linux-smoke/flow.py "${args[@]}"
+      - name: The app took the update from the stand-in
+        if: ${{ inputs.manifest }}
+        run: ci/update-test/fetched.sh "$OUT/served.log" "$REPO" "v$UPDATE_TO" "dashpay-desktop-$UPDATE_TO-linux-x86_64.AppImage"
+      - name: This machine's github.com is GitHub's again
+        if: ${{ always() && inputs.manifest }}
+        run: ci/update-test/stop.sh
       - name: Summary
         if: always()
         run: |
-          { echo "## Linux: $TAG (installed release files)"; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; echo; echo '```'
+          { echo "## Linux: $TAG (installed, $KIND files)"; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; echo; echo '```'
             cat "$OUT/verify.txt" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: linux-smoke-${{ inputs.tag }}${{ inputs.update_to && '-update' || '' }}
+          name: linux-smoke-${{ inputs.tag }}${{ inputs.update_to && '-update' || '' }}${{ inputs.build && '-build' || '' }}
           path: ${{ runner.temp }}/linux-smoke/
           if-no-files-found: warn

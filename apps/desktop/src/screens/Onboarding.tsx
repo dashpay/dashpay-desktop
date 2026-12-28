@@ -64,7 +64,7 @@ export function Onboarding({
   onDone,
 }: {
   network: NetworkInfo;
-  /** Another screen (the first-run notice) is over it: no focus, hidden from assistive tech. */
+  /** The About sheet covers the flow. */
   inert?: boolean;
   /** Closes Add Wallet; `null` for the first wallet, which cannot be skipped. */
   onCancel: (() => void) | null;

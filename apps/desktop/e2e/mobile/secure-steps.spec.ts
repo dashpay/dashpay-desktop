@@ -7,7 +7,7 @@ import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
 // The views that show or take a secret keep the screen out of screenshots, recordings and the app
 // switcher (Android FLAG_SECURE, iOS's cover): the recovery phrase, its check, the restore field. On
 // Android so does every PIN pad and passphrase field; an iPhone could only cover the window, so its pad
-// draws no press while the screen is captured. Welcome, the notice and the network choice do not.
+// draws no press while the screen is captured. Welcome and the network choice do not.
 
 const secure = (page: Page) => page.evaluate(() => window.__dwFixture!.world.shellSync?.secretShown === true);
 async function expectSecure(page: Page, on: boolean) {
@@ -20,12 +20,9 @@ async function expectSecure(page: Page, on: boolean) {
 
 for (const os of ["ios", "android"] as const) {
   const pin = os === "android";
-test(`create: off on the notice and Welcome; on for the phrase and its check, and for the PIN on Android alone (${os})`, async ({ page }) => {
-  await openPhone(page, "pre-release-notice", "light", "", os);
-  await page.getByTestId("pre-release-notice").waitFor();
-  await expectSecure(page, false);
-  await openPhone(page, "no-wallet", "light", "", os);
-  await page.getByTestId("onboarding-create").waitFor();
+test(`create: off on Welcome; on for the phrase and its check, and for the PIN on Android alone (${os})`, async ({ page }) => {
+  await openPhone(page, "no-wallet-mainnet", "light", "", os);
+  await expect(page.getByTestId("onboarding-welcome").getByRole("heading", { level: 1 })).toBeFocused();
   await expectSecure(page, false);
   await page.getByTestId("onboarding-create").tap();
   await page.getByTestId("onboarding-pin-keys").waitFor();
@@ -49,7 +46,7 @@ test(`create: off on the notice and Welcome; on for the phrase and its check, an
 });
 
 test(`restore: on for the phrase field, and for the PIN that follows on Android alone (${os})`, async ({ page }) => {
-  await openPhone(page, "no-wallet", "light", "", os);
+  await openPhone(page, "no-wallet-mainnet", "light", "", os);
   await page.getByTestId("onboarding-restore").tap();
   await page.getByTestId("restore-input").waitFor();
   await expectSecure(page, true);

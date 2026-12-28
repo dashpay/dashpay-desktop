@@ -194,12 +194,16 @@ xcrun simctl launch $udid org.dash.wallet.mobile
   into it. `Info.ios.plist` sets the name "DashPay Desktop on iOS", the camera and Face ID
   wording, the quick actions and 120 Hz. Commit the merged file.
 - The app is portrait-only on an iPhone. An iPad gets all four orientations.
-- The app icon is `dw-app/icons/ios-app-icon.svg`: the Dash mark on a full
-  square, because iOS masks the corners itself (the desktop's `icon.png`
-  has its own rounded square and margin). `tauri icon ios-app-icon.svg -o
-  <dir>` renders `<dir>/ios/*.png` for `Assets.xcassets/AppIcon.appiconset`.
-  The App Store refuses an icon with an alpha channel: the committed PNGs
-  are flattened.
+- The app icon is `dw-app/icons/ios-app-icon.svg`: the Dash mark on a
+  computer's screen, on dark blue. It differs from the official iOS wallet's
+  icon (the white mark on Dash blue) in shape and background, so that the two
+  stay apart on one phone. `ios-app-icon-dark.svg` and `ios-app-icon-tinted.svg`
+  are the same drawing for the dark and tinted Home Screen; without them iOS
+  recolours the icon itself. All three fill the square: iOS masks the corners.
+  `tauri icon <drawing>.svg --png 1024 -o <dir>` renders each one for
+  `Assets.xcassets/AppIcon.appiconset`, where Xcode makes the other sizes.
+  The App Store refuses an icon with an alpha channel, and the CLI writes one:
+  save the PNGs as plain RGB. `iosAppIcon.test.ts` checks them.
 - The deployment floor is iOS 18.0. `rust/.cargo/config.toml` sets
   `IPHONEOS_DEPLOYMENT_TARGET` to the same value: without it the C code that
   cc builds (blst, ring, secp256k1, SQLite) targets the SDK's version while

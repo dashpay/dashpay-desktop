@@ -52,11 +52,9 @@ sum() { sha256sum "$1" | cut -d' ' -f1; }
 signed() { # signed VERSION: $work/VERSION/{dist,feed,signed-manifest.json}
   local d=$work/$1 s
   mkdir -p "$d/dist" "$d/feed"
-  for s in macos-universal.dmg windows-x64-setup.exe linux-x86_64.AppImage linux-amd64.deb linux-x86_64.flatpak sbom-rust.cdx.json sbom-npm.cdx.json; do
-    echo "$1 $s" > "$d/dist/dashpay-desktop-$1-$s"
-  done
-  echo "$1 app" > "$d/feed/dashpay-desktop-$1-macos-universal.app.tar.gz"
-  (cd "$d/dist" && cp "../feed/dashpay-desktop-$1-macos-universal.app.tar.gz" . && sha256sum dashpay-desktop-* > ../SUMS && rm ./*.app.tar.gz && mv ../SUMS SHA256SUMS)
+  python3 -I "$root/ci/release/build-fixture.py" "$d/build" "$1"
+  cp "$d/build/release"/* "$d/dist/"
+  mv "$d/dist"/*.app.tar.gz "$d/feed/"
   echo signature > "$d/dist/SHA256SUMS.asc"
   echo '{}' > "$d/feed/stable-update.json"
   echo signature > "$d/feed/stable-update.json.asc"
@@ -65,6 +63,12 @@ signed() { # signed VERSION: $work/VERSION/{dist,feed,signed-manifest.json}
 }
 signed 1.0.1
 signed 1.1.0
+# early VERSION [FILE]: the checksum over the build's files that build-files.sh prints, or that checksum for the published SHA256SUMS in FILE
+early() {
+  local exe=dashpay-desktop-$1-windows-x64-setup.exe
+  sed "s/^[0-9a-f]*  $exe\$/$(sum "$work/$1/build/dist-windows/$exe")  $exe/" "${2:-$work/$1/dist/SHA256SUMS}" | LC_ALL=C sort -k2 > "$work/early"
+  sum "$work/early"
+}
 
 # --- GitHub: v1.0.0 is out, and every run is green
 fresh() { # fresh DIR: a new GitHub in it
@@ -80,13 +84,19 @@ set_state() { jq "$1" "$FAKE/state.json" > "$FAKE/s" && mv "$FAKE/s" "$FAKE/stat
 app_run() { # app_run WORKFLOW TITLE CONCLUSION [ID]
   set_state ".runs[\"$1\"] += [{id: ${4:-80}, status: \"completed\", conclusion: \"$3\", display_title: \"$2\", head_sha: \"$(git rev-parse main)\", created_at: \"2026-01-03T00:00:${4:-80}Z\"}]"
 }
+without() { set_state ".runs[\"$1\"] |= map(select(.display_title | contains(\"$2\") | not))"; } # without WORKFLOW TITLE
 plan_url=https://github.com/o/r/pull/9#issuecomment-500
 tested() { # tested VERSION: green app runs of exactly its files, and the result of the test plan from every version before
-  local s
+  local s v
   s=$(sum "$work/$1/dist/SHA256SUMS")
   app_run macos-qa.yml "macOS app test of v$1, SHA256SUMS $s" success 11
   app_run rc-smoke.yml "Windows app test of v$1, SHA256SUMS $s" success 12
   app_run linux-smoke.yml "Linux app test of v$1, SHA256SUMS $s" success 13
+  for v in v0.9.0 v1.0.0 v1.0.1; do # updated to this one before it was Latest
+    [[ "$v" != "v$1" ]] || continue
+    app_run macos-qa.yml "macOS update test before release from $v to v$1, update manifest $(sum "$work/$1/feed/stable-update.json")" success 14
+    app_run linux-smoke.yml "Linux update test before release from $v to v$1, update manifest $(sum "$work/$1/feed/stable-update.json")" success 15
+  done
   set_state ".people = {tester: \"write\"} | .texts[\"500\"] = {user: {login: \"tester\"}, body: \"Every step passed on Linux.\r\n\r\nTest plan passed: v0.9.0 to v$1, SHA256SUMS $s\r\nTest plan passed: v1.0.0 to v$1, SHA256SUMS $s\r\nTest plan passed: v1.0.1 to v$1, SHA256SUMS $s\r\n\"}"
 }
 publish() { # publish VERSION [prepare|publish]: as release-publish-signed.yml runs it. Sets rc
@@ -183,19 +193,211 @@ promotion_gate() {
   check "gate: its record names the commit, the checksum and every run" \
     'grep -q "$(git rev-parse v1.0.1)" "$work/record.md" && grep -q "$(sum "$work/1.0.1/dist/SHA256SUMS")" "$work/record.md" && for r in 71 72 11 12 13; do grep -q "actions/runs/$r)" "$work/record.md" || exit 1; done'
   for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
-    good; set_state ".runs[\"${w%:*}.yml\"] = []"; gate v1.0.1
+    good; without "${w%:*}.yml" "app test"; gate v1.0.1
     check "gate: no ${w#*:} run is refused, with the command to start one" 'refused "${w#*:} app test: no green run for these files" && grep -q "gh workflow run ${w%:*}.yml" "$work/out"'
     good; app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, SHA256SUMS $(sum "$work/1.0.1/dist/SHA256SUMS")" failure 50; gate v1.0.1
     check "gate: a newer red ${w#*:} run is refused" 'refused "completed failure 50"'
   done
   good; set_state 'del(.runs["linux-smoke.yml"])'; gate v1.0.1
   check "gate: a test workflow that does not exist is refused" 'refused "cannot list the runs of linux-smoke.yml"'
-  good; set_state '.runs["macos-qa.yml"] = []'; app_run macos-qa.yml "macOS app test of v1.0.1, SHA256SUMS $(sum "$work/1.1.0/dist/SHA256SUMS")" success; gate v1.0.1
+  good; without macos-qa.yml "app test"; app_run macos-qa.yml "macOS app test of v1.0.1, SHA256SUMS $(sum "$work/1.1.0/dist/SHA256SUMS")" success; gate v1.0.1
   check "gate: a run of files with another checksum does not count" 'refused "macOS app test: no green run"'
-  good; set_state '.runs["macos-qa.yml"] = []'; app_run macos-qa.yml "macOS app test (some steps) of v1.0.1, SHA256SUMS $(sum "$work/1.0.1/dist/SHA256SUMS")" success; gate v1.0.1
+  good; without macos-qa.yml "app test"; app_run macos-qa.yml "macOS app test (some steps) of v1.0.1, SHA256SUMS $(sum "$work/1.0.1/dist/SHA256SUMS")" success; gate v1.0.1
   check "gate: a run of only some steps does not count" 'refused "macOS app test: no green run"'
   good; set_state '.runs["rc-smoke.yml"][0].head_sha = "'"$(git commit-tree -m x 'HEAD^{tree}')"'"'; gate v1.0.1
   check "gate: a run on a commit that is not on main does not count" 'refused "did not run on a commit of main"'
+}
+
+# The app tests ran on the build's files, before the signing.
+tested_early() { # tested_early [FILES]: v1.0.1 is published, and its app tests are early ones
+  local w
+  good
+  for w in macos-qa:macOS:21 rc-smoke:Windows:22 linux-smoke:Linux:23; do
+    without "${w%%:*}.yml" "app test"
+    w=${w/:/.yml:}; app_run "${w%%:*}" "$(cut -d: -f2 <<< "$w") app test of v1.0.1, build 50, files ${1:-$early}" success "${w##*:}"
+  done
+  app_run rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $published" success 24
+}
+asset() { # asset NAME FILE: the published NAME is FILE, and SHA256SUMS, its digest and its attestation say so too
+  local id list=$FAKE/list
+  id=$(rel v1.0.1 ".assets[] | select(.name == \"$1\") | .id"); cp "$2" "$FAKE/asset-$id"
+  set_state "(.releases[] | select(.tag_name == \"v1.0.1\") | .assets[] | select(.name == \"$1\") | .digest) = \"sha256:$(sum "$2")\""
+  [[ "$1" != SHA256SUMS ]] || { sum "$2" >> "$FAKE/attested"; return 0; }
+  id=$(rel v1.0.1 '.assets[] | select(.name == "SHA256SUMS") | .id')
+  sed "s/^[0-9a-f]*  $1\$/$(sum "$2")  $1/" "$FAKE/asset-$id" > "$list"; asset SHA256SUMS "$list"; published=$(sum "$list")
+}
+early_tests() {
+  local early published exe=dashpay-desktop-1.0.1-windows-x64-setup.exe f w m
+  early=$(early 1.0.1) published=$(sum "$work/1.0.1/dist/SHA256SUMS")
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  tested_early; gate v1.0.1
+  check "early: runs on the build's files count for the published ones" '[[ $rc -eq 0 ]] && grep -q "may become Latest" "$work/out"'
+  check "early: the record names them, when they ran, the start test and the updates" \
+    'grep -q "^| macOS app test, before the signing | .*runs/21)" "$work/record.md" && grep -q "^| Windows app test, before the signing | .*runs/22)" "$work/record.md" && grep -q "^| Linux app test, before the signing | .*runs/23)" "$work/record.md" && grep -q "^| Windows start test | .*runs/24)" "$work/record.md" && grep -q "^| macOS update test from v1.0.0 | .*runs/14)" "$work/record.md" && grep -q "^| Linux update test from v1.0.0 | .*runs/15)" "$work/record.md"'
+  good; for f in rc-smoke:Windows:22 linux-smoke:Linux:23; do without "${f%%:*}.yml" "app test"; f=${f/:/.yml:}; app_run "${f%%:*}" "$(cut -d: -f2 <<< "$f") app test of v1.0.1, build 50, files $early" success "${f##*:}"; done
+  app_run rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $published" success 24; gate v1.0.1
+  check "early: beside a run on the published files on another system" '[[ $rc -eq 0 ]]'
+
+  tested_early "$(printf 'a%.0s' $(seq 64))"; gate v1.0.1
+  check "early: a run whose title names other files does not count" 'refused "macOS app test: no green run for these files (newest: none)"'
+  tested_early "$published"; gate v1.0.1
+  check "early: nor one that names the published checksum as the build's" 'refused "macOS app test: no green run"'
+  echo other > "$work/other"
+  for f in linux-x86_64.AppImage linux-amd64.deb linux-x86_64.flatpak macos-universal.dmg macos-universal.app.tar.gz sbom-rust.cdx.json; do
+    tested_early; published=$(sum "$work/1.0.1/dist/SHA256SUMS"); asset "dashpay-desktop-1.0.1-$f" "$work/other"; gate v1.0.1
+    check "early: refused when the published $f is not the tested one" 'refused "app test: no green run for these files (newest: none)"'
+  done
+  tested_early; python3 -I ci/release/build-fixture.py "$work/another" 1.0.9; asset "$exe" "$work/another/release/dashpay-desktop-1.0.9-windows-x64-setup.exe"; gate v1.0.1
+  check "early: refused when another installer was signed" 'refused "app test: no green run for these files (newest: none)"'
+  tested_early; cp "$work/1.0.1/dist/$exe" "$work/longer"; printf 'evil' >> "$work/longer"; asset "$exe" "$work/longer"; gate v1.0.1
+  check "early: refused when something hides behind the signature, and it says why" 'refused "app test: no green run for these files (newest: none)" && refused "the certificate table does not end the file"'
+  tested_early; asset "$exe" "$work/1.0.1/build/dist-windows/$exe"; gate v1.0.1
+  check "early: refused when the published installer is not signed" 'refused "no green run" && refused "the file carries no signature"'
+  published=$(sum "$work/1.0.1/dist/SHA256SUMS")
+  tested_early; id=$(rel v1.0.1 ".assets[] | select(.name == \"$exe\") | .id"); echo x >> "$FAKE/asset-$id"; gate v1.0.1
+  check "early: refused when the downloaded installer is not the listed one" 'refused "is not the one that SHA256SUMS lists"'
+  tested_early; FAIL_READ="releases/assets/$id" gate v1.0.1
+  check "early: refused when it cannot be downloaded" 'refused "cannot download $exe"'
+
+  for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
+    tested_early; app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 51, files $early" failure 50; gate v1.0.1
+    check "early: a newer red ${w#*:} run of the same files is refused" 'refused "${w#*:} app test: no green run for these files (newest: completed failure 50)"'
+    tested_early; app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, SHA256SUMS $published" failure 51; gate v1.0.1
+    check "early: so is a newer red ${w#*:} run on the published ones" 'refused "${w#*:} app test: no green run for these files (newest: completed failure 51)"'
+    good; app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 50, files $early" failure 52; gate v1.0.1
+    check "early: and a red ${w#*:} run on the build that is newer than a green one on the published files" 'refused "${w#*:} app test: no green run for these files (newest: completed failure 52)"'
+    tested_early; app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 51, files $(printf 'b%.0s' $(seq 64))" failure 53; gate v1.0.1
+    check "early: a red ${w#*:} run of other files changes nothing" '[[ $rc -eq 0 ]]'
+  done
+  tested_early; set_state '.runs["linux-smoke.yml"] |= map(.display_title |= sub("app test of"; "app test (some steps) of"))'; gate v1.0.1
+  check "early: a run of only some steps does not count" 'refused "Linux app test: no green run"'
+  tested_early; set_state '.runs["linux-smoke.yml"] |= map(.display_title |= sub("Linux app test of v1.0.1"; "Linux app test of v1.0.1, build 50"))'; gate v1.0.1
+  check "early: nor one whose title has more in it" 'refused "Linux app test: no green run"'
+  for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
+    good; without "${w%:*}.yml" "app test"
+    app_run "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 1\\ncompleted success 777 $(git rev-parse main) ${w#*:} app test of v1.0.1, SHA256SUMS $published" failure 54; gate v1.0.1
+    check "early: a line break in the title of a red ${w#*:} run makes no green one" 'refused "${w#*:} app test: no green run for these files (newest: none)"'
+  done
+  tested_early; set_state '.runs["macos-qa.yml"] |= map(if .id == 21 then .head_sha = "'"$(git commit-tree -m x 'HEAD^{tree}')"'" else . end)'; gate v1.0.1
+  check "early: nor one on a commit that is not on main" 'refused "macOS app test: run 21 did not run on a commit of main"'
+}
+
+signed_tests() {
+  local early published f w m
+  early=$(early 1.0.1) published=$(sum "$work/1.0.1/dist/SHA256SUMS")
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  tested_early; without rc-smoke.yml "start test"; gate v1.0.1
+  check "start test: without it, an app test of the unsigned installer is not enough" 'refused "Windows start test: no green run for these files (newest: none none none)" && refused "gh workflow run rc-smoke.yml --ref main -f tag=v1.0.1 -f sha=$(git rev-parse v1.0.1) -f sums=$published -f check=start"'
+  tested_early; app_run rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $published" failure 60; gate v1.0.1
+  check "start test: the newest one counts" 'refused "Windows start test: no green run for these files (newest: completed failure 60)"'
+  tested_early; without rc-smoke.yml "start test"; app_run rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $early" success 60; gate v1.0.1
+  check "start test: one of other files does not count" 'refused "Windows start test: no green run"'
+  tested_early; set_state '.runs["rc-smoke.yml"] |= map(if .id == 24 then .head_sha = "'"$(git commit-tree -m x 'HEAD^{tree}')"'" else . end)'; gate v1.0.1
+  check "start test: nor one on a commit that is not on main" 'refused "Windows start test: run 24 did not run on a commit of main"'
+  good; gate v1.0.1
+  check "start test: not asked when the whole app test ran on the signed installer" '[[ $rc -eq 0 ]] && ! grep -q "start test" "$work/record.md"'
+
+  for w in macos-qa:macOS linux-smoke:Linux; do
+    good; without "${w%:*}.yml" "from v1.0.0"; gate v1.0.1
+    check "update: without the ${w#*:} one from the version before it is refused, with the command" 'refused "${w#*:} update test from v1.0.0: no green run for these files" && refused "gh workflow run ${w%:*}.yml --ref main -f tag=v1.0.0 -f sha=$(git rev-parse v1.0.0) -f update_to=1.0.1 -f manifest=$m"'
+    good; app_run "${w%:*}.yml" "${w#*:} update test before release from v1.0.0 to v1.0.1, update manifest $m" failure 60; gate v1.0.1
+    check "update: the newest ${w#*:} one counts" 'refused "${w#*:} update test from v1.0.0: no green run for these files (newest: completed failure 60)"'
+    good; set_state ".runs[\"${w%:*}.yml\"] |= map(.display_title |= sub(\"$m\"; \"$early\"))"; gate v1.0.1
+    check "update: a ${w#*:} one with another update manifest does not count" 'refused "${w#*:} update test from v1.0.0: no green run"'
+    good; set_state ".runs[\"${w%:*}.yml\"] |= map(.display_title |= sub(\"release from\"; \"release (some steps) from\"))"; gate v1.0.1
+    check "update: nor a ${w#*:} one of some steps" 'refused "${w#*:} update test from v1.0.0: no green run"'
+    good; set_state ".runs[\"${w%:*}.yml\"] |= map(if (.display_title | contains(\"from v1.0.0\")) then .head_sha = \"$(git commit-tree -m x 'HEAD^{tree}')\" else . end)"; gate v1.0.1
+    check "update: nor a ${w#*:} one on a commit that is not on main" 'refused "did not run on a commit of main"'
+  done
+  good; without macos-qa.yml "from v"; without linux-smoke.yml "from v"; set_state '.releases |= map(select(.tag_name != "v1.0.0"))'; gate v1.0.1
+  check "update: not asked when no older version is out" '[[ $rc -eq 0 ]]'
+  good; FAIL_READ="releases --paginate" gate v1.0.1
+  check "update: when the versions cannot be listed, it is refused" 'refused "cannot list the released versions"'
+  good; without macos-qa.yml "from v1.0.0"; set_state '(.releases[] | select(.tag_name == "v1.0.0") | .assets) = [] | .releases += [.releases[] | select(.tag_name == "v1.0.0") | .id = 0 | .tag_name = "v0.9.0" | .assets = [{name: "stable-update.json"}, {name: "stable-update.json.asc"}]]'; git push -q origin v1.0.0:refs/tags/v0.9.0; gate v1.0.1
+  check "update: from the newest version that has an update manifest, and it says which was passed over" '[[ $rc -eq 0 ]] && grep -q "no update test from v1.0.0: the workflow did not publish it" "$work/out" && grep -q "macOS update test from v0.9.0" "$work/record.md"'
+}
+
+not_started_macos() { not_started macos-qa macOS linux-smoke Linux; }
+not_started_linux() { not_started linux-smoke Linux macos-qa macOS; }
+not_started_rules() { not_started; not_started_at_the_write; }
+not_started() { # not_started [WORKFLOW SYSTEM WORKFLOW SYSTEM]: the test that waits and the other one. Without them, the rest
+  local early published m w wf name owf oname st title
+  early=$(early 1.0.1) published=$(sum "$work/1.0.1/dist/SHA256SUMS")
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  offer() { echo "$1 update test before release from v1.0.0 to v1.0.1, update manifest $m"; } # SYSTEM
+  idle() { # idle WORKFLOW TITLE STATUS ID [ATTEMPT]: a newer run that has not ended
+    app_run "$1" "$2" success "$4"
+    set_state ".runs[\"$1\"] |= map(if .id == $4 then .status = \"$3\" | .conclusion = null | .run_attempt = ${5:-1} else . end)"
+  }
+  if (($#)); then
+    wf=$1.yml name=$2 owf=$3.yml oname=$4 title=$(offer "$2")
+    for st in queued pending waiting requested; do
+      good; without "$wf" "from v1.0.0"; idle "$wf" "$title" "$st" 60; gate v1.0.1
+      check "not started: a $st $name one passes beside a green $oname one, and the record says that it had not run" \
+        '[[ $rc -eq 0 ]] && grep -q "not run yet 60, out for" "$work/out" && grep -qxF "| $name update test from v1.0.0 | **had not run yet** when this version became the latest release: [60](https://github.com/o/r/actions/runs/60) |" "$work/record.md" && grep -q "^One of them had not run yet" "$work/record.md" && grep -q "^| $oname update test from v1.0.0 | \[1[45]\]" "$work/record.md"'
+    done
+    good; idle "$wf" "$title" queued 60; gate v1.0.1
+    check "not started: a $name one after a green one too" '[[ $rc -eq 0 ]] && grep -q "had not run yet.*runs/60" "$work/record.md"'
+    good; without "$wf" "from v1.0.0"; idle "$wf" "$title" queued 59; idle "$wf" "$title" pending 60; gate v1.0.1
+    check "not started: nor does it matter when a $name one before it has not started either" '[[ $rc -eq 0 ]] && grep -q "had not run yet.*runs/60" "$work/record.md"'
+    good; idle "$wf" "$title" in_progress 60; gate v1.0.1
+    check "not started: a $name one that runs is waited for" 'refused "$name update test from v1.0.0: no green run for these files (newest: in_progress null 60)"'
+    good; idle "$wf" "$title" queued 60 2; gate v1.0.1
+    check "not started: nor does a $name one pass that somebody re-runs" 'refused "$name update test from v1.0.0: no green run for these files (newest: queued null 60)"'
+    for st in failure cancelled; do
+      good; app_run "$wf" "$title" "$st" 59; idle "$wf" "$title" queued 60; gate v1.0.1
+      check "not started: a new $name one does not hide one before it that ended '$st'" 'refused "$name update test from v1.0.0: no green run for these files (newest: queued null 60)"'
+      good; idle "$wf" "$title" queued 60; app_run "$owf" "$(offer "$oname")" "$st" 61; gate v1.0.1
+      check "not started: a $name one does not pass when the $oname one ended '$st'" 'refused "$oname update test from v1.0.0: no green run for these files (newest: completed $st 61)"'
+    done
+    good; idle "$wf" "$title" in_progress 59; idle "$wf" "$title" queued 60; gate v1.0.1
+    check "not started: nor does a $name one beside one that runs" 'refused "$name update test from v1.0.0: no green run"'
+    good; idle "$wf" "$title" queued 60; without "$owf" "from v1.0.0"; gate v1.0.1
+    check "not started: nor without any $oname one" 'refused "$oname update test from v1.0.0: no green run for these files (newest: none none none)"'
+    good; idle "$wf" "$title" queued 60; set_state ".runs[\"$wf\"] |= map(if .id == 60 then .head_sha = \"$(git commit-tree -m x 'HEAD^{tree}')\" else . end)"; gate v1.0.1
+    check "not started: nor a $name one on a commit that is not on main" 'refused "run 60 did not run on a commit of main"'
+    return
+  fi
+  good; idle macos-qa.yml "$(offer macOS)" queued 60; idle linux-smoke.yml "$(offer Linux)" pending 61; gate v1.0.1
+  check "not started: both is refused" 'refused "no update test from v1.0.0 has started yet (runs 60 61): one of them must be green"'
+  for w in macos-qa:macOS rc-smoke:Windows linux-smoke:Linux; do
+    tested_early; idle "${w%:*}.yml" "${w#*:} app test of v1.0.1, build 50, files $early" queued 60; gate v1.0.1
+    check "not started: a ${w#*:} app test must be green" 'refused "${w#*:} app test: no green run for these files (newest: queued null 60)"'
+  done
+  tested_early; idle rc-smoke.yml "Windows start test of v1.0.1, SHA256SUMS $published" queued 60; gate v1.0.1
+  check "not started: so must the Windows start test" 'refused "Windows start test: no green run for these files (newest: queued null 60)"'
+  good; gate v1.0.1
+  check "not started: with everything green the record says nothing of it" '[[ $rc -eq 0 ]] && ! grep -q "not run yet" "$work/record.md" "$work/out"'
+}
+
+not_started_at_the_write() {
+  # The open test starts, fails or passes after the gate's look, right before the last one of promote.sh.
+  local m at to
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  opened() { good; without macos-qa.yml "from v1.0.0"; app_run macos-qa.yml "macOS update test before release from v1.0.0 to v1.0.1, update manifest $m" success 60; set_state '.runs["macos-qa.yml"] |= map(if .id == 60 then .status = "queued" | .conclusion = null | .run_attempt = 1 else . end)'; }
+  opened; MEANWHILE_CALL=0 promote v1.0.1; at=$(($(cat "$FAKE/write-call") - 2))
+  check "not started: the version is promoted, and its page says so" '[[ $rc -eq 0 && $(latest) == v1.0.1 ]] && rel v1.0.1 .body | grep -q "^| macOS update test from v1.0.0 | \*\*had not run yet\*\*"'
+  for to in 'in_progress null' 'completed "failure"' 'completed "success"'; do
+    opened; printf '%s\n' "jq '.runs[\"macos-qa.yml\"] |= map(if .id == 60 then .status = \"${to% *}\" | .conclusion = ${to#* } else . end)' '$FAKE/state.json' > '$FAKE/s' && mv '$FAKE/s' '$FAKE/state.json'" > "$FAKE/meanwhile"
+    MEANWHILE_CALL=$at promote v1.0.1
+    check "not started: when it is $to right before the promotion's write, nothing is written" 'refused "had not started, and did while the gate ran; run this again" && [[ -e "$FAKE/meanwhile-done" && $(latest) == v1.0.0 && $(state .writes) -eq 14 ]]'
+  done
+}
+
+plan_from_build() {
+  local e
+  e=$(early 1.1.0)
+  write() { set_state ".texts[\"500\"].body = \"$1\""; }
+  good 1.1.0; write "Test plan passed: v1.0.0 to v1.1.0, build files $e"; gate v1.1.0 "$plan_url"
+  check "plan: a result from before the signing counts for the published files" '[[ $rc -eq 0 ]] && grep -qxF "| Update of existing wallets | [passed]($plan_url) |" "$work/record.md"'
+  good 1.1.0; write "Test plan passed: v1.0.0 to v1.1.0, build files $(early 1.0.1)"; gate v1.1.0 "$plan_url"
+  check "plan: one for the files of another build does not" 'refused "does not have this line"'
+  good 1.1.0; write "Test plan passed: v1.0.0 to v1.1.0, build files $(sum "$work/1.1.0/dist/SHA256SUMS")"; gate v1.1.0 "$plan_url"
+  check "plan: nor one that names the published checksum as the build's" 'refused "does not have this line"'
+  good 1.1.0; write "Test plan passed: v0.9.9 to v1.1.0, build files $e"; gate v1.1.0 "$plan_url"
+  check "plan: nor one from another version" 'refused "does not have this line"'
+  good 1.1.0; write "Not yet: Test plan passed: v1.0.0 to v1.1.0, build files $e"; gate v1.1.0 "$plan_url"
+  check "plan: nor part of a line" 'refused "does not have this line"'
 }
 
 promotion_gate_rules() {
@@ -525,7 +727,8 @@ group() { # group NAME: its cases in a copy of the repository
   exit "$fail"
 }
 pids=()
-groups=(publishing publishing_faults promotion_gate promotion_gate_rules promoting taking_back two_at_once taken_back_meanwhile taken_back_at_the_write promoted_meanwhile old_answers not_released taking_back_pages)
+groups=(publishing publishing_faults promotion_gate early_tests signed_tests not_started_macos not_started_linux not_started_rules plan_from_build promotion_gate_rules promoting taking_back two_at_once taken_back_meanwhile taken_back_at_the_write promoted_meanwhile old_answers not_released taking_back_pages)
+((!$#)) || groups=("$@") # name one or more to run only those
 for g in "${groups[@]}"; do
   (group "$g") > "$base/$g.out" 2>&1 &
   pids+=($!)
@@ -655,6 +858,13 @@ run phone_change
 check "stored formats: a phone-only change does not count for a desktop release" '[[ $rc -eq 0 && ! -s "$work/out" ]]'
 run phone_change --phones
 check "stored formats: it does with --phones" '[[ "$(cat "$work/out")" == "rust/crates/dw-app/src/pin_unlock.rs SEAL_VERSION" ]]'
+
+# GitHub calls a run queued while one of its jobs waits, also when others have run. With one job it has not started then.
+for w in macos-qa linux-smoke; do
+  jobs=$(awk '/^[a-z]/ {on = $1 == "jobs:"} on && /^  [A-Za-z_][A-Za-z0-9_-]*:/' "$root/.github/workflows/$w.yml")
+  echo "$jobs" > "$work/out"
+  check "$w.yml has one job, so a queued run of it has not started" '[[ $(wc -l < "$work/out") -eq 1 && -n "$jobs" ]] && ! grep -q "^    strategy:" "$root/.github/workflows/$w.yml"'
+done
 
 # --- nothing else makes a release Latest, and the list of stored formats is complete
 others=$(cd "$root" && git grep -nE 'make_latest|gh release edit[^#]*--latest( |$)|--latest=true' -- .github ci scripts |
