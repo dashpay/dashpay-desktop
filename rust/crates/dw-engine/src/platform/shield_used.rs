@@ -251,8 +251,7 @@ async fn payment(
         return Ok(Shown::Unscanned);
     }
     let settled = lib.settled_locks().await;
-    let payments =
-        (session.leases.shield_payment_txids(wallet)).ok_or(PlatformError::Unavailable)?;
+    let order = (session.leases.shield_payment_order(wallet)).ok_or(PlatformError::Unavailable)?;
     let locks = lib.shield_locks().await;
     let Some(amount) = (locks.iter().find(|l| l.outpoint == at)).map(|l| l.amount) else {
         return Ok(Shown::Unscanned);
@@ -268,18 +267,19 @@ async fn payment(
     for lock in &locks {
         let txid = lock.outpoint.txid;
         if lock.amount == amount
-            && payments.contains(&txid)
+            && order.contains_key(&txid)
             && !named.contains(&txid)
             && (pool::payment_recipient(session, wallet, txid).await?)
                 .is_some_and(|other| other.to_raw_bytes() == to)
             && (before.is_none() || !made_no_note(lib, lock, &left).await)
         {
-            match settled.contains(&txid) {
-                true => {
-                    let before = kept_before(session, wallet, txid).await?;
-                    alike.settled.push(before.unwrap_or_default());
-                }
-                false => alike.open += 1,
+            if !settled.contains(&txid) {
+                alike.open += 1;
+            } else if before.is_none() || signed_after(&order, txid, at.txid) {
+                alike.later += 1;
+            } else {
+                let before = kept_before(session, wallet, txid).await?;
+                alike.settled.push(before.unwrap_or_default());
             }
         }
     }
@@ -306,6 +306,13 @@ async fn payment(
     };
     lib.link_payment(at.txid, row).await?;
     Ok(Shown::Arrived)
+}
+
+/// Whether the payment by `lock` was signed after the one by `other`, as far
+/// as their `order` is known
+/// ([`shield_payment_order`](super::lease::LeaseTable::shield_payment_order)).
+pub(super) fn signed_after(order: &HashMap<Txid, u64>, lock: Txid, other: Txid) -> bool {
+    matches!((order.get(&lock), order.get(&other)), (Some(lock), Some(other)) if lock > other)
 }
 
 /// Whether the payment by `lock` made no note of what it was to deliver:
@@ -335,16 +342,20 @@ async fn made_no_note(
 #[derive(Default)]
 pub(super) struct Alike {
     pub(super) open: usize,
-    /// For each settled one, the notes to the recipient known to be from
-    /// before it: none where they were not kept ([`kept_before`]).
+    /// The settled ones that made none of the notes from before the one
+    /// looked at, as they were signed after it; every settled one where those
+    /// notes were not kept.
+    pub(super) later: usize,
+    /// For each other settled one, the notes to the recipient known to be
+    /// from before it: none where they were not kept ([`kept_before`]).
     pub(super) settled: Vec<HashSet<[u8; 32]>>,
 }
 
 impl Alike {
     /// How many settled ones must have made a note that is not among `old`,
-    /// those from before another payment: the ones that no note there can be
-    /// matched to, one each. A note known to be from before a settled one is
-    /// not its own.
+    /// those from before another payment: the ones signed after it, and those
+    /// that no note there can be matched to, one each. A note known to be from
+    /// before a settled one is not its own.
     fn newer(&self, mut old: Vec<[u8; 32]>) -> usize {
         let mut settled: Vec<_> = self.settled.iter().collect();
         // The more notes came before one, the fewer can be its own: it
@@ -357,7 +368,7 @@ impl Alike {
             }
             own.is_none()
         });
-        settled.len()
+        self.later + settled.len()
     }
 }
 
@@ -455,7 +466,7 @@ impl Notes {
                 let old = old.iter().map(|note| note.cmx).collect();
                 self.sent.len() >= alike.open + alike.newer(old)
             }
-            None => self.sent.len() == alike.open + alike.settled.len(),
+            None => self.sent.len() == alike.open + alike.newer(Vec::new()),
         };
         if alike.open == 0 || !enough {
             return None;

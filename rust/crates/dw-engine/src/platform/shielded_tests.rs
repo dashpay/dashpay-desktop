@@ -8,7 +8,7 @@
 //! the facade shows the mobile wallets' address for "abandon … about".
 //! The testnet round trip is the smoke (`/work/scratch/dw-rel/e1/smoke.md`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -4577,6 +4577,7 @@ fn a_used_payment_is_paid_only_when_a_note_shows_it() {
         let alike = Alike {
             open: 1,
             settled: settled.iter().map(kept).collect(),
+            ..Alike::default()
         };
         n.paying(&to, LOCK, FEE, alike).map(|row| row.id[0])
     };
@@ -4683,6 +4684,7 @@ fn settled_payments_with_no_older_notes_kept_count_by_number() {
         let alike = Alike {
             open: usize::from(open),
             settled: vec![HashSet::new(); usize::from(settled)],
+            ..Alike::default()
         };
         let paid = notes.paying(&to, 1_000, 50, alike);
         let counts = open > 0 && new >= open && old + new >= open + settled;
@@ -4690,6 +4692,113 @@ fn settled_payments_with_no_older_notes_kept_count_by_number() {
         let at = (open, settled, old, new);
         assert_eq!(paid.map(|row| row.note_cmxs), first, "{at:?}");
     }
+}
+
+/// Over every small number of payments and notes, an open payment settles
+/// only with a new note for each open one, for each settled one made after it,
+/// and for each earlier one that none of the older notes can be the own of;
+/// and never where a note for each payment in all, and a new one for each open
+/// one, would not have been enough.
+#[test]
+fn settled_payments_count_by_when_they_were_made() {
+    use crate::platform::shield_used::{Alike, Notes};
+    /// How many of the settled ones, by the older notes each can own, get one
+    /// of the `free` ones at best.
+    fn matched(owns: &[u8], free: u8) -> usize {
+        let Some((first, rest)) = owns.split_first() else {
+            return 0;
+        };
+        let with = (0..8)
+            .filter(|n| first & free & (1 << n) != 0)
+            .map(|n| 1 + matched(rest, free & !(1 << n)));
+        with.max().unwrap_or(0).max(matched(rest, free))
+    }
+    let to = [9; 43];
+    let (mut looked, mut waits_longer) = (0, 0);
+    for old in 0..=3u8 {
+        let every = (1u8 << old) - 1;
+        // Each settled one: made later, or earlier with one of the lists.
+        let kinds: Vec<Option<u8>> = (0..=every).map(Some).chain([None]).collect();
+        let mut settled: Vec<Vec<Option<u8>>> = vec![vec![]];
+        for n in 0..3 {
+            let longer: Vec<_> = (settled.iter().filter(|s| s.len() == n))
+                .flat_map(|s| kinds.iter().map(|k| [&s[..], &[*k]].concat()))
+                .collect();
+            settled.extend(longer);
+        }
+        for settled in &settled {
+            let lists: Vec<u8> = settled.iter().copied().flatten().collect();
+            let later = settled.len() - lists.len();
+            let owns: Vec<u8> = lists.iter().map(|list| every & !list).collect();
+            let need = later + lists.len() - matched(&owns, every);
+            // A list holds the first notes there were.
+            let nested = lists.iter().all(|list| (list & (list + 1)) == 0);
+            for (open, new, listed) in (0..=2usize)
+                .flat_map(|o| (0..=6u8).map(move |n| (o, n)))
+                .flat_map(|(o, n)| [(o, n, true), (o, n, false)])
+            {
+                let sent = (0..old + new).map(|cmx| ShieldedOutgoingNote {
+                    cmx: [cmx; 32],
+                    recipient: to.to_vec(),
+                    value: 950,
+                    memo: Vec::new(),
+                    block_height: u64::from(cmx),
+                });
+                let notes_in = |list: u8| -> HashSet<[u8; 32]> {
+                    let there = (0..old).filter(|n| list & (1 << n) != 0);
+                    there.map(|cmx| [cmx; 32]).collect()
+                };
+                let notes = Notes {
+                    rows: Vec::new(),
+                    spent: HashSet::new(),
+                    linked: HashSet::new(),
+                    own: Vec::new(),
+                    sent: sent.collect(),
+                    before: listed.then(|| notes_in(every)),
+                };
+                let alike = Alike {
+                    open,
+                    later,
+                    settled: lists.iter().map(|list| notes_in(*list)).collect(),
+                };
+                let paid = notes.paying(&to, 1_000, 50, alike).is_some();
+                let at = (open, settled, old, new, listed);
+                let all = usize::from(old + new);
+                let new = usize::from(new);
+                let by_number = match listed {
+                    true => new >= open && all >= open + settled.len(),
+                    false => all == open + settled.len(),
+                };
+                let by_number = open > 0 && by_number;
+                assert!(!paid || by_number, "settled too soon: {at:?}");
+                let enough = open > 0 && new >= open + need;
+                match (listed, nested) {
+                    (false, _) => assert_eq!(paid, by_number, "{at:?}"),
+                    (true, true) => assert_eq!(paid, enough, "{at:?}"),
+                    (true, false) => assert!(!paid || enough, "{at:?}"),
+                }
+                looked += 1;
+                waits_longer += usize::from(by_number && !paid);
+            }
+        }
+    }
+    assert!(
+        looked > 30_000 && waits_longer > 0,
+        "{looked} {waits_longer}"
+    );
+}
+
+/// Only a payment known to be signed after another one counts as later.
+#[test]
+fn a_payment_is_later_only_where_the_order_says_so() {
+    use crate::platform::shield_used::signed_after;
+    let [first, next, other] = [1, 2, 3].map(|n| Txid::from_byte_array([n; 32]));
+    let order = HashMap::from([(first, 4), (next, 9)]);
+    assert!(signed_after(&order, next, first));
+    assert!(!signed_after(&order, first, next));
+    assert!(!signed_after(&order, first, first));
+    assert!(!signed_after(&order, other, first), "not known");
+    assert!(!signed_after(&order, next, other), "not known");
 }
 
 /// A scan after a restart puts what one batch found in one row: a payment's
@@ -4996,7 +5105,8 @@ fn proved_payment(fx: &Fixture, lib: &Arc<FakeShielded>) -> OutPoint {
 
 /// Paying the same amount again: the second payment's note is its own. It
 /// does not show that the first arrived, with or without an older note like
-/// both. Once there is a note for each, the first is settled, by either.
+/// both, and whether or not the notes from before the second were kept. Once
+/// there is a note for each, the first is settled, by either.
 #[test]
 fn the_next_payments_note_does_not_settle_the_one_before() {
     let old = {
@@ -5004,7 +5114,8 @@ fn the_next_payments_note_does_not_settle_the_one_before() {
         let lib = real_rows(&fx);
         delivered(&lib, proved_payment(&fx, &lib), 1)
     };
-    for older in [false, true] {
+    for (older, kept) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("older note: {older}, kept: {kept}");
         let fx = Fixture::new(0);
         let lib = real_rows(&fx);
         let add = |at: OutPoint, cmx: u8| {
@@ -5018,11 +5129,17 @@ fn the_next_payments_note_does_not_settle_the_one_before() {
         let first = used_payment(&fx, &lib);
         checked_open(&fx, &lib, &Arc::default());
         let next = proved_payment(&fx, &lib);
+        if !kept {
+            let wallet = fx.wallet;
+            run(&fx, &lib, move |s, _| async move {
+                forget_before(&s, wallet, next.txid).await;
+            });
+        }
         add(next, 2);
         checked_open(&fx, &lib, &Arc::default());
         assert!(
             lib.linked.lock().unwrap().is_empty(),
-            "took the next one's note (older note: {older})"
+            "took the next one's note ({case})"
         );
         assert!(!lib.settles.lock().unwrap().contains(&first.txid));
         assert_eq!(pending_of(&fx, &lib).len(), 1);
@@ -5030,7 +5147,7 @@ fn the_next_payments_note_does_not_settle_the_one_before() {
         add(first, 3);
         checked_open(&fx, &lib, &Arc::default());
         assert!(lib.settles.lock().unwrap().contains(&first.txid));
-        assert!(pending_of(&fx, &lib).is_empty(), "a note for each");
+        assert!(pending_of(&fx, &lib).is_empty(), "a note for each: {case}");
     }
 }
 
@@ -5211,6 +5328,68 @@ fn a_payment_that_was_partly_used_accounts_for_no_note() {
         assert_eq!(look(), !counts, "{case:?}");
         add(open, 4);
         assert!(look(), "a note for each: {case:?}");
+    }
+}
+
+/// A payment whose rest was recovered made no note, so one like it settles by
+/// its own, the first new one, with an older note like both or without one. A
+/// payment that did arrive still needs one of its own beside it.
+#[test]
+fn a_recovered_payment_takes_no_note_from_another() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    let old = {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        delivered(&lib, proved_payment(&fx, &lib), 1)
+    };
+    // Recovered before the open one or after it, an older note, another
+    // payment settled after both; and the new notes the open one then needs.
+    for (recovered_first, older, another, needs) in [
+        (true, false, false, 1),
+        (true, true, false, 1),
+        (false, false, false, 1),
+        (false, true, false, 1),
+        (true, false, true, 2),
+        (true, true, true, 2),
+        (false, false, true, 2),
+        (false, true, true, 2),
+    ] {
+        for kept in [true, false] {
+            let case = (recovered_first, older, another, kept);
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            if older {
+                lib.sent.lock().unwrap().push(old.clone());
+            }
+            let (one, two) = (used_payment(&fx, &lib), used_payment(&fx, &lib));
+            let (recovered, open) = match recovered_first {
+                true => (one, two),
+                false => (two, one),
+            };
+            if another {
+                proved_payment(&fx, &lib);
+            }
+            let wallet = fx.wallet;
+            run(&fx, &lib, move |s, lib| async move {
+                let shield = LockKindId::Shielded;
+                record_remaining(&s, wallet, shield, recovered, 5_000_000).await;
+                ShieldedLib::settle(&*lib, recovered.txid).await.unwrap();
+                if !kept {
+                    forget_before(&s, wallet, recovered.txid).await;
+                }
+            });
+            let settled = |new: u8| {
+                if new > 0 {
+                    let note = delivered(&lib, open, 1 + new);
+                    lib.sent.lock().unwrap().push(note);
+                }
+                checked_open(&fx, &lib, &Arc::default());
+                pending_of(&fx, &lib).is_empty()
+            };
+            let after: Vec<_> = (0..=needs).map(settled).collect();
+            let expected: Vec<_> = (0..=needs).map(|new| new == needs).collect();
+            assert_eq!(after, expected, "{case:?}");
+        }
     }
 }
 
