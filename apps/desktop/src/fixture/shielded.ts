@@ -148,7 +148,8 @@ export interface ShieldedWorld {
 /** Another address of the wallet's Shielded balance, a different one each time. */
 export function newShieldedAddress(s: ShieldedWorld): string {
   s.newAddresses = (s.newAddresses ?? 0) + 1;
-  const end = [15, 10, 5, 0].map((bits) => "qpzry9x8gf2tvdw0s3jn54khce6mua7l"[(s.newAddresses! >> bits) & 31]).join("");
+  // Hex, without the two digits a bech32 address never holds.
+  const end = s.newAddresses.toString(16).padStart(4, "0").replaceAll("1", "q").replaceAll("b", "z");
   return s.address.slice(0, -end.length) + end;
 }
 
