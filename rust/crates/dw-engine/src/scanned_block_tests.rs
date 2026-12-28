@@ -24,7 +24,7 @@ fn block(height: u32, byte: u8) -> Block {
     Block { height, hash }
 }
 
-fn headers(session: &NetworkSession, state: SyncState) {
+pub(super) fn headers(session: &NetworkSession, state: SyncState) {
     headers_up_to(session, state, TIP);
 }
 

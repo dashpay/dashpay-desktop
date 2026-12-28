@@ -200,6 +200,7 @@ pub(crate) struct SavedHeaders {
     /// The highest one's height.
     pub last: Option<u32>,
     pub hashes: BTreeMap<u32, BlockHash>,
+    pub times: BTreeMap<u32, u32>,
 }
 
 /// The last saved header, and those at `heights` that are saved. A file that
@@ -245,9 +246,11 @@ pub(crate) fn saved_headers(data_dir: &Path, heights: &BTreeSet<u32>) -> io::Res
                 saved.last = Some(height);
             }
             if heights.contains(&height) {
-                let at = (height - start) as usize * 112 + 80;
-                let hash = BlockHash::from_slice(&bytes[at..at + 32]).expect("32 bytes");
+                let header = &bytes[(height - start) as usize * 112..][..112];
+                let hash = BlockHash::from_slice(&header[80..]).expect("32 bytes");
                 saved.hashes.insert(height, hash);
+                let time = header[68..72].try_into().expect("4 bytes");
+                saved.times.insert(height, u32::from_le_bytes(time));
             }
         }
     }
@@ -968,6 +971,7 @@ pub(crate) mod tests {
         let last = |heights: &[u32]| {
             let saved = saved_headers(dir.path(), &heights.iter().copied().collect()).unwrap();
             let there: Vec<u32> = saved.hashes.keys().copied().collect();
+            assert!(saved.times.keys().eq(&there));
             (saved.last, there)
         };
         assert_eq!(last(&[5]), (None, vec![]), "no folder");
@@ -995,6 +999,31 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir.path().join("spv/block_headers")).unwrap();
         std::fs::create_dir(dir.path().join("spv/block_headers")).unwrap();
         assert_eq!(last(&[5]), (None, vec![]), "no file");
+    }
+
+    /// The header file with the headers of `blocks`, each by its height, hash
+    /// and time, and no others.
+    pub(crate) fn write_headers_of(data_dir: &Path, blocks: &[(u32, BlockHash, u32)]) {
+        let number = blocks[0].0 / HEADERS.per_file;
+        let mut bytes = [[0xff, 0xff, 0xff, 0x7f].as_slice(), &[0xff; 76], &[9; 32]]
+            .concat()
+            .repeat(HEADERS.per_file as usize);
+        for (height, hash, time) in blocks {
+            assert_eq!(height / HEADERS.per_file, number);
+            let header = &mut bytes[(height % HEADERS.per_file) as usize * 112..][..112];
+            header.fill(0);
+            header[68..72].copy_from_slice(&time.to_le_bytes());
+            header[80..].copy_from_slice(hash.as_ref());
+        }
+        store(data_dir, &HEADERS, number, bytes);
+    }
+
+    /// Changes the time in the saved header at `height`.
+    pub(crate) fn damage_header(data_dir: &Path, height: u32) {
+        let path = path(data_dir, &HEADERS, height / HEADERS.per_file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[(height % HEADERS.per_file) as usize * 112 + 68] ^= 1;
+        std::fs::write(path, bytes).unwrap();
     }
 
     /// As [`write`], a filter header file.
