@@ -2120,18 +2120,19 @@ impl WalletHistory {
     }
 
     /// The payment `txid` is in the block at `height`, which spent its coins
-    /// ([`Self::spent_in_blocks`]). Returns whether it was out of a block.
+    /// ([`Self::spent_in_blocks`]); its `time` is 0 where it is not known. Returns
+    /// whether it was out of a block.
     pub(crate) fn mined_by_spends(
         &mut self,
         txid: &Txid,
         height: u32,
         hash: dashcore::BlockHash,
+        time: u32,
     ) -> bool {
         let Some(e) = (self.txs.get_mut(txid)).filter(|e| e.context.block_info().is_none()) else {
             return false;
         };
-        // The time of the block is not known.
-        e.context = TransactionContext::InBlock(BlockInfo::new(height, hash, 0));
+        e.context = TransactionContext::InBlock(BlockInfo::new(height, hash, time));
         self.in_spent_blocks.insert(*txid, (height, hash));
         self.bump_revision();
         true
@@ -4644,7 +4645,7 @@ mod tests {
         h.load_block_spends(&[spend(txid, 6)]);
         assert_eq!(h.spent_in_blocks(), [block(7)]);
 
-        assert!(h.mined_by_spends(&txid, 7, block(7).2));
+        assert!(h.mined_by_spends(&txid, 7, block(7).2, 0));
         assert_eq!(h.txs[&txid].block_time(), None);
         assert_eq!(timestamp_of(&h.txs[&txid]), None);
         assert!(h.note_block_spends(&[spend(txid, 8)]), "in another block");
@@ -4655,10 +4656,10 @@ mod tests {
         assert_eq!(h.spent_in_blocks(), [], "spent by another");
     }
 
-    /// The time a payment was first seen is not the time of its block, and stays the one
-    /// Activity shows.
+    /// The time a payment was first seen is not the time of its block. Activity shows the
+    /// earlier of the two.
     #[test]
-    fn a_block_known_by_spends_has_no_time() {
+    fn a_block_known_by_spends_has_only_its_own_time() {
         let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
         let payment = tx(vec![input(coin.txid, 0)], vec![out(5, &hash_addr(1))]);
         let txid = payment.txid();
@@ -4666,9 +4667,16 @@ mod tests {
         let mut e = entry(payment, TransactionContext::Mempool);
         e.first_seen = Some(500);
         h.txs.insert(txid, e);
-        assert!(h.mined_by_spends(&txid, 7, BlockHash::from_byte_array([7; 32])));
+        let hash = BlockHash::from_byte_array([7; 32]);
+        assert!(h.mined_by_spends(&txid, 7, hash, 0));
         assert_eq!(h.txs[&txid].block_time(), None);
         assert_eq!(timestamp_of(&h.txs[&txid]), Some(500));
+        for (time, shown) in [(400, 400), (600, 500)] {
+            assert!(h.out_of_its_spent_block(&txid));
+            assert!(h.mined_by_spends(&txid, 7, hash, time));
+            assert_eq!(h.txs[&txid].block_time(), Some(u64::from(time)));
+            assert_eq!(timestamp_of(&h.txs[&txid]), Some(shown), "the earlier");
+        }
     }
 
     /// The spends in replaced blocks go, also those a load read before; one in a new
@@ -4691,7 +4699,7 @@ mod tests {
         (h.txs).insert(txid, entry(payment, TransactionContext::Mempool));
         h.note_block_spends(&[spend(7, 1)]);
         let block = h.spent_in_blocks()[0];
-        assert!(h.mined_by_spends(&txid, block.1, block.2));
+        assert!(h.mined_by_spends(&txid, block.1, block.2, 0));
         assert_eq!(h.cut_block_spends(7), [], "a later block");
         assert_eq!(h.cut_block_spends(6), [txid]);
         assert_eq!(h.spent_in_blocks(), []);

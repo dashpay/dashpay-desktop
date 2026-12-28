@@ -16,7 +16,7 @@ use std::path::Path;
 
 use dashcore::{BlockHash, OutPoint, Txid};
 use dw_appdb::AppDb;
-use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::managed_account::transaction_record::{OutputRole, TransactionRecord};
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::changeset::{
@@ -104,7 +104,8 @@ fn read_only(db_path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
 /// The records of `wallet` that lost their block, in it again, where the header
 /// saved on this device at that height is the block's: one without a saved
 /// header waits for a later start. A record a fork took out of its block, or
-/// that is abandoned, stays as it is. A coin such a record pays that another
+/// that is abandoned, stays as it is, and so does one the wallet knows without
+/// ([`needs_its_block`]). A coin such a record pays that another
 /// one spends is spent, one that still waits for its block too.
 fn repairs(
     persister: &SqlitePersister,
@@ -142,7 +143,9 @@ fn repairs(
             tracing::error!(%wallet, %txid, %error, "a payment stored without its block does not read");
             None
         });
-        if let Some(mut record) = record.filter(|r| r.context.block_info().is_none()) {
+        if let Some(mut record) =
+            (record).filter(|r| r.context.block_info().is_none() && needs_its_block(r))
+        {
             let block = BlockInfo::new(height, hash, time);
             record.update_context(TransactionContext::InBlock(block));
             core.records.push(record);
@@ -195,6 +198,19 @@ pub(crate) fn put_back(
     stored.map_err(unwritten)?;
     tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
     Ok(back)
+}
+
+/// Whether the wallet needs `record` to name its block: it pays the wallet, or is
+/// an asset lock, which [`NetworkSession::recall`] looks up. The spends of any other
+/// payment say which block it is in
+/// ([`crate::history::WalletHistory::mined_by_spends`]).
+fn needs_its_block(record: &TransactionRecord) -> bool {
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+    let pays = |role| matches!(role, OutputRole::Received | OutputRole::Change);
+    matches!(
+        record.transaction.special_transaction_payload,
+        Some(TransactionPayload::AssetLockPayloadType(_))
+    ) || (record.output_details.iter()).any(|o| pays(o.role))
 }
 
 /// Whether a fork took the record `txid` out of `block`.

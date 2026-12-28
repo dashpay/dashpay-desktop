@@ -6027,7 +6027,7 @@ fn a_payment_confirmed_at_a_start_is_found_in_the_block_that_replaces_its_own() 
         });
     };
     stays_out(&session);
-    let chain = [(TIP, block_of(&p))];
+    let chain = [(FUNDED_AT, block_of(&paid)), (TIP, block_of(&p))];
     header_chain(&session, &chain);
     mined(&engine, &session, id, TIP, vec![p.clone()]);
     eventually("in the new block", || block(&session) == Some(block_of(&p)));
@@ -6035,6 +6035,104 @@ fn a_payment_confirmed_at_a_start_is_found_in_the_block_that_replaces_its_own() 
     let session = next_start(&engine, session, id, &chain);
     assert_eq!(block(&session), Some(block_of(&p)));
     stays_out(&session);
+}
+
+/// A start gives a payment without change the time in the saved header of its block, and
+/// after that block is replaced the time of the one that has it then. Until a start it
+/// has none, and without the header it is in no block.
+#[test]
+fn a_payment_without_change_has_the_time_of_its_block_after_a_start() {
+    let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, true);
+    let a = OutPoint::new(paid.txid(), 0);
+    let at = |session: &Arc<NetworkSession>| {
+        let entry = session.hub.history.get(&id, &p.txid()).unwrap();
+        let shown = crate::history::timestamp_of(&entry);
+        let height = entry.context.block_info().map(|b| b.height());
+        (height, entry.block_time(), shown, entry.first_seen)
+    };
+    let save = |session: &NetworkSession, block| {
+        crate::chain_gaps::tests::write_headers_of(session.data_dir(), &[block]);
+    };
+    let (height, first) = (TIP + 1, block_of(&p));
+    header_chain(&session, &[(height, first)]);
+    mined(&engine, &session, id, height, vec![p.clone()]);
+    becomes(&engine, &session, id, p.txid(), (IN_A_BLOCK, "mined"));
+    assert_eq!((at(&session).0, at(&session).1), (Some(height), None));
+
+    let session = reopen(&engine, session);
+    assert_eq!((at(&session).0, at(&session).1), (None, None), "no header");
+    save(&session, (height, first, 1_000));
+    let session = reopen(&engine, session);
+    assert_eq!(at(&session).0, Some(height));
+    assert_eq!((at(&session).1, at(&session).2), (Some(1_000), Some(1_000)));
+
+    let there = (height, block_of(&foreign()));
+    let next = super::block_with(vec![foreign(), p.clone()]).block_hash();
+    let later = u32::MAX - 1;
+    header_chain(&session, &[there, (height + 2, next)]);
+    replaced_above(&engine, &session, id, (TIP, false));
+    mined(&engine, &session, id, height + 1, vec![foreign()]);
+    mined(
+        &engine,
+        &session,
+        id,
+        height + 2,
+        vec![foreign(), p.clone()],
+    );
+    spend_stored(&session, id, a, next);
+    eventually("in the next block", || at(&session).0 == Some(height + 2));
+    assert_eq!(at(&session).1, None);
+    engine.block_on(session.load_history_for(vec![id])).unwrap();
+    assert_eq!(at(&session).1, None, "its history read again");
+    save(&session, (height + 2, next, later));
+    let session = reopen(&engine, session);
+    let (there, time, shown, seen) = at(&session);
+    assert_eq!((there, time), (Some(height + 2), Some(u64::from(later))));
+    assert!(seen.is_some() && shown == seen, "the earlier of the two");
+}
+
+/// Two starts after a block had it, a payment without change is unconfirmed when that
+/// block is replaced: still listed, with its coin out, until a block has it again.
+#[test]
+fn a_payment_without_change_stays_listed_when_its_block_is_replaced_two_starts_later() {
+    let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, true);
+    let a = OutPoint::new(paid.txid(), 0);
+    let (first, height) = (super::block_with(vec![p.clone()]), TIP + 1);
+    let chain = [(height, first.block_hash())];
+    mined(&engine, &session, id, height, vec![p.clone()]);
+    spend_stored(&session, id, a, chain[0].1);
+    let header = (height, chain[0].1, first.header.time);
+    crate::chain_gaps::tests::write_headers_of(session.data_dir(), &[header]);
+    let mut session = session;
+    for start in ["the first start", "the second"] {
+        session = next_start(&engine, session, id, &chain);
+        becomes(&engine, &session, id, p.txid(), (IN_A_BLOCK, start));
+    }
+    let coin_is_out = |session: &Arc<NetworkSession>| {
+        assert!(!spendable(&engine, session, id, a));
+        eventually("the other coins count", || {
+            balances(session, id).total == 11 * COIN
+        });
+    };
+    coin_is_out(&session);
+    // The chain has another block there, and a next one.
+    let there = (height, block_of(&foreign()));
+    header_chain(&session, &[there]);
+    replaced_above(&engine, &session, id, (TIP, false));
+    mined(&engine, &session, id, height + 1, vec![foreign()]);
+    becomes(&engine, &session, id, p.txid(), (UNCONFIRMED, "replaced"));
+    coin_is_out(&session);
+    let next = super::block_with(vec![foreign(), p.clone()]).block_hash();
+    header_chain(&session, &[there, (height + 2, next)]);
+    mined(
+        &engine,
+        &session,
+        id,
+        height + 2,
+        vec![foreign(), p.clone()],
+    );
+    becomes(&engine, &session, id, p.txid(), (IN_A_BLOCK, "mined again"));
+    coin_is_out(&session);
 }
 
 /// A payment the store has no record of stays listed at every start once a block under
