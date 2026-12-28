@@ -14,7 +14,7 @@ import { FIXTURE_WALLET_ID } from "../fixture/scenarios";
 import { profileKeys } from "../dashpay/profileQueries";
 import { dashpayKeys } from "../dashpay/queries";
 import { mnKeys } from "../masternodes/queries";
-import { CONFIRM_DEADLINE_MS, CONFIRM_RETRY_MAX_MS, guardWhileLocked, LOCK_ANSWER_MS, lockAsked, lockGeneration, lockUnconfirmed, resetWalletGate, seedLockStatus, walletGateClosed } from "./lockGate";
+import { CONFIRM_DEADLINE_MS, CONFIRM_RETRY_MAX_MS, ENCRYPT_ANSWER_MS, guardWhileLocked, LOCK_ANSWER_MS, lockAsked, lockGeneration, lockUnconfirmed, resetWalletGate, seedLockStatus, walletGateClosed } from "./lockGate";
 import { keys } from "./queries";
 import { isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { IpcBackend } from "./tauri";
@@ -966,7 +966,7 @@ describe("a payment while the app locks", () => {
     resetReceived();
     const client = new QueryClient();
     seedLockStatus(client, { ...LOCK, state: "unlocked" }, lockGeneration());
-    const engine: { locked: boolean; emit: (e: AppEvent) => void; asked: string[]; notices: number; reads: number; status: () => Promise<LockStatus>; answer: () => void; fail: () => void } = {
+    const engine: { locked: boolean; emit: (e: AppEvent) => void; asked: string[]; notices: number; reads: number; status: () => Promise<LockStatus>; answer: () => void; fail: () => void; encrypt: () => Promise<LockStatus> } = {
       locked: false,
       emit: () => undefined,
       asked: [],
@@ -975,11 +975,13 @@ describe("a payment while the app locks", () => {
       status: async () => ({ ...LOCK, state: engine.locked ? "locked" : "unlocked" }),
       answer: () => undefined,
       fail: () => undefined,
+      encrypt: () => new Promise(() => undefined),
     };
     const backend = guardWhileLocked({
       onEvent: async (l: (e: AppEvent) => void) => ((engine.emit = l), () => undefined),
       lockStatus: () => (engine.reads++, engine.status()),
       lock: () => new Promise((settle, fail) => ((engine.answer = () => settle(REPORT)), (engine.fail = () => fail({ code: "internal", message: "", data: null })))),
+      encryptVault: () => engine.encrypt(),
       recentNotices: async () => (engine.notices++, []),
       txNotices: async (_w: string, txids: string[]) => {
         engine.asked.push(...txids);
@@ -998,6 +1000,7 @@ describe("a payment while the app locks", () => {
     const event = (e: object) => engine.emit({ network: "testnet", walletId: "w", ...e } as AppEvent);
     return {
       engine,
+      backend,
       client,
       event,
       toasts,
@@ -1242,6 +1245,35 @@ describe("a payment while the app locks", () => {
     await vi.advanceTimersByTimeAsync(20);
     expect(p.bell()).toEqual(["a"]);
     expect(p.toasts).toEqual([]);
+  });
+
+  it("a first passphrase that fails after 15 seconds closes nothing meanwhile; one that never answers ends as a lock without an answer", async () => {
+    const p = await page();
+    vi.useFakeTimers();
+    let fail: () => void = () => undefined;
+    const said: string[] = [];
+    const set = () => void p.backend.encryptVault("new", "grant").catch(() => said.push("failed"));
+    p.engine.encrypt = () => new Promise((_, no) => (fail = () => no({ code: "vault.change_unclear", message: "", data: null })));
+    set();
+    p.paid("a");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(walletGateClosed()).toBe(false);
+    expect(p.engine.reads).toBe(0);
+    expect(p.toasts).toEqual([]);
+    fail();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(said).toEqual(["failed"]);
+    expect(walletGateClosed()).toBe(false);
+    expect(p.engine.reads).toBe(0);
+    expect(p.toasts).toEqual(["a"]);
+    set();
+    p.paid("b");
+    await vi.advanceTimersByTimeAsync(ENCRYPT_ANSWER_MS + 20);
+    expect(p.engine.reads).toBe(1);
+    expect(lockAsked()).toBe(false);
+    expect(walletGateClosed()).toBe(false);
+    expect([...p.bell()].sort()).toEqual(["a", "b"]);
+    expect(p.toasts).toEqual(["a", "b"]);
   });
 
   it.each([

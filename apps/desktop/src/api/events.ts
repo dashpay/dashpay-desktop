@@ -20,6 +20,7 @@ import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, sealReceived } fro
 import { recordPlatformFundProgress } from "../platform/fund";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
 import { onRecoverySettled } from "../recovery/model";
+import { forgetFirstPassphrase } from "../settings/firstPassphrase";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
 import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
@@ -405,6 +406,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     }
     if (event.kind === "sessionOpened" || event.kind === "sessionClosed" || (event.kind === "vaultLockState" && event.state === "noVault")) {
       sessionVersion++;
+      forgetFirstPassphrase();
       heldNews.clear();
       duringLock.clear();
       forgetReceived();

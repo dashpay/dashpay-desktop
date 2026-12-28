@@ -8,7 +8,7 @@
 // A lock this page asks for (Lock, Auto-Lock, the console's `walletlock`, a first passphrase, a quit or
 // a restart) is known from just before its call goes out (`lockAsked`): the wallet's events wait from
 // then on (events.ts), until the wallet has locked, the call failed, or nothing answered in
-// `LOCK_ANSWER_MS` and the status is read.
+// `LOCK_ANSWER_MS` (`ENCRYPT_ANSWER_MS` for a first passphrase) and the status is read.
 //
 // Every report of the lock state counts against one generation, bumped by each change the engine
 // announces (its events, a lock answered) and by a lost event queue: a status read, the network's
@@ -77,13 +77,15 @@ export function subscribeLockEnd(l: (how: LockEnd) => void): () => void {
 
 /** How long a lock may take before the status is read instead. */
 export const LOCK_ANSWER_MS = 10_000;
+/** The same for a first passphrase, whose sheet waits for it. */
+export const ENCRYPT_ANSWER_MS = 60_000;
 
 const UNANSWERED: AppError = { code: "internal", message: "The lock did not answer.", data: null };
 /** A lock without an answer in time: the status is read (events.ts), and what it answers later counts for nothing. */
 export const lockUnanswered = (e: unknown): boolean => e === UNANSWERED;
 
 /** Calls `ask`, `command`'s, which locks the wallet: `lockAsked` from just before it goes out until its end is known.
- * Only a lock itself fails without an answer in time; the others may take theirs. */
+ * One that ends the app, or the console's, may take longer to answer without failing here. */
 function askLock(command: string, ask: () => Promise<unknown>): Promise<unknown> {
   return new Promise((settle, fail) => {
     const end = (how: LockEnd) => {
@@ -92,9 +94,9 @@ function askLock(command: string, ask: () => Promise<unknown>): Promise<unknown>
       lockEndListeners.forEach((l) => l(how));
     };
     const timer = setTimeout(() => {
-      if (LOCKS.has(command)) fail(UNANSWERED);
+      if (LOCKS.has(command) || command === ENCRYPT) fail(UNANSWERED);
       end("unknown");
-    }, LOCK_ANSWER_MS);
+    }, command === ENCRYPT ? ENCRYPT_ANSWER_MS : LOCK_ANSWER_MS);
     askedLocks.add(end);
     // The caller hears the answer first: a lock's closes the gate.
     const answered = (how: LockEnd) => void setTimeout(() => end(how));

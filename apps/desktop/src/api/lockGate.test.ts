@@ -16,6 +16,7 @@ import {
   freshLockStatus,
   guardWhileLocked,
   keptWhileLocked,
+  ENCRYPT_ANSWER_MS,
   LOCK_ANSWER_MS,
   lockAsked,
   lockGeneration,
@@ -216,14 +217,14 @@ describe("the lock gate", () => {
     expect(during).toEqual([["lock", true], ["autoLock", true], ["quitApp", true], ["restartApp", true], ["restartToUpdate", true], ["encryptVault", true], ["consoleExecute", true], ["consoleExecute", false], ["balance", false]]);
   });
 
-  it("a lock without an answer fails after a while, a restart and a first passphrase go on, and all end unknown", async () => {
+  it("a lock without an answer fails after a while, a first passphrase after longer, a restart never, and all end unknown", async () => {
     vi.useFakeTimers();
     const ends: string[] = [];
     const stop = subscribeLockEnd((how) => ends.push(how));
     try {
       const said: string[] = [];
       const backend = guardWhileLocked({ lock: () => new Promise(() => undefined), restartToUpdate: () => new Promise(() => undefined), encryptVault: () => new Promise(() => undefined) } as unknown as Backend);
-      backend.encryptVault("p", "g").catch(() => said.push("passphrase"));
+      backend.encryptVault("p", "g").catch((e) => said.push(lockUnanswered(e) ? "passphrase unanswered" : "other"));
       backend.lock().catch((e) => said.push(lockUnanswered(e) ? "unanswered" : "other"));
       backend.restartToUpdate().catch(() => said.push("restart"));
       await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS - 1);
@@ -231,6 +232,12 @@ describe("the lock gate", () => {
       expect(lockAsked()).toBe(true);
       await vi.advanceTimersByTimeAsync(1);
       expect(said).toEqual(["unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown"]);
+      await vi.advanceTimersByTimeAsync(ENCRYPT_ANSWER_MS - LOCK_ANSWER_MS - 1);
+      expect(ends).toHaveLength(2);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered", "passphrase unanswered"]);
       expect(ends).toEqual(["unknown", "unknown", "unknown"]);
       expect(lockAsked()).toBe(false);
     } finally {
