@@ -503,6 +503,31 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByRole("dialog")).toContainText("@mallory");
   });
 
+  test(`an unconfirmed payment to an address does not keep that address from being paid · ${theme}`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", theme));
+    await page.getByTestId("toolbar").waitFor();
+    const recipient = (await published(page, "mallory")).shielded!;
+    await page.evaluate((recipient) => {
+      const f = window.__dwFixture!;
+      f.world.pending.shielded!.pendingShields = [{ txid: "c0ffee05".repeat(8), duffs: 50_000_000, proved: true, consumptionUnknown: true, used: true, recipient }];
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    }, recipient);
+    await expect(page.getByTestId("pending-unconfirmed")).toContainText("Can't confirm your payment of");
+    for (const [balance, review, call] of [["shielded", "shielded-go", "shielded_send"], ["core", "pay-route-go", "shield_payment"]]) {
+      await page.getByTestId("sidebar-home").click();
+      await page.getByTestId("sidebar-pay").click();
+      await page.getByRole("combobox", { name: "Send to" }).fill(recipient);
+      await expect(page.getByTestId("pay-address-form")).toContainText("This is a Shielded address.");
+      await page.getByTestId("pay-amount").fill("0.01");
+      await page.getByTestId(`pay-from-${balance}`).getByRole("radio").check();
+      await expect(page.getByTestId("pay-problem")).toHaveCount(0);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId(review));
+      await expect.poll(() => page.evaluate((c) => window.__dwFixture!.calls.includes(c), call)).toBe(true);
+      await page.getByTestId(balance === "shielded" ? "shielded-done" : "pay-route-go").click();
+    }
+  });
+
   test(`an open Dash wallet payment that turns up behind the Shielded review stops that payment · ${theme}`, async ({ page }) => {
     await open(page, "pay", theme);
     const address = (await published(page, "mallory")).shielded!;

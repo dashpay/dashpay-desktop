@@ -16,8 +16,10 @@
 //!
 //! It settles under the wallet's shielded lock: before "Check again" signs,
 //! after an apply with no proved answer, and in the background ([`start`]),
-//! which reads Platform and scans before it takes that lock. A used lock no
-//! step settles is marked of unknown consumption, so it blocks no new shield.
+//! which reads Platform and scans before it takes that lock. Under
+//! it, it reads again only a partly used lock: this one, or another payment's
+//! like it. A used lock no step settles is marked of unknown consumption, so it
+//! blocks no new shield.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,9 +33,10 @@ use platform_wallet::wallet::shielded::{
 };
 
 use super::errors::PlatformError;
+use super::registration_flow::LockInfo;
 use super::shielded_pool::{self as pool, PassOutcome, ShieldedLib};
 use super::unfinished_auto::{KindChecks, PACE};
-use super::unfinished_locks::{LockKindId, Mark, SpentRead, record};
+use super::unfinished_locks::{LockKindId, Mark, SpentRead, record, remaining_of};
 use super::unfinished_shields::read_spent;
 use crate::{NetworkSession, PlatformChange, WalletId};
 
@@ -248,29 +251,44 @@ async fn payment(
         return Ok(Shown::Unscanned);
     }
     let settled = lib.settled_locks().await;
-    let payments =
-        (session.leases.shield_payment_txids(wallet)).ok_or(PlatformError::Unavailable)?;
+    let order = (session.leases.shield_payment_order(wallet)).ok_or(PlatformError::Unavailable)?;
     let locks = lib.shield_locks().await;
-    let Some(amount) = (locks.iter().find(|l| l.outpoint == at)).map(|l| l.amount) else {
+    let Some(own) = locks.iter().find(|l| l.outpoint == at) else {
         return Ok(Shown::Unscanned);
     };
+    let amount = own.amount;
+    let left = remaining_of(session, wallet, LockKindId::Shielded).await;
+    let left = left.unwrap_or_else(|error| {
+        tracing::warn!(%wallet, %error, "what is left of partly used locks could not be read");
+        HashMap::new()
+    });
+    // Its lock is used up now, and had a rest before: it made no note, and any
+    // there is another's.
+    if had_rest(own, &left) {
+        return Ok(Shown::Nothing);
+    }
     let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
+    let before = kept_before(session, wallet, at.txid).await?;
     let mut alike = Alike::default();
     for lock in &locks {
         let txid = lock.outpoint.txid;
         if lock.amount == amount
-            && payments.contains(&txid)
+            && order.contains_key(&txid)
             && !named.contains(&txid)
             && (pool::payment_recipient(session, wallet, txid).await?)
                 .is_some_and(|other| other.to_raw_bytes() == to)
+            && (before.is_none() || !made_no_note(lib, lock, &left).await)
         {
-            match settled.contains(&txid) {
-                true => alike.settled += 1,
-                false => alike.open += 1,
+            if !settled.contains(&txid) {
+                alike.open += 1;
+            } else if before.is_none() || signed_after(&order, txid, at.txid) {
+                alike.later += 1;
+            } else {
+                let before = kept_before(session, wallet, txid).await?;
+                alike.settled.push(before.unwrap_or_default());
             }
         }
     }
-    let before = kept_before(session, wallet, at.txid).await?;
     let read = tokio::time::timeout(NOTES_WAIT, async {
         // First: a pass may end between two reads, and a payment it found
         // must not count without a note that came back with it.
@@ -296,13 +314,73 @@ async fn payment(
     Ok(Shown::Arrived)
 }
 
+/// Whether the payment by `lock` was signed after the one by `other`, as far
+/// as their `order` is known
+/// ([`shield_payment_order`](super::lease::LeaseTable::shield_payment_order)).
+pub(super) fn signed_after(order: &HashMap<Txid, u64>, lock: Txid, other: Txid) -> bool {
+    matches!((order.get(&lock), order.get(&other)), (Some(lock), Some(other)) if lock > other)
+}
+
+/// Whether Platform proved a rest of `lock` (`left`).
+fn had_rest(lock: &LockInfo, left: &HashMap<OutPoint, u64>) -> bool {
+    let whole = lock.amount.saturating_mul(CREDITS_PER_DUFF);
+    (left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left))
+}
+
+/// Whether the payment by `lock` made no note of what it was to deliver:
+/// Platform proved a rest of the lock (`left`), and proves it used up now. In
+/// Platform at 5ababe452b, rs-drive's `action_convert_to_operations/shielded/
+/// shield_from_asset_lock_transition.rs`, versions 0 (`:43`) and 1 (`:109`), a
+/// shield that executes leaves no rest and adds its note in the same batch. So
+/// none had executed when a rest was proved, and one of that rest delivers
+/// less, at that version's fees.
+async fn made_no_note(
+    lib: &impl ShieldedLib,
+    lock: &LockInfo,
+    left: &HashMap<OutPoint, u64>,
+) -> bool {
+    if !had_rest(lock, left) {
+        return false;
+    }
+    let read = tokio::time::timeout(NOTES_WAIT, lib.spent(lock.outpoint)).await;
+    read == Ok(SpentRead::Consumed)
+}
+
 /// This install's payments of one amount to one recipient whose note is not
-/// known.
-#[derive(Clone, Copy, Default)]
+/// known, but for those that made none ([`made_no_note`]); all of them where
+/// the notes from before the one looked at were not kept, as their number then
+/// has to match.
+#[derive(Default)]
 pub(super) struct Alike {
     pub(super) open: usize,
-    /// Proved to have arrived.
-    pub(super) settled: usize,
+    /// The settled ones that made none of the notes from before the one
+    /// looked at, as they were signed after it; every settled one where those
+    /// notes were not kept.
+    pub(super) later: usize,
+    /// For each other settled one, the notes to the recipient known to be
+    /// from before it: none where they were not kept ([`kept_before`]).
+    pub(super) settled: Vec<HashSet<[u8; 32]>>,
+}
+
+impl Alike {
+    /// How many settled ones must have made a note that is not among `old`,
+    /// those from before another payment: the ones signed after it, and those
+    /// that no note there can be matched to, one each. A note known to be from
+    /// before a settled one is not its own.
+    fn newer(&self, mut old: Vec<[u8; 32]>) -> usize {
+        let mut settled: Vec<_> = self.settled.iter().collect();
+        // The more notes came before one, the fewer can be its own: it
+        // chooses first.
+        settled.sort_by_key(|before| std::cmp::Reverse(before.len()));
+        settled.retain(|before| {
+            let own = old.iter().position(|cmx| !before.contains(cmx));
+            if let Some(at) = own {
+                old.swap_remove(at);
+            }
+            own.is_none()
+        });
+        self.later + settled.len()
+    }
 }
 
 /// The nullifier of the action that made a note, from its stored bytes: the
@@ -334,10 +412,11 @@ impl Notes {
     ///
     /// `None` unless every open one has a note to `to` of what a payment
     /// delivers, the lock less the pool's `fee`, that no other payment
-    /// accounts for: a settled one, or one this install made from the
-    /// Shielded balance. Notes from before the payment do not count; where
-    /// they are not known, there must be no note more than payments, as one
-    /// may be older. And none while the wallet itself holds a note this lock
+    /// accounts for: a settled one, which may have made its own since
+    /// ([`Alike::newer`]), or one this install made from the Shielded
+    /// balance. Notes from before the payment do not count; where they are
+    /// not known, there must be no note more than payments, as one may be
+    /// older. And none while the wallet itself holds a note this lock
     /// could have made, with up to twice today's fee taken: a device of this
     /// phrase may have finished the lock to itself.
     ///
@@ -390,14 +469,15 @@ impl Notes {
         });
         self.sent.sort_by_key(|note| (note.block_height, note.cmx));
         self.sent.dedup_by_key(|note| note.cmx);
-        let all = self.sent.len();
-        if let Some(before) = &self.before {
-            self.sent.retain(|note| !before.contains(&note.cmx));
-        }
-        let expected = alike.open + alike.settled;
-        let enough = match self.before {
-            Some(_) => self.sent.len() >= alike.open && all >= expected,
-            None => all == expected,
+        let enough = match &self.before {
+            Some(before) => {
+                let (old, new): (Vec<_>, Vec<_>) =
+                    (self.sent.into_iter()).partition(|note| before.contains(&note.cmx));
+                self.sent = new;
+                let old = old.iter().map(|note| note.cmx).collect();
+                self.sent.len() >= alike.open + alike.newer(old)
+            }
+            None => self.sent.len() == alike.open + alike.newer(Vec::new()),
         };
         if alike.open == 0 || !enough {
             return None;
