@@ -23,6 +23,7 @@ import {
   walletConnectNetworkSupported,
 } from "./model";
 import "./walletconnect.css";
+import { useEmptied } from "../app/emptiedField";
 
 /** Experimental WalletConnect v2 page (mainnet and testnet). */
 export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; network: NetworkInfo }) {
@@ -76,6 +77,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
   }, [backend, network.dirName, queryClient]);
 
   const [uri, setUri] = useState("");
+  const uriField = useEmptied<HTMLInputElement>(uri);
   const [pairing, setPairing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
@@ -383,6 +385,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
               {(props) => (
                 <input
                   {...props}
+                  ref={uriField}
                   data-testid="walletconnect-uri"
                   value={uri}
                   placeholder={t("walletconnect.uriPlaceholder")}

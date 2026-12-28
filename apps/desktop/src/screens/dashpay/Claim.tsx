@@ -39,6 +39,7 @@ import { useT } from "../../i18n";
 import { useScreenScanMode } from "../../contacts/queries";
 import { holdsImage, imageOf } from "./ConnectAppSheet";
 import { ChosenName, ErrorLine, InstantConfirmation, StepHeader, useFocusFallback, useStepVote, VoteClosedActions, VoteClosedLine, VoteLine } from "./Registration";
+import { useEmptied } from "../../app/emptiedField";
 
 /** Leaves the claim screen (D3): welcome goes Home, Join stays on the Join page. */
 function leaveClaim(entry: ClaimEntry) {
@@ -263,6 +264,7 @@ export function InvitationPasteSheet({ onClose }: { onClose: () => void }) {
   const compact = useCompact();
   const scanMode = useScreenScanMode();
   const [text, setText] = useState("");
+  const emptied = useEmptied(text, field);
   const [busy, setBusy] = useState<InvitationSource | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   // The link carries the invitation's key.
@@ -345,7 +347,7 @@ export function InvitationPasteSheet({ onClose }: { onClose: () => void }) {
           <div className="connect-entry-row">
             <input
               id={id}
-              ref={field}
+              ref={emptied}
               type="text"
               className={`mono ${mask}`}
               data-testid="claim-paste-field"

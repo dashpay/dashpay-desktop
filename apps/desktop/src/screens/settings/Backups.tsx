@@ -31,6 +31,7 @@ import { BackupOutcome } from "./BackupOutcome";
 import { ListedBackupsCard, ListedBackupSheet } from "./ListedBackups";
 import { Done, Hint, pendingText, Problem, SettingsCard } from "./parts";
 import { canPickFiles, device } from "../../app/device";
+import { useEmptied } from "../../app/emptiedField";
 
 type BackupsSheet = { kind: "backup" | "export"; wallet: WalletSummary } | { kind: "listed"; backup: BackupSummary; restored?: boolean } | { kind: "importFile"; listed?: BackupSummary; before?: string[] } | { kind: "importKeys" } | null;
 
@@ -450,6 +451,7 @@ function ImportFileSheet({ listed, before, onSaveCopy, onClose }: { listed?: Bac
   useModel(model);
   const [path, setPath] = useState("");
   const [passphrase, setPassphrase] = useState("");
+  const passphraseField = useEmptied<HTMLInputElement>(passphrase);
   const [name, setName] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const id = useId();
@@ -577,6 +579,7 @@ function ImportFileSheet({ listed, before, onSaveCopy, onClose }: { listed?: Bac
                   <CaptureGuard />
                   <label htmlFor={`${id}-pass`}>{plan.passphrase}</label>
                   <input
+                    ref={passphraseField}
                     id={`${id}-pass`}
                     type="password"
                     autoComplete="off"
@@ -626,6 +629,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
   useModel(model);
   const [kind, setKind] = useState<KeyKind>("hdSeed");
   const [text, setText] = useState("");
+  const keysField = useEmptied<HTMLTextAreaElement>(text);
   const [name, setName] = useState("");
   const id = useId();
   const keepFile = useKeysAreItsBackup(model.done?.walletIds ?? NONE);
@@ -674,6 +678,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
           <div className="form-field">
             <label htmlFor={`${id}-keys`}>{kind === "hdSeed" ? t("settings.backups.hdSeedHexField") : KEY_KINDS.find((k) => k.kind === kind)!.label}</label>
             <textarea
+              ref={keysField}
               id={`${id}-keys`}
               className="mono settings-textarea"
               data-testid="settings-keys-text"

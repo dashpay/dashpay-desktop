@@ -21,6 +21,7 @@ import { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { Outcome, ToolCard } from "./common";
 import { PasteButton } from "../../components/PasteButton";
+import { useEmptied } from "../../app/emptiedField";
 
 export function PsbtTab({ grants, walletId, network }: { grants: GrantModel; walletId: string | null; network: NetworkInfo }) {
   const t = useT();
@@ -38,6 +39,7 @@ export function PsbtTab({ grants, walletId, network }: { grants: GrantModel; wal
   // A broadcast by another tab changes what this one offers (D40).
   useModel(model.broadcasts);
   const [pasted, setPasted] = useState("");
+  const pasteField = useEmptied<HTMLTextAreaElement>(pasted);
   const id = useId();
   const { copied, copy } = useCopy();
   // Pay's Create Unsigned leaves its PSBT here once (D18).
@@ -92,6 +94,7 @@ export function PsbtTab({ grants, walletId, network }: { grants: GrantModel; wal
             {t("tools.psbt.pasteLabel")}
           </label>
           <textarea
+            ref={pasteField}
             id={`${id}-paste`}
             className="tool-field tool-message mono"
             data-testid="psbt-paste"
