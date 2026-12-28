@@ -121,7 +121,7 @@ async function shieldedLines(page: Page, length: number, from: number, to: numbe
   const lines = new Map<number, number>();
   for (let w = from; w <= to; w++) {
     await page.setViewportSize({ width: w, height: 900 });
-    const text = page.getByTestId("shielded-receive-address").locator(".mono");
+    const text = page.getByTestId("shielded-receive-address");
     lines.set(w, await text.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))));
   }
   return lines;
@@ -135,7 +135,7 @@ for (const [name, s] of Object.entries(STATES))
       const widths = [...new Set([...WIDTHS, edge, edge + 1])];
       if (name === "shielded") {
         // Where the address takes one line and two, and the last width (one px) where it takes two before one.
-        const lines = await shieldedLines(page, LONG_SHIELDED, 860, 900);
+        const lines = await shieldedLines(page, LONG_SHIELDED, 800, 900);
         const boundary = [...lines].findLast(([, n]) => n === 2)![0];
         expect(lines.get(boundary + 1), "one line one px wider").toBe(1);
         widths.push(boundary, boundary + 1);
@@ -163,7 +163,7 @@ test("while a read is held, the held room is hidden: no test id or id twice, not
         expect(await room.evaluate((el) => [getComputedStyle(el).visibility, (el as HTMLElement).inert]), `${name} ${width}`).toEqual(["hidden", true]);
         expect(await room.getByRole("button", { includeHidden: false }).count()).toBe(0);
         const snapshot = await page.getByTestId(s.card).ariaSnapshot();
-        for (const word of ["Copy address", "Copy link", "New address", "Manage tokens", "Most Dash wallets"]) expect(snapshot, `${name} ${width}`).not.toContain(word);
+        for (const word of ["Copy address", "Copy link", "New address", "Most Dash wallets"]) expect(snapshot, `${name} ${width}`).not.toContain(word);
       } else await expect(room).toHaveCount(0);
       await page.getByTestId("sidebar-receive").focus();
       for (let i = 0; i < 40; i++) {
@@ -226,6 +226,6 @@ test("the Shielded address copies whole, and its code and line are as before", a
   await page.getByTestId("shielded-receive-qr").waitFor();
   await expect(page.getByTestId("shielded-receive-address")).toHaveText(address);
   await expect(page.getByTestId("shielded-receive-qr")).toHaveAccessibleName(new RegExp(address));
-  await page.getByTestId("shielded-receive-address").getByRole("button").click();
+  await page.getByTestId("shielded-receive-copy").click();
   expect(await page.evaluate(() => (window as unknown as { __copied: string }).__copied)).toBe(address);
 });

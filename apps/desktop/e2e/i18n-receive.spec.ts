@@ -44,10 +44,8 @@ const DATA = [
 ];
 
 /** Still English, from modules outside the receive area:
- * - shielded/flow.ts (`SHIELDED_COPY.receive.text`)
  * - screens/notifications/Received.tsx (`receivedText`) */
 const SHARED = [
-  /^Money sent to this address stays private\. Anyone with a Shielded balance can pay it\.$/,
   /^Received [\p{Nd}.,\u066b\u066c]+ (t?DASH|mDASH|μDASH|duffs)$/u,
 ];
 

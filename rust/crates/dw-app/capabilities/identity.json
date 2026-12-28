@@ -87,6 +87,7 @@
     "allow-shielded-status",
     "allow-shielded-sync-info",
     "allow-shielded-sync",
+    "allow-shielded-new-address",
     "allow-shielded-receive-address",
     "allow-shield-quote",
     "allow-shield-payment-quote",

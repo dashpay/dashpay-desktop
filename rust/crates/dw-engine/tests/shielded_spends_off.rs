@@ -139,6 +139,12 @@ fn shielded_spends_are_on_for_mainnet_and_testnet() {
             "platform.unavailable",
             "{network:?}: no receive address"
         );
+        let new = engine.block_on(dp.shielded_new_address());
+        assert_eq!(
+            new.unwrap_err().code(),
+            "platform.unavailable",
+            "{network:?}: no new address"
+        );
         let quotes = [
             engine.block_on(dp.shielded_send_quote("tdash1z".into(), 1)),
             engine.block_on(dp.unshield_quote(1, None)),

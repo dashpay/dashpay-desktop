@@ -142,9 +142,6 @@ export const SHIELDED_COPY = {
     get add() {
       return t("transfer.shielded.titles.add");
     },
-    get receive() {
-      return t("transfer.shielded.titles.receive");
-    },
   },
   /** Transfer's route lines. */
   form: {
@@ -334,9 +331,6 @@ export const SHIELDED_COPY = {
     return t("transfer.shielded.unseenSend");
   },
   receive: {
-    get text() {
-      return t("transfer.shielded.receive.text");
-    },
     get copy() {
       return t("transfer.shielded.receive.copy");
     },
