@@ -101,8 +101,6 @@ test.describe("General", () => {
     await expect(page.getByTestId("settings-reset-sheet")).toContainText("Confirm options reset");
     await page.getByTestId("settings-reset-confirm").click();
     await expect(page.getByTestId("settings-reset-done")).toBeVisible();
-    // The early-release notice already acknowledged is not asked again.
-    await expect(page.getByTestId("pre-release-notice")).toHaveCount(0);
     await expect(page.getByTestId("settings-unit-dash")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("settings-show-masternodes-on")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("sidebar-masternodes")).toBeVisible();

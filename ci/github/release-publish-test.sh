@@ -3717,6 +3717,7 @@ check "release-sign-stable.yml: main only, one keyed job, everything verified be
 if [[ $stable_rc -ne 0 ]]; then cat "$work/sign-stable.out" >&2; fi
 check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.sh" > "$work/gate-test.out" 2>&1 || { cat "$work/gate-test.out" >&2; false; }'
 check "from the signed files to Latest and back: promotion-test.sh passes" '"$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 || { cat "$work/promotion-test.out" >&2; false; }'
+check "the build's and the signed files, and the stand-in for github.com: signed-files-test.sh passes" '"$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 || { cat "$work/signed-files-test.out" >&2; false; }'
 check "ship.sh: its own tests pass" '"$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 || { cat "$work/ship-test.out" >&2; false; }'
 cat > "$work/flaky" <<'SH'
 #!/usr/bin/env bash

@@ -828,10 +828,17 @@ function contestPending(w: World, endsAt: number | null): World {
   const world = registered();
   w.dashpay = {
     ...world,
-    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 },
+    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] },
     identities: world.identities.map((i) => ({ ...i, names: ["alice007"], mainName: "alice007" })),
   };
   return w;
+}
+
+/** The vote on "alice" with two more beside it. */
+function severalContests(w: World): World {
+  const c = contestPending(w, 1_900_000_000);
+  if (c.dashpay.status.kind === "contestPending") c.dashpay.status.others = [{ label: "wonder", endsAt: 1_900_600_000 }, { label: "hatter", endsAt: null }];
+  return c;
 }
 
 /** The main identity's tokens (tokens.ts `heldTokens`). */
@@ -1189,27 +1196,6 @@ const SCENARIOS = {
     for (const wallet of w.wallets) wallet.rows = wallet.rows.filter((r) => r.category !== "coinJoin");
     return w;
   },
-  /** The first run: the pre-release notice is up (the other scenarios start past it). */
-  "pre-release-notice": (t) => {
-    const w = base(t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run on a new install: no wallet, and the notice is up. */
-  "no-wallet-first-run": (t) => {
-    const w = base(t);
-    w.wallets = [];
-    w.phrases = {};
-    w.lock = { ...unlocked([]), state: "noVault", encrypted: false };
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run after the vault exists but settings.json does not: locked, the notice is up. */
-  "locked-first-run": (t) => {
-    const w = buildWorld("locked", t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
   /** A window started with `--network regtest` and a wallet: the choice only saves for the next start (row 74). */
   "network-pinned": (t) => {
     const w = base(t);
@@ -1217,7 +1203,7 @@ const SCENARIOS = {
     w.pending.networkChoice = { chosen: "mainnet", saved: true };
     return w;
   },
-  /** The first run on a new install, past the notice: no choice saved, so the window is on mainnet (row 74). */
+  /** The first run on a new install: no choice saved, so the window is on mainnet (row 74). */
   "no-wallet-mainnet": (t) => {
     const w = base(t);
     w.wallets = [];
@@ -3034,6 +3020,19 @@ const SCENARIOS = {
   /** The next withdrawal goes unanswered and unlisted, then executes before the one after it,
    * which is refused naming it (D24). */
   "dashpay-withdraw-lost-landed": (t) => withCredits(base(t), { nextWithdraw: "lostLanded" }),
+  /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
+  "dashpay-contests": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice007", "looking-glass"], mainName: "looking-glass" }));
+    w.dashpay.temporaryName = "alice007";
+    return w;
+  },
+  /** The same votes, and no username yet. */
+  "dashpay-contests-no-temporary": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: [], mainName: null }));
+    return w;
+  },
   /** "alice" contested with no temporary name: Create instant username (R1, D13). */
   "dashpay-contest-no-temporary": (t) => {
     const w = contestPending(base(t), 1_900_000_000);
@@ -3051,8 +3050,18 @@ const SCENARIOS = {
   "dashpay-instant-ok": (t) => withInstant(base(t), true),
   "dashpay-instant-transferred": (t) => withInstant(base(t), true, IDENTITY.mallory),
   "dashpay-instant-failed": (t) => withInstant(base(t), false),
-  /** The vote on "alice" won (the main name switches, "alice2" kept) or lost ("alice2" stays main). */
-  "dashpay-instant-won": (t) => withContest(withInstant(base(t), true), { kind: "won" }, "alice2"),
+  /** The vote on "alice" won (the main name switches, "alice2" kept; or the user picked "alice2",
+   * which stays main) or lost ("alice2" stays main). */
+  "dashpay-instant-won": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice" }));
+    return w;
+  },
+  "dashpay-instant-won-picked": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice2" }));
+    return w;
+  },
   "dashpay-instant-lost": (t) => withContest(withInstant(base(t), true), { kind: "lost", winner: IDENTITY.mallory }, "alice2"),
   /** The contest read before the status moved on: won (R3), lost to another user (R4), blocked (R5). */
   "dashpay-contest-won": (t) => withContest(contestPending(base(t), 1_900_000_000), { kind: "won" }),

@@ -463,6 +463,8 @@ fn a_close_after_a_fork_without_an_event_keeps_the_way_back() {
         wm.write().await.truncate_above(fork).unwrap();
     });
     assert_eq!(heights(&engine, &session, id), (fork, fork));
+    // The saved headers reach the wallet's height: only the record takes it back.
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
     let session = reopen(&engine, session);
     let record = engine.block_on(session.live().unwrap().replay.get(id));
     assert_eq!(record.unwrap().map(|r| r.reached), Some(fork));

@@ -197,6 +197,12 @@ export function temporaryForDisplay(candidate: string | null, instant: InstantIn
   return candidate && canShowName(candidate, instant) ? candidate : null;
 }
 
+/** The name the identity goes by while a vote runs: its main name, which may be another than the
+ * temporary one it registered for this or an earlier vote; the temporary one while no main name shows. */
+export function nameDuringVote(mainName: string | null, temporaryName: string | null, instant: InstantInputs | undefined): string | null {
+  return shownName(mainName, instant) ?? temporaryForDisplay(temporaryName, instant);
+}
+
 /** The card's instant offer for an open contest whose identity holds no other name. */
 export type InstantOffer =
   /** Offer it: "Create instant username". */

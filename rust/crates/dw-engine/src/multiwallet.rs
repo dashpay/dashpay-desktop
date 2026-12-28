@@ -390,6 +390,16 @@ impl NetworkSession {
             };
             // Its next load resumes a rescan from what is stored now.
             live.replay.catch_up(Some(id)).await;
+            // Stored before it closes.
+            this.write_scanned_blocks().await;
+            let was_closed = match this.mark_closed(id).await {
+                Ok(was_closed) => was_closed,
+                Err(e) => {
+                    this.set_wide_scan(id, marked).await;
+                    this.spawn_ensure_background();
+                    return Err(e);
+                }
+            };
             // Buffer locks through removal so one arriving after the
             // last wallet record or sent mark is written can still match it.
             let _lock_replay = this.hub.begin_lock_replay(id);
@@ -404,6 +414,9 @@ impl NetworkSession {
             {
                 live.store.set_unloaded(id.0, false);
                 this.set_wide_scan(id, marked).await;
+                if let Err(error) = this.unmark_closed(id, was_closed).await {
+                    tracing::warn!(wallet_id = %id, %error, "the next start looks back over the last blocks of a wallet that was not closed");
+                }
                 // The revocation dropped its background lease, without
                 // which every shielded pass of the network is held back.
                 this.spawn_ensure_background();
@@ -441,6 +454,29 @@ impl NetworkSession {
     /// dash-qt "Open Wallet": loads a registered, unloaded wallet from
     /// wallet.sqlite; its scan resumes from its last checkpoint. Idempotent.
     pub async fn load_wallet(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
+        let loaded = self.load_closed(id).await;
+        if loaded.is_err() {
+            let this = Arc::clone(self);
+            let marked = self.on_runtime(async move { this.stays_closed(id).await });
+            if let Err(error) = marked.await {
+                tracing::warn!(wallet_id = %id, %error, "a wallet that did not open can be opened by the next start without a look back over its last blocks");
+            }
+        }
+        loaded
+    }
+
+    /// Its load failed: what the network replaces from here on is unknown to it as
+    /// before, also when it was looked through already.
+    async fn stays_closed(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
+        let _op = self.enter().await?;
+        let _lifecycle = self.wallet_lifecycle.hold().await;
+        if self.live()?.store.is_unloaded(&id.0) {
+            self.mark_closed(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn load_closed(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             // A wallet loads with its stored shielded spends: not between an
@@ -472,6 +508,26 @@ impl NetworkSession {
                 })
                 .await??;
                 this.hub.note_dropped_holds(holds);
+            }
+            let synced = this.hub.tracker().headers_synced();
+            let closed = crate::off_chain::Closed {
+                appdb: &live.appdb,
+                persister: &live.persister,
+                replay: &live.replay,
+                forks: &live.store.forks,
+                data_dir: this.data_dir(),
+                synced: synced.then_some(&*this.hub),
+            };
+            // Compared with the headers as they are now.
+            {
+                let _alone = this.scanned_blocks.lock().await;
+                // One can be closed without a mark.
+                this.mark_closed(id).await?;
+                if synced && let Err(e) = this.note_replaced_blocks_held(id).await {
+                    tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+                }
+                live.store.forks.followed.forget(id);
+                closed.take_back_or_log(id).await;
             }
             let stored = this.stored_spends(id).await?;
             this.hub.admit(id);
@@ -566,6 +622,12 @@ impl NetworkSession {
             this.drain_deferred_drops(&live.manager).await;
             // As at a start, for the wallets open then.
             this.follow_forks(&live.manager).await;
+            // Compared again now that it is open.
+            if this.hub.tracker().headers_synced()
+                && let Err(e) = this.note_replaced_blocks_of(id).await
+            {
+                tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+            }
             this.refresh_wallet_state(&live.manager, id).await;
             this.load_identity_choices(id).await;
             this.load_payment_locks(id).await;
@@ -637,6 +699,9 @@ impl NetworkSession {
                 if list.is_empty() {
                     return Err(EngineError::LastStartupWallet);
                 }
+            }
+            if load_on_startup && live.store.is_unloaded(&id.0) {
+                this.mark_closed(id).await?;
             }
             let stored = list.clone();
             this.appdb_op(move |db| write_startup_list(db, &stored))

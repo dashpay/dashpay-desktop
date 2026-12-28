@@ -567,18 +567,24 @@ mod tests {
     }
 
     #[test]
-    fn the_pre_release_notice_shows_until_dismissed() {
+    fn settings_load_with_or_without_the_legacy_notice_flag() {
         let dir = root();
         assert!(!UiSettings::default().pre_release_notice_dismissed);
-        // A file from before the notice has no such field: not dismissed.
         std::fs::write(path(dir.path()), r#"{"unit":"duffs"}"#).unwrap();
-        assert!(!read(dir.path()).pre_release_notice_dismissed);
-        let s = UiSettings {
-            pre_release_notice_dismissed: true,
-            ..Default::default()
-        };
-        write(dir.path(), &s).unwrap();
-        assert!(read(dir.path()).pre_release_notice_dismissed);
+        let without_flag = read(dir.path());
+        assert_eq!(without_flag.unit, DisplayUnit::Duffs);
+        assert!(!without_flag.pre_release_notice_dismissed);
+
+        std::fs::write(
+            path(dir.path()),
+            r#"{"unit":"duffs","preReleaseNoticeDismissed":true}"#,
+        )
+        .unwrap();
+        let with_flag = read(dir.path());
+        assert_eq!(with_flag.unit, DisplayUnit::Duffs);
+        assert!(with_flag.pre_release_notice_dismissed);
+        write(dir.path(), &with_flag).unwrap();
+        assert_eq!(read(dir.path()), with_flag);
     }
 
     #[test]

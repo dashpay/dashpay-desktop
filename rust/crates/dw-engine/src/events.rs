@@ -723,6 +723,8 @@ pub(crate) struct SessionHub {
     /// truncated the header chain, or Rebuild Index) checks every wallet
     /// for a truncation ([`Self::detect_truncation`]).
     header_tip: Mutex<Option<u32>>,
+    /// A scan moved on, or the sync did (`crate::scanned_block`).
+    pub(crate) scan_moved: Arc<tokio::sync::Notify>,
     /// Payments whose own block a wallet's ChainLock named, by wallet:
     /// their sent marks go at the next history flush.
     final_sends: Mutex<Vec<(WalletId, Vec<Txid>)>>,
@@ -808,6 +810,10 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next wallet open before its replay is resumed.
     #[cfg(test)]
     pub(crate) pause_load: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a comparison of a wallet's blocks waits before it notes what it
+    /// found.
+    #[cfg(test)]
+    pub(crate) pause_comparison: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1248,6 +1254,7 @@ impl SessionHub {
             sweep_retry: OnceLock::new(),
             headers: RwLock::new(None),
             header_tip: Mutex::new(None),
+            scan_moved: Arc::default(),
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
@@ -1279,6 +1286,8 @@ impl SessionHub {
             pause_seen: Mutex::new(None),
             #[cfg(test)]
             pause_load: Mutex::new(None),
+            #[cfg(test)]
+            pause_comparison: Mutex::new(None),
             #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]
@@ -2303,6 +2312,14 @@ impl SessionHub {
             .unwrap_or_else(|p| p.into_inner())
             .get(id)
             .map(|s| (s.scanned_to_tip().then(|| s.tip()), s.balance))
+    }
+
+    /// Whether the wallet is still being loaded, and the height it is scanned to.
+    pub(crate) fn scan_state(&self, id: &WalletId) -> Option<(bool, u32)> {
+        (self.wallets.read())
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .map(|s| (s.loading, s.synced_height))
     }
 
     pub(crate) fn wallet_state(&self, id: &WalletId) -> Option<WalletState> {
@@ -3719,6 +3736,7 @@ impl SessionHub {
                 // A reader of the wallet's checkpoint is told of every advance:
                 // the last one can come after the last progress report.
                 self.pump.mark_sync();
+                self.scan_moved.notify_one();
                 self.mark_young(id);
                 self.schedule_reconcile(id);
             }
@@ -3975,6 +3993,7 @@ impl EventHandler for SessionHub {
         }
         if changed {
             self.pump.mark_sync();
+            self.scan_moved.notify_one();
             self.restore.wake.notify_one();
         }
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {

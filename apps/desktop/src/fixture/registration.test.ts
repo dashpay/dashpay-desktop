@@ -632,7 +632,8 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
     for (const [scenario, names] of [
       ["dashpay-instant-ok", ["alice2"]],
       ["dashpay-instant-failed", []],
-      ["dashpay-instant-won", ["alice2"]],
+      ["dashpay-instant-won", ["alice", "alice2"]],
+      ["dashpay-instant-won-picked", ["alice", "alice2"]],
       ["dashpay-instant-lost", ["alice2"]],
     ] as const) {
       clearMocks();

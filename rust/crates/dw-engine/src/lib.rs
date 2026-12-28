@@ -66,6 +66,7 @@ mod multiwallet;
 mod network;
 pub mod network_choice;
 mod network_folders;
+mod off_chain;
 pub mod platform;
 mod pump;
 #[cfg(test)]
@@ -79,6 +80,8 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod scanned_before;
+mod scanned_block;
 pub(crate) mod send;
 mod session;
 mod spv_watch;

@@ -318,6 +318,48 @@ fn a_reserved_note_an_unreadable_marker_and_a_marker_each_refuse_the_unload() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// The gate refuses a close only at its end: the wallet stays open and does not
+/// count as closed, unless it is owed a look back from before.
+#[test]
+fn a_close_refused_at_its_end_leaves_the_wallet_as_it_was() {
+    for owed in [false, true] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = launch(&engine);
+        if owed {
+            engine.block_on(session.mark_closed(wallet)).unwrap();
+        }
+        let fence = engine.block_on(session.platform.contacts.fences.removal(wallet));
+        let closing = {
+            let s = Arc::clone(&session);
+            session
+                .rt
+                .spawn(async move { s.unload_wallet(wallet).await })
+        };
+        let live = session.live().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !live.store.is_unloaded(&wallet.0) {
+            assert!(std::time::Instant::now() < end, "the close does not begin");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let is_owed = || {
+            engine
+                .block_on(session.is_owed_a_look_back(wallet))
+                .unwrap()
+        };
+        assert!(is_owed(), "on its way");
+        let spend =
+            (session.leases).record_unrecorded_spend(wallet, ACTIVITY, ANCHOR, vec![NULLIFIER]);
+        engine.block_on(spend).unwrap();
+        drop(fence);
+        refused(engine.block_on(closing).unwrap(), "the close");
+        assert!(session.require_wallet(&wallet).is_ok(), "still loaded");
+        assert_eq!(is_owed(), owed);
+        drop(live);
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
 /// Q86 (e): a quit with a stored redrive keeps its wallet loaded, and the
 /// wallet database is released all the same (P16): the network reopens in
 /// this process, and the row and its reservation are back as stored.

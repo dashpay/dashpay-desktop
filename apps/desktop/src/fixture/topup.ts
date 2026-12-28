@@ -20,6 +20,7 @@ import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
 import { isHeldOp } from "../platform/move";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride } from "../settings/experimental";
+import { openVotes } from "../dashpay/status";
 
 /** A wallet's credits state: its top-up locks Platform has not taken, its fundings whose outcome
  * is unknown, the own contest as `contest_status` reads it (`null`: derived from the status), and
@@ -94,11 +95,12 @@ function temporaryOf(dp: DashPayWorld, identity: string, label: string): string 
 /** `contest_status` with no contest set: the status's own contest, its votes counted. */
 function derivedContest(dp: DashPayWorld, identity: string, label: string): ContestStatus {
   const s = dp.status;
-  if (s.kind !== "contestPending" || s.identity !== identity || s.label !== label) throw fail("invalid_argument", "no contest of that label", { kind: "reason", reason: "no contest" });
+  const vote = s.kind === "contestPending" && s.identity === identity ? openVotes(s).find((v) => v.label === label) : undefined;
+  if (!vote) throw fail("invalid_argument", "no contest of that label", { kind: "reason", reason: "no contest" });
   return {
     label,
     state: { kind: "open" },
-    endsAt: s.endsAt,
+    endsAt: vote.endsAt,
     contenders: [
       { identity, votes: 12, isSelf: true },
       { identity: IDENTITY.mallory, votes: 4, isSelf: false },
@@ -106,7 +108,7 @@ function derivedContest(dp: DashPayWorld, identity: string, label: string): Cont
     lockVotes: 2,
     abstainVotes: 1,
     // The engine's `temporary_name` pref, which only a registered temporary name sets.
-    temporaryName: temporaryOf(dp, identity, label),
+    temporaryName: dp.temporaryName ?? temporaryOf(dp, identity, label),
   };
 }
 

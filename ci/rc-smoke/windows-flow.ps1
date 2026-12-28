@@ -18,7 +18,8 @@ param(
     [int] $HoldSeconds = 30,
     [ValidateSet('light', 'dark')] [string] $Theme = 'light',
     [string] $Tag = '',
-    [string] $Sha = ''
+    [string] $Sha = '',
+    [switch] $StartOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
@@ -269,6 +270,13 @@ Step 'first-launch' {
     $w = Launch
     [void](WaitFor '^(DashPay Desktop is an early release|Welcome to DashPay Desktop)$' 120)
     "$w; first screen up"
+}
+# After the first screen: the end of a test that asks only whether the signed app starts.
+if ($StartOnly) {
+    $script:proc.Refresh()
+    Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
+    Summary
+    exit 0
 }
 Step 'welcome' {
     if (Present '^DashPay Desktop is an early release$') { Press '^I understand$' 30 }

@@ -50,18 +50,6 @@ for (const [name, open] of sheets)
     await expect(page.getByTestId("lock-pin-dots")).toHaveAttribute("data-count", "0");
   });
 
-test("with the pre-release notice over the PIN lock, digits on a hardware keyboard are not a PIN", async ({ page }) => {
-  await openPhone(page, "pre-release-notice", "light", "&prompt=cancel");
-  await page.getByTestId("pre-release-notice").waitFor();
-  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
-  await page.getByTestId("lock-screen").waitFor({ state: "attached" });
-  await expect(page.getByTestId("pre-release-notice")).toBeVisible();
-  await typeDigits(page);
-  await page.waitForTimeout(500);
-  expect(await pinFailed(page)).toBe(0);
-  expect(await lockState(page)).toBe("locked");
-});
-
 test("with the PIN gone, digits on a hardware keyboard are not a PIN", async ({ page }) => {
   await lockToPad(page, "&pinFailed=10").catch(() => undefined);
   // The PIN-gone lock screen itself, not somewhere else without a pad.

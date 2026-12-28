@@ -2970,6 +2970,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bech32",
+ "blake3",
  "dash-context-provider",
  "dash-sdk",
  "dash-spv",

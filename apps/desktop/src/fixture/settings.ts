@@ -31,9 +31,7 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   // and a scenario about masternodes turns it on.
   masternodesItem: "auto",
   masternodesTab: "myMasternodes",
-  // dw-app's default is false (the first-run notice); the fixture starts past it so a scenario
-  // opens on its screen, and `pre-release-notice` is the one that shows it.
-  preReleaseNoticeDismissed: true,
+  preReleaseNoticeDismissed: false,
   language: null,
   checkUpdatesAutomatically: false,
   updateChannel: "stable",

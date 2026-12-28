@@ -13,6 +13,7 @@ import { device, type DeviceInfo } from "../app/device";
 import { fullName } from "../contacts/model";
 import { onNotificationAnswer } from "../app/notifyPermission";
 import { messageTable, t } from "../i18n";
+import { voteOn } from "./status";
 
 const COPY = messageTable("dashpay.alerts", ["readyTitle", "votingTitle", "failedTitle", "requestTitle", "requestsTitle"]);
 
@@ -64,15 +65,19 @@ export async function notifyWhenRegistered(walletId: string, label: string): Pro
 
 /** The alert an armed registration's status calls for once it has ended: its name (`ready` with the
  * name among the identity's), the network's vote on it, or its end without the name. `undefined`
- * while it runs, or while the identity's names are not read yet. */
+ * while it runs, while only other names are out for a vote, or while the identity's names are not
+ * read yet. */
 export function registrationAlert(label: string, status: DashPayStatus, names: readonly string[] | undefined): Alert | null | undefined {
   const username = `@${label}`;
   switch (status.kind) {
     case "registering":
     case "startupIncomplete":
       return undefined;
-    case "contestPending":
-      return { title: COPY.votingTitle, body: t("dashpay.alerts.votingBody", { username: `@${status.label}` }) };
+    case "contestPending": {
+      const vote = voteOn(status, label);
+      if (vote) return { title: COPY.votingTitle, body: t("dashpay.alerts.votingBody", { username: `@${vote.label}` }) };
+      return names?.includes(label) ? { title: COPY.readyTitle, body: t("dashpay.alerts.readyBody", { username }) } : undefined;
+    }
     case "ready":
       if (names === undefined) return undefined;
       return names.includes(label)

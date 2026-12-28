@@ -138,7 +138,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.keyboard.press("Tab");
     await expect(platform).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(page.getByTestId("shielded-receive-address").getByRole("button")).toBeFocused();
+    await expect(page.getByTestId("shielded-receive-copy")).toBeFocused();
     await page.getByTestId("receive-select-dash").focus();
     await page.keyboard.press("Space");
     await expect(page.getByTestId("receive-qr")).toBeVisible();
