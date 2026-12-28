@@ -3167,6 +3167,15 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     }
 }
 
+/// Whether Abandon is offered: also where its claims are over, as its refusal says that a
+/// restart comes first.
+fn offers_abandon(f: &Facts) -> bool {
+    match f.abandon_refusal() {
+        Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
+        refusal => refusal.is_none(),
+    }
+}
+
 impl Facts {
     /// dash-qt Abandon enablement. "In a mempool" cannot be known on SPV
     /// and does not refuse, except for an asset unlock its block may still
@@ -3588,7 +3597,7 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: f.abandon_refusal().is_none() && !f.awaits_its_scan,
+                can_abandon: offers_abandon(&f) && !f.awaits_its_scan,
                 can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,

@@ -62,7 +62,7 @@
 //! owning an input, in ascending wallet id, held through its send. Every
 //! other holder takes one and waits for no other, so no cycle forms.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1463,7 +1463,7 @@ impl NetworkSession {
 
     /// [`Self::coin_snapshot`] with `exempt`'s own spend claims left out: a
     /// coin only it holds reads as unclaimed. So does one only the payment `again` holds,
-    /// which is sent again ([`crate::events::SessionHub::free_for_itself`]).
+    /// which is sent again ([`crate::withhold::SentAgain`]).
     pub(crate) async fn coin_snapshot_exempt(
         &self,
         fence: &CoinFence,
@@ -1480,11 +1480,9 @@ impl NetworkSession {
         if !self.gate.is_paused() {
             self.spends.releases_settled(&wallet_id).await;
         }
-        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates), own) = {
+        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates, own)) = {
             let state = crate::wallet_read::info_of(wallet).await?;
-            let own = again.map_or(BTreeSet::new(), |tx| {
-                (self.hub).free_for_itself(wallet_id, &state.core_wallet, tx, false)
-            });
+            let again = again.map(|tx| crate::withhold::SentAgain { tx, origins: false });
             let snapshot = read_coins(&state.core_wallet);
             let unseen = unseen_collateral_sized(&self.hub.history, wallet_id, &snapshot.coins);
             (
@@ -1497,11 +1495,9 @@ impl NetworkSession {
                     .last_applied_chain_lock
                     .as_ref()
                     .map(|c| (c.block_height, c.block_hash)),
-                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet)?,
-                own,
+                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet, again)?,
             )
         };
-        excluded.retain(|coin, _| !own.contains(coin));
         // Coins before the history: a ProRegTx that lands between the two
         // reads is still seen, where the other order could read its coin
         // without it.

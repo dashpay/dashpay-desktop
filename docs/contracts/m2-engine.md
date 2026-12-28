@@ -143,14 +143,13 @@ where noted. **R2 (§2.6–2.8) works**: see the status notes under those tables
 | `tx_notices(id, txids)` | async | `[TxNotice { txid, record_index, amount, timestamp, tx_type, address, label, coinjoin_internal }]` for a `NewTransactions` event: one per dash-qt record. Unknown txids are skipped. | — | QT-031…033, IOS-116 |
 
 A payment that is out of its block stays in Activity as unconfirmed, in the open session as after a restart: one
-that spends the wallet's coins, whoever made it, and one an earlier session stored. Its coins stay spent for it.
-Its change is neither counted nor offered until a block has it, or a lock once the wallet has the payment again,
-also once it was sent again; nor is a received payment that an earlier session stored. Desktop learns of it from
-dash-spv or from the synced headers. `abandon_transaction` gives the
-coins back. It answers `RescanFirst` when the payment's coins were claimed in this session, as at a start, and a
-block had it since. A payment without change is abandoned there too, and its coins can come back only at the next
-start. A signed payment that needs the change of a payment out of its block, or a coin an earlier session received that is
-out of its block, is refused before it is sent: `send.prepared_tx_spent`, a PSBT with `send.outpoint_unavailable`.
+that spends the wallet's coins, whoever made it, and one that pays it. Its coins stay spent for it. What it pays the
+wallet is neither counted nor offered until a block has it, or a lock once the wallet has the payment again, also once
+it was sent again. Desktop learns of it from dash-spv or from the synced headers, and that it is in its block again
+too. `abandon_transaction` gives the coins back. Where a restart has to come first it answers
+`RescanFirst`, and `can_abandon` stays true, so that the page can say so. A signed payment that needs what a payment
+out of its block pays, or another payment of its coins, is refused before it is sent: `send.prepared_tx_spent`, a PSBT
+with `send.outpoint_unavailable`.
 
 When a fork removes a payment whose verified InstantSend lock this wallet learned during the session, Desktop
 keeps its Activity record pending and locked. It excludes any inputs returned to the wallet from balances and

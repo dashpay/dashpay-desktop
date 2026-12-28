@@ -702,7 +702,12 @@ fn test_a_saved_spend_back_has_no_way_past_an_abandoned_payment() {
             let w = session.wallet(&wallet).await?;
             let state = crate::wallet_read::info_of(&w).await?;
             let hub = &session.hub;
-            Ok(hub.free_for_itself(wallet, &state.core_wallet, &saved, true))
+            let again = crate::withhold::SentAgain {
+                tx: &saved,
+                origins: true,
+            };
+            let read = hub.spend_exclusions_in_round(wallet, &state.core_wallet, Some(again));
+            Ok(read?.2)
         }))
         .unwrap()
     };

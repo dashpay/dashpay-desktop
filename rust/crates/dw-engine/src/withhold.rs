@@ -83,6 +83,29 @@ struct CoinExclusions {
     coins: Exclusions,
     unknown: Option<u32>,
     lock_only: BTreeSet<OutPoint>,
+    /// Held only by the payment sent again, and so not among `coins`.
+    free: BTreeSet<OutPoint>,
+}
+
+/// A signed payment that is sent again: a coin only it holds, as one a fork took out of
+/// its block, does not keep it back.
+#[derive(Clone, Copy)]
+pub(crate) struct SentAgain<'a> {
+    pub tx: &'a dashcore::Transaction,
+    /// Nor does one held only because a payment it comes from is out of its block.
+    pub origins: bool,
+}
+
+impl SentAgain<'_> {
+    /// The payments out of their block that do not keep it back.
+    fn replaced(self, h: &WalletHistory) -> BTreeSet<Txid> {
+        let mut its = BTreeSet::from([self.tx.txid()]);
+        if self.origins {
+            its.extend(replaced_origins(h, self.tx));
+        }
+        its.retain(|t| h.fork_replaced.contains_key(t));
+        its
+    }
 }
 
 /// What the excluded coins add to key-wallet's balances: the wallet's
@@ -257,7 +280,7 @@ impl SessionHub {
     /// lock) and the history hold them now. Every surface that counts or
     /// offers coins reads this map and nothing else.
     pub(crate) fn excluded_coins(&self, wallet: WalletId, core: &ManagedWalletInfo) -> Exclusions {
-        self.coin_exclusions(wallet, core, &BTreeSet::new()).coins
+        self.coin_exclusions(wallet, core, None).coins
     }
 
     pub(crate) fn recovery_exclusions(
@@ -266,11 +289,12 @@ impl SessionHub {
         core: &ManagedWalletInfo,
     ) -> Exclusions {
         self.detect_truncation(wallet, core);
-        self.coin_exclusions(wallet, core, &BTreeSet::new()).coins
+        self.coin_exclusions(wallet, core, None).coins
     }
 
     /// The first input of `tx`, chosen earlier, that is not there any more: the change
-    /// of a payment out of its block, or what is built on that.
+    /// of a payment out of its block, or what is built on that, or a coin another such
+    /// payment spends.
     pub(crate) fn input_gone(
         &self,
         wallet: WalletId,
@@ -282,25 +306,35 @@ impl SessionHub {
             if h.fork_replaced.is_empty() {
                 return None;
             }
-            let open = |t: &Txid| {
-                h.txs.get(t).filter(|e| {
-                    let locked = instant_locked(e) || core.instant_send_locks().contains(t);
-                    e.context.block_info().is_none() && !locked
-                })
-            };
+            let accounts = core.accounts.all_accounts();
+            let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
             let gone = |coin: &OutPoint| {
                 let (mut todo, mut seen) = (vec![coin.txid], HashSet::new());
                 while let Some(t) = todo.pop() {
-                    if let Some(e) = open(&t).filter(|_| seen.insert(t)) {
-                        if h.fork_replaced.contains_key(&t) {
-                            return true;
-                        }
+                    let Some(e) = h.txs.get(&t).filter(|_| seen.insert(t)) else {
+                        continue;
+                    };
+                    let locked = instant_locked(e) || core.instant_send_locks().contains(&t);
+                    let out =
+                        |replaced| e.is_abandoned() || still_out(e, replaced, recorded(&t), locked);
+                    if h.fork_replaced.get(&t).is_some_and(out) {
+                        return true;
+                    }
+                    if e.context.block_info().is_none() && !locked {
                         todo.extend(e.tx.input.iter().map(|i| i.previous_output.txid));
                     }
                 }
                 false
             };
-            (tx.input.iter().map(|i| i.previous_output)).find(gone)
+            let txid = tx.txid();
+            let of_another: HashSet<OutPoint> = (h.fork_replaced.keys())
+                .filter(|t| **t != txid)
+                .filter_map(|t| h.txs.get(t))
+                .filter(|e| e.context.block_info().is_none() && !e.is_abandoned())
+                .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
+                .collect();
+            (tx.input.iter().map(|i| i.previous_output))
+                .find(|coin| gone(coin) || of_another.contains(coin))
         })
     }
 
@@ -316,24 +350,26 @@ impl SessionHub {
         wallet: WalletId,
         core: &ManagedWalletInfo,
     ) -> Result<Exclusions, EngineError> {
-        let read = self.coin_exclusions(wallet, core, &BTreeSet::new());
+        let read = self.coin_exclusions(wallet, core, None);
         read.unknown
             .map_or(Ok(read.coins), |start| Err(EngineError::RescanFirst(start)))
     }
 
-    /// [`Self::spend_exclusions`] and the coins [`Self::round_candidates`]
-    /// names, for a caller that reads their handoff records itself.
+    /// [`Self::spend_exclusions`] without the coins that only the payment `again` holds, the
+    /// coins [`Self::round_candidates`] names, for a caller that reads their handoff
+    /// records itself, and those only `again` holds.
     pub(crate) fn spend_exclusions_in_round(
         &self,
         wallet: WalletId,
         core: &ManagedWalletInfo,
-    ) -> Result<(Exclusions, BTreeSet<OutPoint>), EngineError> {
-        let read = self.coin_exclusions(wallet, core, &BTreeSet::new());
+        again: Option<SentAgain<'_>>,
+    ) -> Result<(Exclusions, BTreeSet<OutPoint>, BTreeSet<OutPoint>), EngineError> {
+        let read = self.coin_exclusions(wallet, core, again);
         if let Some(start) = read.unknown {
             return Err(EngineError::RescanFirst(start));
         }
         let candidates = self.round_candidates(wallet, core, &read.lock_only);
-        Ok((read.coins, candidates))
+        Ok((read.coins, candidates, read.free))
     }
 
     /// Of `lock_only` (coins excluded only because a verified lock spends
@@ -397,61 +433,56 @@ impl SessionHub {
         })
     }
 
-    /// The held coins of `wallet` that do not keep the signed `tx` from being sent again:
-    /// those only `tx` itself holds, which a fork took out of its block. With `origins`
-    /// also those held only because a payment they come from is out of its block.
-    pub(crate) fn free_for_itself(
+    /// [`Self::recovery_exclusions`] for the payment of `again`, which is sent again: the
+    /// coins only it holds are not among them.
+    pub(crate) fn recovery_exclusions_again(
         &self,
         wallet: WalletId,
         core: &ManagedWalletInfo,
-        tx: &dashcore::Transaction,
-        origins: bool,
-    ) -> BTreeSet<OutPoint> {
-        let mut without = BTreeSet::from([tx.txid()]);
-        if origins {
-            let of = self
-                .history
-                .read_wallet(&wallet, |h| replaced_origins(h, tx));
-            without.extend(of);
-        }
-        let held = self.coin_exclusions(wallet, core, &without).coins;
-        let all = self.coin_exclusions(wallet, core, &BTreeSet::new()).coins;
-        (all.into_keys())
-            .filter(|coin| !held.contains_key(coin))
-            .collect()
+        again: SentAgain<'_>,
+    ) -> Exclusions {
+        self.detect_truncation(wallet, core);
+        self.coin_exclusions(wallet, core, Some(again)).coins
     }
 
-    /// `without`: payments a fork took out of their block that hold nothing here.
+    /// Without the coins that only the payment of `again` holds. All of it is of one read
+    /// of the history and the locks.
     fn coin_exclusions(
         &self,
         wallet: WalletId,
         core: &ManagedWalletInfo,
-        without: &BTreeSet<Txid>,
+        again: Option<SentAgain<'_>>,
     ) -> CoinExclusions {
         self.observe_coins(wallet, core);
         #[cfg(test)]
         let skip = (self.skip_withhold).load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
         let skip = false;
-        let (withheld, kept, defeated, unknown) =
+        let ((withheld, kept, defeated, unknown), all) =
             self.history.read_wallets_with_locks(|histories, locks| {
                 let retired = self.retired_invalid(histories);
-                let mut withheld = pending_invalid_outputs(core, histories, retired);
-                let Some(h) = histories.get(&wallet) else {
-                    return (withheld, LockHolds::default(), BTreeSet::new(), None);
+                let holds = |without: &BTreeSet<Txid>| {
+                    let mut withheld = pending_invalid_outputs(core, histories, retired.clone());
+                    let Some(h) = histories.get(&wallet) else {
+                        return (withheld, LockHolds::default(), BTreeSet::new(), None);
+                    };
+                    if !skip {
+                        withheld.extend(pending_unproven(core, h, without));
+                    }
+                    let mut kept = fork_kept_inputs(core, h, locks, without);
+                    kept.extend(recordless_lock_inputs(core, h));
+                    let unknown = h.fork_restores.rescan_start_for_unknown();
+                    (
+                        withheld,
+                        kept,
+                        defeated_outputs(core, h, histories),
+                        unknown,
+                    )
                 };
-                if !skip {
-                    withheld.extend(pending_unproven(core, h, without));
-                }
-                let mut kept = fork_kept_inputs(core, h, locks, without);
-                kept.extend(recordless_lock_inputs(core, h));
-                let unknown = h.fork_restores.rescan_start_for_unknown();
-                (
-                    withheld,
-                    kept,
-                    defeated_outputs(core, h, histories),
-                    unknown,
-                )
+                let its = (again.zip(histories.get(&wallet)))
+                    .map_or(BTreeSet::new(), |(again, h)| again.replaced(h));
+                let all = (!its.is_empty()).then(|| holds(&BTreeSet::new()));
+                (holds(&its), all)
             });
         let rescan = self.rescan_held(&wallet);
         let lock_only = if unknown.is_some() {
@@ -475,16 +506,22 @@ impl SessionHub {
                     .flat_map(|a| a.utxos.keys().map(|o| (*o, ExclusionReason::ForkKeptLock))),
             );
         }
+        let free = all.map_or(BTreeSet::new(), |(withheld, kept, ..)| {
+            (withheld.into_iter().chain(kept.all()))
+                .filter(|coin| !out.contains_key(coin))
+                .collect()
+        });
         CoinExclusions {
             coins: out,
             unknown,
             lock_only,
+            free,
         }
     }
 
     /// The share of wallet `wallet`'s excluded coins in `core`'s balances.
     pub(crate) fn excluded_share(&self, wallet: WalletId, core: &ManagedWalletInfo) -> Excluded {
-        let read = self.coin_exclusions(wallet, core, &BTreeSet::new());
+        let read = self.coin_exclusions(wallet, core, None);
         let mut excluded = Excluded::of(core, &read.coins);
         if read.unknown.is_some() {
             excluded.pending = excluded.total();
@@ -707,6 +744,19 @@ fn pending_invalid_outputs(
         .filter(|o| invalid.contains(&o.txid))
         .copied()
         .collect()
+}
+
+/// Whether what `e` pays is not there as long as `replaced`, its mark, names the block it
+/// was in: until key-wallet records it again in a block, or `locked`.
+fn still_out(
+    e: &TxEntry,
+    replaced: &crate::fork_marks::ForkMark,
+    recorded: bool,
+    locked: bool,
+) -> bool {
+    let block = e.context.block_info().map(|b| b.block_hash());
+    crate::fork_marks::still_replaced(replaced.block, block)
+        && !(recorded && (block.is_some() || locked))
 }
 
 /// Unmined, neither abandoned nor InstantSend-locked as the history holds
@@ -1083,11 +1133,8 @@ fn pending_unproven(
         .collect();
     withheld.extend((h.fork_replaced.iter()).filter_map(|(t, replaced)| {
         let e = txs.get(t)?;
-        let block = e.context.block_info().map(|b| b.block_hash());
-        (crate::fork_marks::still_replaced(replaced.block, block)
-            && !e.is_abandoned()
-            && !(recorded(t) && (block.is_some() || instant_locked(e) || locks.contains(t))))
-        .then_some(*t)
+        let locked = instant_locked(e) || locks.contains(t);
+        (!e.is_abandoned() && still_out(e, replaced, recorded(t), locked)).then_some(*t)
     }));
     withheld.retain(|t| !without.contains(t));
     if withheld.is_empty() {

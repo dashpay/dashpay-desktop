@@ -1433,6 +1433,13 @@ impl SessionHub {
         let _ = self.balance_reread.set(run);
     }
 
+    /// Has the balances of `wallet` read again.
+    pub(crate) fn reread_balance(&self, wallet: WalletId) {
+        if let Some(reread) = self.balance_reread.get() {
+            reread(wallet);
+        }
+    }
+
     /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
     /// a block that one of them names may be in that block
     /// ([`crate::session::NetworkSession::settle_fork_marks`]). Before them it dropped

@@ -1887,6 +1887,9 @@ pub(crate) struct WalletHistory {
     /// block, with the context they were stored with and whether they were
     /// InstantSend-locked before their mark.
     pub(crate) fork_demoted: BTreeMap<Txid, (TransactionContext, bool)>,
+    /// The same of the stored records the synced headers took out of their block in this
+    /// session ([`Self::take_out_stored`]).
+    headers_demoted: BTreeMap<Txid, (TransactionContext, bool)>,
     /// Of [`Self::fork_replaced`], the records locked only by an
     /// unverified stored lock row (#1311): they count as locked, but list
     /// without a lock and offer Abandon, as on the sweep path (#859).
@@ -2054,6 +2057,10 @@ impl WalletHistory {
         for spend in spends {
             // Another's spend of such a payment's coin speaks against it.
             let of_ours = coins.contains(&spend.outpoint);
+            // Key-wallet keeps a claim on it for good, whoever spent it.
+            if let Some(claimant) = self.claimed.get(&spend.outpoint) {
+                self.claims_mined.extend([*claimant, spend.spender_txid]);
+            }
             // Until the history is loaded, any of them can be of a payment it holds.
             if of_ours || !self.loaded {
                 self.block_spends.insert(spend.outpoint, *spend);
@@ -2129,6 +2136,9 @@ impl WalletHistory {
         };
         e.context = TransactionContext::InBlock(BlockInfo::new(height, hash, time));
         self.in_spent_blocks.insert(*txid, (height, hash));
+        if (self.fork_replaced.get(txid)).is_some_and(|mark| mark.block == Some(hash)) {
+            self.fork_replaced.remove(txid);
+        }
         self.bump_revision();
         true
     }
@@ -2137,6 +2147,9 @@ impl WalletHistory {
     /// [`Self::mined_by_spends`] put in one are out of a block again. Returns those.
     fn out_of_blocks_above(&mut self, height: u32) -> Vec<Txid> {
         self.replacements += 1;
+        // The scan of the new blocks says where these are.
+        (self.headers_demoted)
+            .retain(|_, (c, _)| c.block_info().is_some_and(|b| b.height() <= height));
         let above: Vec<Txid> = (self.in_spent_blocks.iter())
             .filter(|(_, (at, _))| *at > height)
             .map(|(txid, _)| *txid)
@@ -2158,14 +2171,21 @@ impl WalletHistory {
     /// The payment `txid`, which [`Self::mined_by_spends`] put in a block, is out of it
     /// again. Returns whether it was in it.
     pub(crate) fn out_of_its_spent_block(&mut self, txid: &Txid) -> bool {
-        if self.in_spent_blocks.remove(txid).is_none() {
+        let Some((_, hash)) = self.in_spent_blocks.remove(txid) else {
             return false;
-        }
+        };
         self.bump_revision();
         let Some(e) = self.txs.get_mut(txid) else {
             return false;
         };
         e.context = TransactionContext::Mempool;
+        e.abandoned = false;
+        let mark = crate::fork_marks::ForkMark {
+            block: Some(hash),
+            locked: instant_locked(e),
+        };
+        // An earlier mark names the block of its stored record.
+        self.fork_replaced.entry(*txid).or_insert(mark);
         true
     }
 
@@ -2383,7 +2403,7 @@ impl WalletHistory {
                 .own_inputs
                 .insert(input.index, (input.value, input.address.clone()));
         }
-        if entry.context.block_info().is_some() && self.claimed.values().any(|t| *t == record.txid)
+        if record.context.block_info().is_some() && self.claimed.values().any(|t| *t == record.txid)
         {
             self.claims_mined.insert(record.txid);
         }
@@ -2563,7 +2583,7 @@ impl WalletHistory {
     /// network mines them again) are out of a block, locked. A removed one
     /// a verified lock named this session is kept as unconfirmed too
     /// ([`Self::fork_kept_locks`]), and so is any other that spends the
-    /// wallet's coins, whoever made it, or that an earlier session stored
+    /// wallet's coins, whoever made it, or pays it, or that an earlier session stored
     /// ([`Self::fork_replaced`]). Returns the transactions that changed.
     pub fn truncate(
         &mut self,
@@ -2590,8 +2610,8 @@ impl WalletHistory {
             if self.session_locks.contains(txid)
                 && let Some(entry) = self.txs.get_mut(txid)
             {
-                entry.context = TransactionContext::Mempool;
                 entry.instant_locked = true;
+                self.take_out(txid, true);
                 self.fork_kept_locks.insert(*txid);
                 changed.push(*txid);
                 continue;
@@ -2599,15 +2619,15 @@ impl WalletHistory {
             if self.uncertain_fork_spends.contains_key(txid)
                 && let Some(entry) = self.txs.get_mut(txid)
             {
-                entry.context = TransactionContext::Mempool;
                 entry.instant_locked = false;
-                entry.abandoned = false;
+                self.take_out(txid, false);
                 changed.push(*txid);
                 continue;
             }
-            // One only read from storage key-wallet knows nothing of, so it still has
-            // the coins it paid.
-            let stays = |e| !self.session_held.contains(txid) || self.spends_wallet_coin(txid, e);
+            let pays_wallet = self.own_outputs.get(txid).is_some_and(|o| !o.is_empty());
+            let stays = |e| {
+                pays_wallet || !self.session_held.contains(txid) || self.spends_wallet_coin(txid, e)
+            };
             if self.txs.get(txid).is_some_and(stays) {
                 self.take_out(txid, false);
                 changed.push(*txid);
@@ -2628,8 +2648,8 @@ impl WalletHistory {
         }
         for txid in unlocked {
             if let Some(e) = self.txs.get_mut(txid) {
-                e.context = TransactionContext::Mempool;
                 e.instant_locked = false;
+                self.take_out(txid, false);
                 changed.push(*txid);
             }
         }
@@ -2647,7 +2667,10 @@ impl WalletHistory {
         let locked = locked || instant_locked(entry);
         entry.instant_locked = locked;
         entry.context = TransactionContext::Mempool;
+        // The block it was in ended the abandon.
+        entry.abandoned &= block.is_none();
         self.fork_demoted.remove(txid);
+        self.headers_demoted.remove(txid);
         if block.is_some() || !self.fork_replaced.contains_key(txid) {
             let mark = crate::fork_marks::ForkMark { block, locked };
             self.fork_replaced.insert(*txid, mark);
@@ -2677,7 +2700,12 @@ impl WalletHistory {
         out.sort_unstable();
         out.dedup();
         for txid in &out {
+            let stored = self
+                .txs
+                .get(txid)
+                .map(|e| (e.context.clone(), e.instant_locked));
             self.take_out(txid, locked.contains(txid));
+            self.headers_demoted.extend(stored.map(|s| (*txid, s)));
         }
         if !out.is_empty() {
             self.bump_revision();
@@ -2705,6 +2733,7 @@ impl WalletHistory {
                 && (txs.get(t)).is_some_and(|e| e.context.block_info().is_none())
         });
         self.fork_demoted.clear();
+        self.headers_demoted.clear();
         self.fork_unverified.clear();
         for (txid, replaced) in marks {
             let Some(entry) = self.txs.get_mut(&txid) else {
@@ -2718,6 +2747,7 @@ impl WalletHistory {
             }
             let was_locked = instant_locked(entry);
             if block.is_some() {
+                entry.abandoned = false;
                 let stored = std::mem::replace(&mut entry.context, TransactionContext::Mempool);
                 self.fork_demoted
                     .insert(txid, (stored, entry.instant_locked));
@@ -2734,10 +2764,10 @@ impl WalletHistory {
         stale
     }
 
-    /// The records a load took out of their block, with that block's
-    /// height and hash, while still out of a block.
+    /// The records a load or the synced headers took out of their block, with that
+    /// block's height and hash, while still out of a block.
     pub(crate) fn fork_demoted_blocks(&self) -> Vec<(Txid, u32, dashcore::BlockHash)> {
-        (self.fork_demoted.iter())
+        (self.fork_demoted.iter().chain(&self.headers_demoted))
             .filter(|(t, _)| {
                 self.txs
                     .get(*t)
@@ -2747,13 +2777,14 @@ impl WalletHistory {
             .collect()
     }
 
-    /// The record `txid`, which a load took out of its block, is in that
+    /// The record `txid` of [`Self::fork_demoted_blocks`] is in that
     /// block on the active chain after all: it goes back into it and is
     /// no longer withheld. Returns whether it was still out of a block.
     pub(crate) fn back_in_its_block(&mut self, txid: &Txid) -> bool {
         self.fork_replaced.remove(txid);
         self.fork_unverified.remove(txid);
-        let Some((stored, was_locked)) = self.fork_demoted.remove(txid) else {
+        let by_headers = self.headers_demoted.remove(txid);
+        let Some((stored, was_locked)) = self.fork_demoted.remove(txid).or(by_headers) else {
             return false;
         };
         match self.txs.get_mut(txid) {
@@ -4777,6 +4808,43 @@ mod tests {
         assert_eq!(h.spent_in_blocks(), [(txid, 7, spend(7, 2).block_hash)]);
         h.load_block_spends(&[spend(7, 1)]);
         assert_eq!(h.spent_in_blocks().len(), 1, "the new block's stays");
+    }
+
+    /// A payment known in its block by its spends is marked out of it as any other is, until a
+    /// block has it. An earlier mark stays.
+    #[test]
+    fn a_payment_out_of_the_block_its_spends_named_is_marked() {
+        use crate::fork_marks::ForkMark;
+        let [first, second, stored] = [1, 2, 3].map(|n| BlockHash::from_byte_array([n; 32]));
+        let mark = |block| ForkMark {
+            block: Some(block),
+            locked: false,
+        };
+        for marked in [false, true] {
+            let payment = tx(vec![foreign_input(4)], vec![out(5, &hash_addr(1))]);
+            let txid = payment.txid();
+            let mut h = WalletHistory::default();
+            let mut e = entry(payment, TransactionContext::Mempool);
+            e.abandoned = true;
+            h.txs.insert(txid, e);
+            if marked {
+                h.fork_replaced.insert(txid, mark(stored));
+            }
+            assert!(h.mined_by_spends(&txid, 7, first, 0));
+            assert!(h.out_of_its_spent_block(&txid));
+            let left = if marked { stored } else { first };
+            assert_eq!(h.fork_replaced.get(&txid), Some(&mark(left)));
+            assert!(h.awaiting_after_fork(&txid) && !h.txs[&txid].is_abandoned());
+            for block in [second, first] {
+                assert!(h.mined_by_spends(&txid, 7, block, 0));
+                assert!(!h.awaiting_after_fork(&txid));
+                let held = h.fork_replaced.get(&txid);
+                let still =
+                    held.is_some_and(|m| crate::fork_marks::still_replaced(m.block, Some(block)));
+                assert!(!still, "marked {marked}");
+                assert!(h.out_of_its_spent_block(&txid));
+            }
+        }
     }
 
     /// Another's spend of one coin of a payment speaks against it, also when nothing

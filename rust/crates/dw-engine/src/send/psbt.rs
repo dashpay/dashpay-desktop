@@ -941,19 +941,18 @@ impl NetworkSession {
             let claim = hardware::device_claim(&psbt);
             for (id, w, _, fence) in &owning {
                 let snapshot = (this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx))).await?;
-                let (mut recovery_excluded, own, taken) = {
+                let (recovery_excluded, taken) = {
                     let state = crate::wallet_read::info_of(w).await?;
                     let core = &state.core_wallet;
-                    let excluded = this.hub.recovery_exclusions(*id, core);
-                    let own = this.hub.free_for_itself(*id, core, &tx, false);
-                    (excluded, own, this.hub.input_gone(*id, core, &tx))
+                    let again = crate::withhold::SentAgain { tx: &tx, origins: false };
+                    let excluded = this.hub.recovery_exclusions_again(*id, core, again);
+                    (excluded, this.hub.input_gone(*id, core, &tx))
                 };
-                recovery_excluded.retain(|coin, _| !own.contains(coin));
-                let unresolved = this.leases.unresolved_lock_inputs(*id);
-                check_held_inputs(&tx, &snapshot, &recovery_excluded, &unresolved)?;
                 if let Some(coin) = taken {
                     return Err(super::SendFailure::OutpointUnavailable(coin).into());
                 }
+                let unresolved = this.leases.unresolved_lock_inputs(*id);
+                check_held_inputs(&tx, &snapshot, &recovery_excluded, &unresolved)?;
             }
             held_lock_input(&tx, &this.leases.unresolved_lock_inputs_of_any())?;
             if seam.is_none() && !started {

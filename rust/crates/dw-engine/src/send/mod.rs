@@ -2996,11 +2996,11 @@ impl TxDraft {
             {
                 let state = crate::wallet_read::info_of(&wallet).await?;
                 let (hub, core) = (&self.session.hub, &state.core_wallet);
-                let mut excluded = hub.recovery_exclusions(self.wallet_id, core);
-                if !first {
-                    let free = hub.free_for_itself(self.wallet_id, core, tx, true);
-                    excluded.retain(|coin, _| !free.contains(coin));
-                }
+                let again = crate::withhold::SentAgain { tx, origins: true };
+                let excluded = match first {
+                    true => hub.recovery_exclusions(self.wallet_id, core),
+                    false => hub.recovery_exclusions_again(self.wallet_id, core, again),
+                };
                 if let Some(input) = tx
                     .input
                     .iter()

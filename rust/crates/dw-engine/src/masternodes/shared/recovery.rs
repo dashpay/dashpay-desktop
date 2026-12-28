@@ -400,8 +400,11 @@ impl NetworkSession {
                 })
                 .collect();
             if let Some(tx) = saved_spend(row) {
-                let free = (self.hub).free_for_itself(wallet, &state.core_wallet, &tx, true);
-                excluded.retain(|coin, _| !free.contains(coin));
+                let again = crate::withhold::SentAgain {
+                    tx: &tx,
+                    origins: true,
+                };
+                excluded = (self.hub).recovery_exclusions_again(wallet, &state.core_wallet, again);
             }
             (held, excluded)
         };

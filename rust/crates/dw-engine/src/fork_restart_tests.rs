@@ -595,37 +595,115 @@ fn a_payment_of_an_earlier_session_is_abandoned_after_a_restart() {
     eventually("the coin counts", || fx.total() == COIN);
 }
 
-/// A payment the wallet got in an earlier session that is out of its block stays in
-/// Activity, as after a restart, and doesn't count until a block has it.
+/// A payment the wallet got that is out of its block stays in Activity, as after a restart,
+/// and doesn't count until a block has it: one of an earlier session and one of this.
 #[test]
 fn a_received_payment_out_of_its_block_stays_and_does_not_count() {
-    let (_dir, engine, session, id) = engine_wallet();
-    let to = fresh_address(&engine, &session, id);
-    let got = funding(9, std::slice::from_ref(&to), COIN);
-    mined(&engine, &session, id, TIP, vec![foreign()]);
-    mined(&engine, &session, id, TIP + 1, vec![got.clone()]);
-    wait_stored(&session, id, &[got.txid()]);
-    let session = reopen(&engine, session);
-    let state = |session: &Arc<NetworkSession>| {
-        session.hub.settle_rereads();
-        let row = (rows(&engine, session, id).into_iter())
-            .find(|r| r.0 == got.txid().to_string())
-            .map(|r| r.1);
-        (row, balances(session, id).total)
-    };
-    assert_eq!(state(&session).1, COIN);
-    super::deliver(&engine, &session, id, move |wm| {
-        Box::pin(async move {
-            use platform_wallet::key_wallet_manager::WalletInterface;
-            wm.truncate_above(TIP).unwrap();
-        })
-    });
-    let out = (Some(TxStatusKind::Unconfirmed), 0);
-    assert_eq!(state(&session), out);
-    let session = reopen(&engine, session);
-    assert_eq!(state(&session), out, "a restart");
-    mined(&engine, &session, id, TIP + 1, vec![foreign(), got.clone()]);
-    assert_eq!(state(&session).1, COIN);
+    for earlier in [true, false] {
+        let (_dir, engine, mut session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let got = funding(9, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        mined(&engine, &session, id, TIP + 1, vec![got.clone()]);
+        wait_stored(&session, id, &[got.txid()]);
+        if earlier {
+            session = reopen(&engine, session);
+        }
+        let state = |session: &Arc<NetworkSession>| {
+            session.hub.settle_rereads();
+            let row = (rows(&engine, session, id).into_iter())
+                .find(|r| r.0 == got.txid().to_string())
+                .map(|r| r.1);
+            (row, balances(session, id).total)
+        };
+        assert_eq!(state(&session).1, COIN);
+        super::deliver(&engine, &session, id, move |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(TIP).unwrap();
+            })
+        });
+        let out = (Some(TxStatusKind::Unconfirmed), 0);
+        assert_eq!(state(&session), out, "earlier {earlier}");
+        if earlier {
+            session = reopen(&engine, session);
+            assert_eq!(state(&session), out, "a restart");
+        }
+        mined(&engine, &session, id, TIP + 1, vec![foreign(), got.clone()]);
+        let (row, total) = state(&session);
+        assert!(!matches!(row, None | Some(TxStatusKind::Unconfirmed)));
+        assert_eq!(total, COIN, "earlier {earlier}");
+        let session = reopen(&engine, session);
+        assert_eq!(state(&session).1, COIN, "earlier {earlier}, a restart");
+    }
+}
+
+/// A payment of an earlier session, sent or received, is in its block while the synced
+/// headers have that block. Once the wallet took the block back, a scan says so.
+#[test]
+fn a_payment_is_in_its_block_while_the_headers_have_it() {
+    for (sent, taken_back) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("sent {sent}, taken back {taken_back}");
+        let mut fx = forked_out();
+        if !sent {
+            // The wallet got the coin its payment spends in that block.
+            fx.p = funding(
+                8,
+                &[fresh_address(&fx.engine, &fx.session, fx.id)],
+                COIN / 2,
+            );
+            fx.change = OutPoint::new(fx.p.txid(), 0);
+            mined(&fx.engine, &fx.session, fx.id, TIP + 2, vec![fx.p.clone()]);
+            wait_stored(&fx.session, fx.id, &[fx.p.txid()]);
+        }
+        let fx = fx.reopen();
+        let at = if sent { TIP + 1 } else { TIP + 2 };
+        let first = fx.block().unwrap();
+        let headers = |block: dashcore::BlockHash| {
+            super::own_spend_disk_tests::header_chain(&fx.session, &[(at, block)]);
+            (fx.engine).block_on(fx.session.note_replaced_blocks());
+            fx.session.hub.settle_rereads();
+        };
+        let counted = fx.total();
+        headers(dashcore::BlockHash::from_byte_array([7; 32]));
+        assert_eq!(fx.status(), Some(TxStatusKind::Unconfirmed), "{case}");
+        let left = counted - fx.change_value();
+        assert_eq!(fx.total(), left, "{case}");
+        if taken_back {
+            fx.truncate(at - 1);
+            fx.session.hub.settle_rereads();
+        }
+        headers(first);
+        if taken_back {
+            assert_eq!(fx.status(), Some(TxStatusKind::Unconfirmed), "{case}");
+            assert_eq!(fx.total(), left, "{case}");
+            mined(&fx.engine, &fx.session, fx.id, at, vec![fx.p.clone()]);
+        }
+        eventually(&format!("{case}: in its block again"), || {
+            fx.session.hub.settle_rereads();
+            !matches!(fx.status(), None | Some(TxStatusKind::Unconfirmed))
+        });
+        assert_eq!((fx.total(), fx.block()), (counted, Some(first)), "{case}");
+        eventually("its mark is gone", || taken_back || !fx.marked());
+        if !taken_back {
+            headers(dashcore::BlockHash::from_byte_array([8; 32]));
+            assert_eq!(
+                fx.status(),
+                Some(TxStatusKind::Unconfirmed),
+                "{case}: twice"
+            );
+            assert_eq!(fx.total(), left, "{case}: twice");
+            headers(first);
+            eventually(&format!("{case}: in it once more"), || {
+                fx.session.hub.settle_rereads();
+                fx.block() == Some(first)
+            });
+        }
+        let fx = fx.reopen();
+        super::own_spend_disk_tests::header_chain(&fx.session, &[(at, first)]);
+        fx.engine.block_on(fx.session.reread_balances(fx.id));
+        assert_eq!(fx.total(), counted, "{case}: a restart");
+    }
 }
 
 /// A payment sent with a received coin that is out of its block is Unconfirmed, holds
@@ -646,17 +724,16 @@ fn a_payment_sent_with_a_received_coin_out_of_its_block_can_be_abandoned() {
         let source = CoinSource::Outpoints(coins.to_vec());
         let sent = Arc::new(Accept::default());
         let (draft, signed) = prepare(&engine, &session, id, source, 2 * COIN, true, &sent);
+        engine.block_on(draft.broadcast(signed.unwrap())).unwrap();
+        let p = sent.0.lock().unwrap()[0].clone();
+        mempool(&engine, &session, id, &p);
+        wait_stored(&session, id, &[p.txid()]);
         super::deliver(&engine, &session, id, move |wm| {
             Box::pin(async move {
                 use platform_wallet::key_wallet_manager::WalletInterface;
                 wm.truncate_above(TIP).unwrap();
             })
         });
-        session.hub.settle_rereads();
-        engine.block_on(draft.broadcast(signed.unwrap())).unwrap();
-        let p = sent.0.lock().unwrap()[0].clone();
-        mempool(&engine, &session, id, &p);
-        wait_stored(&session, id, &[p.txid()]);
         if restarted {
             session = reopen(&engine, session);
         }
@@ -705,6 +782,87 @@ fn the_change_of_a_payment_that_was_sent_again_waits_for_a_block() {
     mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![fx.p.clone()]);
     fx.session.hub.settle_rereads();
     fx.assert_change_counted("in a block again");
+}
+
+/// A block ends an abandon: a payment out of that block is Unconfirmed like any other. Its
+/// coin is held, its change does not count, and it can be abandoned again, after a restart too.
+#[test]
+fn an_abandoned_payment_that_a_block_had_can_be_abandoned_again() {
+    use super::own_spend_disk_tests::abandon;
+    for (earlier, by_headers) in [(false, false), (true, false), (true, true)] {
+        let (_dir, engine, mut session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let funded = funding(9, std::slice::from_ref(&to), COIN);
+        mined(&engine, &session, id, FUNDED_AT, vec![funded.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        let coin = OutPoint::new(funded.txid(), 0);
+        let source = CoinSource::Outpoints(vec![coin]);
+        let p = send(&engine, &session, id, source, COIN / 2, false);
+        mempool(&engine, &session, id, &p);
+        let own = own_scripts(&engine, &session, id);
+        let change = change_of(&p, &own);
+        let left = p.output[change.vout as usize].value;
+        abandon(&engine, &session, id, p.txid());
+        mined(&engine, &session, id, FUNDED_AT, vec![funded.clone()]);
+        mined(&engine, &session, id, TIP, vec![foreign()]);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        wait_stored(&session, id, &[p.txid()]);
+        let status = |session: &Arc<NetworkSession>| {
+            session.hub.settle_rereads();
+            (rows(&engine, session, id).into_iter())
+                .find(|r| r.0 == p.txid().to_string())
+                .map(|r| r.1)
+        };
+        let case = format!("earlier {earlier}, by headers {by_headers}");
+        eventually(&format!("{case}: in a block"), || {
+            !matches!(
+                status(&session),
+                None | Some(TxStatusKind::Abandoned | TxStatusKind::Unconfirmed)
+            )
+        });
+        assert_eq!(balances(&session, id).total, left, "{case}: in a block");
+        if earlier {
+            session = reopen(&engine, session);
+            assert_eq!(balances(&session, id).total, left, "{case}: opened again");
+        }
+        if by_headers {
+            let other = dashcore::BlockHash::from_byte_array([7; 32]);
+            super::own_spend_disk_tests::header_chain(&session, &[(TIP + 1, other)]);
+            engine.block_on(session.note_replaced_blocks());
+            session.hub.settle_rereads();
+        } else {
+            super::deliver(&engine, &session, id, move |wm| {
+                Box::pin(async move {
+                    use platform_wallet::key_wallet_manager::WalletInterface;
+                    wm.truncate_above(TIP).unwrap();
+                })
+            });
+        }
+        let held = |session: &Arc<NetworkSession>, when: &str| {
+            assert_eq!(
+                status(session),
+                Some(TxStatusKind::Unconfirmed),
+                "{case}, {when}"
+            );
+            assert_eq!(balances(session, id).total, 0, "{case}, {when}");
+            for held in [coin, change] {
+                assert!(
+                    !spendable_for(&engine, session, id, held, COIN / 4),
+                    "{case}, {when}"
+                );
+            }
+            let extras = engine.block_on(session.tx_detail_extras(id, p.txid()));
+            assert!(extras.unwrap().can_abandon, "{case}, {when}");
+        };
+        held(&session, "out of its block");
+        let session = reopen(&engine, session);
+        held(&session, "a restart");
+        abandon(&engine, &session, id, p.txid());
+        assert_eq!(status(&session), Some(TxStatusKind::Abandoned), "{case}");
+        let session = reopen(&engine, session);
+        let again = status(&session);
+        assert_eq!(again, Some(TxStatusKind::Abandoned), "{case}, a restart");
+    }
 }
 
 /// Two payments alike, both out of their block: each keeps its coin, a signed payment is

@@ -332,6 +332,14 @@ describe("PSBT (QT-076…079)", () => {
     );
     expect(held.m.earlier).not.toEqual({ kind: "unknown" });
 
+    // A coin the wallet no longer has, or holds for another payment: not sent.
+    const gone = psbt();
+    gone.api.broadcastPsbt.mockRejectedValueOnce(appError("send.outpoint_unavailable"));
+    await gone.m.loadText(SIGNED);
+    await gone.m.broadcast();
+    expect(gone.m.error).toBe(PsbtText.broadcastFailed("A selected coin is no longer available. Choose the coins again."));
+    expect(gone.m.earlier).not.toEqual({ kind: "unknown" });
+
     const unknown = psbt();
     unknown.api.broadcastPsbt.mockRejectedValueOnce(appError("psbt.broadcast_unknown"));
     await unknown.m.loadText(SIGNED);

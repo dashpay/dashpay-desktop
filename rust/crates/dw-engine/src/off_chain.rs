@@ -904,6 +904,11 @@ impl NetworkSession {
             (h.loaded && !h.load_incomplete && !live.store.is_unloaded(&wallet.0))
                 .then(|| h.txs.keys().copied().collect::<HashSet<_>>())
         });
+        let holds: HashSet<BlockHash> = (self.hub.history).read_wallet(&wallet, |h| {
+            (h.txs.values())
+                .filter_map(|e| Some(e.context.block_info()?.block_hash()))
+                .collect()
+        });
         let left_out = move |txid: &Txid, block: &BlockHash| {
             abandoned.contains(txid)
                 || own.as_ref().is_some_and(|own| !own.contains(txid))
@@ -921,8 +926,8 @@ impl NetworkSession {
         let headers: BTreeMap<_, _> = self.hub.header_hashes(heights).await.into_iter().collect();
         let header = |block: Block| headers.get(&block.height).copied();
         let every_header = (named.blocks.iter()).all(|(height, _)| headers.contains_key(height));
-        // One that is back on the chain can be replaced again.
-        let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes;
+        // One that is on the chain, or that the history has a payment in, is compared again.
+        let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes || holds.contains(&b.hash);
         let done: BTreeSet<Block> = old.done.iter().filter(|b| !back(b)).copied().collect();
         (named.blocks).retain(|&(height, hash)| !done.contains(&Block { height, hash }));
         let open = !live.store.is_unloaded(&wallet.0);
@@ -986,6 +991,11 @@ impl NetworkSession {
         held.retain(|e| e.thing == Thing::Held);
         if open && !held.is_empty() {
             self.take_out(wallet, held).await?;
+        }
+        // A payment is in its block while the headers have it.
+        if open && (self.hub.history).read_wallet(&wallet, |h| !h.fork_demoted_blocks().is_empty())
+        {
+            self.hub.reread_balance(wallet);
         }
         Ok(Some(replaceable))
     }

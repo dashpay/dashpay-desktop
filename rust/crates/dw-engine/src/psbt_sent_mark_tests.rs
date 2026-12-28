@@ -18,8 +18,8 @@ use platform_wallet::broadcaster::BroadcastError;
 
 use super::own_spend_balance_tests::funded_wallet_and_funding;
 use super::own_spend_disk_tests::{
-    COIN, TIP, abandon, assert_holds, change_of, eventually, own_scripts, send, spendable,
-    wait_stored, wallet_funded_unmined,
+    COIN, FUNDED_AT, TIP, abandon, assert_holds, change_of, eventually, foreign, own_scripts, send,
+    spendable, wait_stored, wallet_funded_unmined,
 };
 use super::{balances, elsewhere, mempool, mined, reopen, rows, spend_of};
 use crate::history::TxStatusKind;
@@ -544,6 +544,81 @@ fn a_payment_out_of_its_block_goes_out_again_from_the_same_psbt() {
     as_before("sent again");
     mempool(&engine, &session, id, &p);
     as_before("heard again");
+}
+
+/// Nor once the network locked another payment of its coin.
+#[test]
+fn a_payment_out_of_its_block_does_not_go_out_again_beside_a_locked_one() {
+    use dash_spv::EventHandler;
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let (psbt, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+    let (_, other) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
+    out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+    session.hub.settle_rereads();
+    (session.hub).on_sync_event(&dash_spv::SyncEvent::InstantLockReceived {
+        instant_lock: dashcore::InstantLock {
+            txid: other.txid(),
+            inputs: vec![OutPoint::new(paid.txid(), 0)],
+            ..Default::default()
+        },
+        validated: true,
+    });
+    assert!(!goes(&engine, &session, &psbt));
+}
+
+/// The payment goes out again, another one of its coin does not, after a restart too, until
+/// the payment is abandoned and a scan gave the coin back.
+#[test]
+fn another_psbt_of_a_coin_of_a_payment_out_of_its_block_is_refused() {
+    for (change, restarted) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (_dir, engine, mut session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let (other, _) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
+        let (same, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+        let (same, p) = match change {
+            false => (Some(same), p),
+            true => {
+                let source = crate::send::CoinSource::Outpoints(vec![coin]);
+                let p = send(&engine, &session, id, source, COIN / 2, false);
+                mempool(&engine, &session, id, &p);
+                (None, p)
+            }
+        };
+        out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+        if restarted {
+            session = reopen(&engine, session);
+        }
+        session.hub.settle_rereads();
+        let refused = |session: &Arc<NetworkSession>, when: &str| {
+            install_broadcaster(session, id, Ok(()));
+            let sent = engine.block_on(session.broadcast_psbt(other.clone()));
+            assert!(
+                matches!(
+                    sent,
+                    Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(o))) if o == coin
+                ),
+                "change {change}, restarted {restarted}, {when}: {sent:?}"
+            );
+            assert_eq!(
+                listed(&engine, session, id, &p),
+                [TxStatusKind::Unconfirmed]
+            );
+        };
+        refused(&session, "out of its block");
+        if let Some(same) = same {
+            assert!(goes(&engine, &session, &same), "the same payment");
+            refused(&session, "sent again");
+        }
+        abandon(&engine, &session, id, p.txid());
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        for height in [TIP, TIP + 1] {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        eventually("the coin is back", || {
+            spendable(&engine, &session, id, coin)
+        });
+        assert!(goes(&engine, &session, &other), "abandoned");
+    }
 }
 
 /// Not when another such payment holds one of its coins, nor when one of its coins comes

@@ -6240,11 +6240,15 @@ fn a_payment_without_a_record_stays_listed_once_a_block_has_it() {
 }
 
 /// Once its block is replaced, Abandon gives back the coin of a payment without change,
-/// and it counts once.
+/// and it counts once: at once, or after a restart where Abandon asks for one, with the
+/// rescan it asks for (`rescanned`) and without.
 #[test]
 fn an_abandoned_payment_whose_block_was_replaced_gives_its_coin_back_once() {
-    for heard in [false, true] {
-        let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, true);
+    let ways = [(false, false), (true, false), (true, true)];
+    let cases = [true, false].map(|heard| ways.map(|(waited, scan)| (heard, waited, scan)));
+    for (heard, waited, rescanned) in cases.into_iter().flatten() {
+        let case = format!("heard {heard}, waited {waited}, rescanned {rescanned}");
+        let (_dir, engine, mut session, id, paid, p) = payment_not_mined_yet(true, waited);
         let a = OutPoint::new(paid.txid(), 0);
         header_chain(&session, &[(TIP + 1, block_of(&p))]);
         mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
@@ -6253,7 +6257,18 @@ fn an_abandoned_payment_whose_block_was_replaced_gives_its_coin_back_once() {
         replaced_above(&engine, &session, id, (TIP, heard));
         engine.block_on(session.reread_balances(id));
         becomes(&engine, &session, id, p.txid(), (UNCONFIRMED, "replaced"));
-        abandon(&engine, &session, id, p.txid());
+        if waited {
+            let refused = try_abandon(&engine, &session, id, p.txid());
+            let rescan_first = crate::tx_actions::TxActionRefusal::RescanFirst;
+            assert!(
+                matches!(refused, Err(crate::EngineError::TxActionRefused(r)) if r == rescan_first),
+                "{case}: {refused:?}"
+            );
+            assert_eq!(balances(&session, id).total, 11 * COIN, "{case}");
+            assert!(!spendable(&engine, &session, id, a), "{case}");
+            session = next_start(&engine, session, id, &[]);
+            becomes(&engine, &session, id, p.txid(), (UNCONFIRMED, "a start"));
+        }
         let scanned_again = |session: &Arc<NetworkSession>| {
             mined(&engine, session, id, FUNDED_AT, vec![paid.clone()]);
             for height in FUNDED_AT + 1..=TIP + 1 {
@@ -6261,16 +6276,26 @@ fn an_abandoned_payment_whose_block_was_replaced_gives_its_coin_back_once() {
             }
             engine.block_on(session.reread_balances(id));
         };
+        if rescanned {
+            start_offline_spv(&engine, &session);
+            let birth = crate::RescanFrom::WalletBirth;
+            engine.block_on(session.rescan(birth)).unwrap();
+            scanned_again(&session);
+            becomes(&engine, &session, id, p.txid(), (UNCONFIRMED, "a rescan"));
+            assert_eq!(balances(&session, id).total, 11 * COIN, "{case}");
+            assert!(!spendable(&engine, &session, id, a), "{case}");
+        }
+        abandon(&engine, &session, id, p.txid());
         let total = |session: &NetworkSession| balances(session, id).total / COIN;
         scanned_again(&session);
-        // It can wait for the next start.
-        eventually("the others count", || [11, 12].contains(&total(&session)));
+        eventually(&format!("{case}: back"), || total(&session) == 12);
+        assert!(spendable(&engine, &session, id, a), "{case}");
         let session = reopen(&engine, session);
-        eventually("back at the next start", || total(&session) == 12);
-        assert!(spendable(&engine, &session, id, a));
+        eventually("at the next start too", || total(&session) == 12);
+        assert!(spendable(&engine, &session, id, a), "{case}");
         scanned_again(&session);
         eventually("all count once", || total(&session) == 12);
-        assert!(spendable(&engine, &session, id, a));
+        assert!(spendable(&engine, &session, id, a), "{case}");
     }
 }
 

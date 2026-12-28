@@ -1927,7 +1927,11 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
         matches!(refused, Err(crate::EngineError::TxActionRefused(Confirmed))),
         "{refused:?}"
     );
+    // The payment is in its block while the headers have it.
+    engine.block_on(session.reread_balances(id));
     header_chain(&session, &[(height, hash(SAVED))]);
+    engine.block_on(session.note_replaced_blocks());
+    session.hub.settle_rereads();
     assert!(repair(&session).unwrap().contains(&txid));
 }
 
