@@ -16,13 +16,17 @@ import {
   freshLockStatus,
   guardWhileLocked,
   keptWhileLocked,
+  LOCK_ANSWER_MS,
+  lockAsked,
   lockGeneration,
   lockStateChanged,
+  lockUnanswered,
   lockUnconfirmed,
   LOCKED_COMMANDS,
   refusedWhileLocked,
   resetWalletGate,
   seedLockStatus,
+  subscribeLockEnd,
   subscribeWalletGate,
   walletGateClosed,
   walletIdsPastLock,
@@ -195,6 +199,44 @@ describe("the lock gate", () => {
     expect(await backend.quitApp()).toBeNull();
     expect(await backend.restartApp()).toBeNull();
     expect(asked).toEqual(["quitApp", "restartApp"]);
+  });
+
+  it("knows from just before each call that locks the wallet that a lock is under way, and from no other call", async () => {
+    const during: [string, boolean][] = [];
+    const ask = (name: string) => () => (during.push([name, lockAsked()]), new Promise(() => undefined));
+    for (const [name, ...args] of [["lock"], ["autoLock"], ["quitApp"], ["restartApp"], ["restartToUpdate"], ["encryptVault", "p", "g"], ["consoleExecute", "w", " walletlock"], ["consoleExecute", "w", "getbalance"], ["balance", "w"]] as const) {
+      const client = new QueryClient();
+      const backend = guardWhileLocked({ [name]: ask(name) } as unknown as Backend) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      expect(lockAsked()).toBe(false);
+      void backend[name](...args).catch(() => undefined);
+      closeWalletGate(client);
+      expect(lockAsked()).toBe(false);
+      resetWalletGate();
+    }
+    expect(during).toEqual([["lock", true], ["autoLock", true], ["quitApp", true], ["restartApp", true], ["restartToUpdate", true], ["encryptVault", true], ["consoleExecute", true], ["consoleExecute", false], ["balance", false]]);
+  });
+
+  it("a lock without an answer fails after a while, a restart and a first passphrase go on, and all end unknown", async () => {
+    vi.useFakeTimers();
+    const ends: string[] = [];
+    const stop = subscribeLockEnd((how) => ends.push(how));
+    try {
+      const said: string[] = [];
+      const backend = guardWhileLocked({ lock: () => new Promise(() => undefined), restartToUpdate: () => new Promise(() => undefined), encryptVault: () => new Promise(() => undefined) } as unknown as Backend);
+      backend.encryptVault("p", "g").catch(() => said.push("passphrase"));
+      backend.lock().catch((e) => said.push(lockUnanswered(e) ? "unanswered" : "other"));
+      backend.restartToUpdate().catch(() => said.push("restart"));
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS - 1);
+      expect(said).toEqual([]);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown", "unknown"]);
+      expect(lockAsked()).toBe(false);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 
   it("lets the refused open's restore and recover calls and Report a problem through a gate that never opened", async () => {

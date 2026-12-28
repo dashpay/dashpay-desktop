@@ -5,6 +5,11 @@
 // every command but the ones the locked window needs (`guardWhileLocked`), so no wallet read
 // starts in between.
 //
+// A lock this page asks for (Lock, Auto-Lock, the console's `walletlock`, a first passphrase, a quit or
+// a restart) is known from just before its call goes out (`lockAsked`): the wallet's events wait from
+// then on (events.ts), until the wallet has locked, the call failed, or nothing answered in
+// `LOCK_ANSWER_MS` and the status is read.
+//
 // Every report of the lock state counts against one generation, bumped by each change the engine
 // announces (its events, a lock answered) and by a lost event queue: a status read, the network's
 // opening status or a lock's answer from before a newer change is never applied.
@@ -44,6 +49,8 @@ export function forgetWalletContent(client: QueryClient) {
 
 let closed = true;
 let generation = 0;
+/** Locks that are known; a gate closed only until the status is read again is none. */
+let locks = 0;
 /** The generation the cached status was read in: it opens the gate only while that is current. */
 let statusGeneration = -1;
 holdWalletToasts(true);
@@ -51,6 +58,64 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
 export const walletGateClosed = (): boolean => closed;
+
+export const lockCount = (): number => locks;
+
+/** How a lock this page asked for ended: the wallet locked, it did not, or nothing says which. */
+export type LockEnd = "locked" | "failed" | "unknown";
+/** Ends each lock this page asked for. */
+const askedLocks = new Set<(how: LockEnd) => void>();
+const lockEndListeners = new Set<(how: LockEnd) => void>();
+
+/** Whether this page has asked for a lock and does not know yet how it ended. */
+export const lockAsked = (): boolean => askedLocks.size > 0;
+
+export function subscribeLockEnd(l: (how: LockEnd) => void): () => void {
+  lockEndListeners.add(l);
+  return () => void lockEndListeners.delete(l);
+}
+
+/** How long a lock may take before the status is read instead. */
+export const LOCK_ANSWER_MS = 10_000;
+
+const UNANSWERED: AppError = { code: "internal", message: "The lock did not answer.", data: null };
+/** A lock without an answer in time: the status is read (events.ts), and what it answers later counts for nothing. */
+export const lockUnanswered = (e: unknown): boolean => e === UNANSWERED;
+
+/** Calls `ask`, `command`'s, which locks the wallet: `lockAsked` from just before it goes out until its end is known.
+ * Only a lock itself fails without an answer in time; the others may take theirs. */
+function askLock(command: string, ask: () => Promise<unknown>): Promise<unknown> {
+  return new Promise((settle, fail) => {
+    const end = (how: LockEnd) => {
+      if (!askedLocks.delete(end)) return;
+      clearTimeout(timer);
+      lockEndListeners.forEach((l) => l(how));
+    };
+    const timer = setTimeout(() => {
+      if (LOCKS.has(command)) fail(UNANSWERED);
+      end("unknown");
+    }, LOCK_ANSWER_MS);
+    askedLocks.add(end);
+    // The caller hears the answer first: a lock's closes the gate.
+    const answered = (how: LockEnd) => void setTimeout(() => end(how));
+    let answer: Promise<unknown>;
+    try {
+      answer = ask();
+    } catch (e) {
+      answer = Promise.reject(e);
+    }
+    answer.then(
+      (value) => {
+        settle(value);
+        if (!LEAVES.has(command)) answered("unknown");
+      },
+      (e: unknown) => {
+        fail(e);
+        answered("failed");
+      },
+    );
+  });
+}
 
 /** The lock state's generation: a status read, or a lock's answer, begun under another is older
  * than what the window knows. */
@@ -105,20 +170,24 @@ export const useWalletGateClosed = (): boolean => useSyncExternalStore(subscribe
 /** The vault locked: the gate closes at once, before anything is invalidated or read again. A
  * status read already under way may predate the lock, so it is dropped and the cached status
  * says locked until a read begun since answers. `since`: the generation a lock call began in,
- * whose answer counts only if nothing changed since (an unlock after it, say). */
-export function closeWalletGate(client: QueryClient, since?: number) {
+ * whose answer counts only if nothing changed since (an unlock after it, say). `known`: the engine
+ * said so itself, whatever status is still being read. */
+export function closeWalletGate(client: QueryClient, since?: number, known = confirmation === null) {
   if (since !== undefined && since !== generation) return;
   generation++;
+  if (known) locks++;
   const status = client.getQueryData<LockStatus>(keys.lockStatus);
   if (status && status.state !== "locked") {
     void client.cancelQueries({ queryKey: keys.lockStatus });
     client.setQueryData<LockStatus>(keys.lockStatus, { ...status, state: "locked" });
   }
   forgetWalletContent(client);
-  if (closed) return;
-  closed = true;
-  holdWalletToasts(true);
-  notify();
+  if (!closed) {
+    closed = true;
+    holdWalletToasts(true);
+    notify();
+  }
+  if (known) for (const end of [...askedLocks]) end("locked");
 }
 
 function openWalletGate() {
@@ -309,6 +378,15 @@ export const refusedWhileLocked = (e: unknown): boolean => (e as Partial<AppErro
 
 const UNGUARDED = Symbol("unguarded");
 
+const LOCKS: ReadonlySet<string> = new Set<keyof IpcBackend>(["lock", "autoLock"]);
+/** The app ends with these, and the wallet locks on the way: their answer says nothing of the lock. */
+const LEAVES: ReadonlySet<string> = new Set<keyof IpcBackend>(["quitApp", "restartApp", "restartToUpdate"]);
+const CONSOLE: keyof IpcBackend = "consoleExecute";
+/** A first passphrase leaves the wallet locked. */
+const ENCRYPT: keyof IpcBackend = "encryptVault";
+const locksWallet = (command: string, args: unknown[]): boolean =>
+  LOCKS.has(command) || LEAVES.has(command) || command === ENCRYPT || (command === CONSOLE && /^\s*walletlock\b/i.test(String(args[1])));
+
 /** `backend`, refusing every command outside `LOCKED_COMMANDS` while the gate is closed, without
  * asking the engine. */
 export function guardWhileLocked<B extends Backend>(backend: B): B {
@@ -316,9 +394,12 @@ export function guardWhileLocked<B extends Backend>(backend: B): B {
     get(target, prop, receiver) {
       if (prop === UNGUARDED) return target;
       const value = Reflect.get(target, prop, receiver);
-      if (typeof value !== "function" || typeof prop !== "string" || NOT_COMMANDS.has(prop) || LOCKED_COMMANDS.has(prop)) return value;
+      if (typeof value !== "function" || typeof prop !== "string" || NOT_COMMANDS.has(prop)) return value;
+      const whileLocked = LOCKED_COMMANDS.has(prop);
+      if (whileLocked && !LOCKS.has(prop) && !LEAVES.has(prop)) return value;
       return (...args: unknown[]) => {
-        return closed ? Promise.reject(LOCKED) : value.apply(target, args);
+        if (closed) return whileLocked ? value.apply(target, args) : Promise.reject(LOCKED);
+        return locksWallet(prop, args) ? askLock(prop, () => value.apply(target, args) as Promise<unknown>) : value.apply(target, args);
       };
     },
   });
@@ -339,6 +420,7 @@ export async function walletNamesForRecovery(backend: Pick<Backend, "walletNames
 export function resetWalletGate(closedNow = false) {
   closed = closedNow;
   endConfirm();
+  for (const end of [...askedLocks]) end("locked");
   statusGeneration = generation;
   holdWalletToasts(closedNow);
   notify();

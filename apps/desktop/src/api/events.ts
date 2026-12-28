@@ -14,14 +14,14 @@ import { dashpayKeys } from "../dashpay/queries";
 import { mnKeys } from "../masternodes/queries";
 import { onTopUpSettled } from "../dashpay/topup";
 import { onWithdrawSettled } from "../dashpay/withdraw";
-import { HeldNews } from "../payments/heldNews";
+import { HeldNews, type HeldRun } from "../payments/heldNews";
 import { forgetUnsent } from "../screens/pay/unsent";
 import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, sealReceived } from "../payments/received";
 import { recordPlatformFundProgress } from "../platform/fund";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
 import { onRecoverySettled } from "../recovery/model";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
-import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockGeneration, lockStateChanged, subscribeWalletGate, walletGateClosed } from "./lockGate";
+import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
 import { keys, scanHeightsStale } from "./queries";
 import { showShellToast } from "../components/toast";
@@ -196,6 +196,13 @@ export function toAnnounce(event: Extract<AppEvent, { kind: "newTransactions" }>
   return event.txids.filter((_, i) => event.live[i] === true);
 }
 
+/** What says something of the wallet's money or people: not looked at while a lock this page asked for is under way, and
+ * read again if the wallet stays open. */
+const NOT_WHILE_LOCKING: ReadonlySet<AppEvent["kind"]> = new Set(["walletLoadChanged", "balances", "historyChanged", "newTransactions", "coinJoin", "platform", "masternodes", "leaseChanged", "dispatchResolved", "dashPayNews", "governance", "backups"]);
+
+/** The reads whose first answer decides something at once (Home's notices, a payout's button). */
+const NOT_JOINED = ([first, , part]: QueryKey) => first === keys.payoutUnlocks("")[0] || first === keys.shieldLocks("")[0] || (first === keys.paymentMoves("")[0] && part === keys.paymentMoves("")[2]);
+
 export const RECONCILE_COALESCE_MS = 100;
 export const RECONCILE_MAX_WAIT_MS = 500;
 
@@ -207,11 +214,39 @@ export function ofOtherNetwork(event: AppEvent, network: string): boolean {
   return tagged != null && tagged !== network;
 }
 
+const oldestFirst = (runs: HeldRun[]) => runs.flatMap((r) => [...r.txids].reverse().map((txid) => ({ walletId: r.walletId, txid })));
+
 /** Subscribes the query client to the backend's events of the window's `network` (its directory
  * name); returns the unsubscribe function. */
 export async function bridgeEvents(backend: Backend, client: QueryClient, network: string): Promise<() => void> {
   // Payments already received by the bridge wait for a confirmed unlock to be looked up for the bell.
   const heldNews = new HeldNews();
+  // Payments that arrived while a lock this page asked for was under way: announced as ever if the wallet stayed open,
+  // else for the bell after the unlock, as above.
+  const duringLock = new HeldNews();
+  let locksBefore = 0;
+  /** A lock ended unknown and the status is being read. */
+  let lockUnknown = false;
+  const locking = () => lockAsked() || (lockUnknown && lockUnconfirmed());
+  const announceOrHold = async (walletId: string, txids: string[]) => {
+    const session = sessionVersion;
+    const answer = await announceReceived(backend, walletId, txids);
+    if (disposed || session !== sessionVersion || (answer !== "stale" && answer !== "refused")) return;
+    heldNews.hold(walletId, txids);
+    if (answer === "refused") lockedAlready();
+    else void drain();
+  };
+  /** The engine answers that it is locked: the gate closes until a status read says otherwise. */
+  const lockedAlready = () => {
+    if (!walletGateClosed()) confirmLockState(client, () => backend.lockStatus());
+  };
+  const settleDuringLock = () => {
+    if (walletGateClosed() || lockAsked()) return;
+    lockUnknown = false;
+    const { runs } = duringLock.take();
+    if (lockCount() !== locksBefore) heldNews.holdOlder(oldestFirst(runs));
+    else for (const { walletId, txids } of runs) void announceOrHold(walletId, [...txids].reverse());
+  };
   let disposed = false;
   let sessionVersion = 0;
   let draining = false;
@@ -225,9 +260,10 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
         for (const [i, run] of runs.entries()) {
           const answer = walletGateClosed() ? "stale" : await announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false);
           if (disposed || session !== sessionVersion) break;
-          if (answer !== "stale") continue;
+          if (answer !== "stale" && answer !== "refused") continue;
           // Locked again: what is left waits for the next unlock.
-          heldNews.holdOlder(runs.slice(i).flatMap((r) => [...r.txids].reverse().map((txid) => ({ walletId: r.walletId, txid }))));
+          heldNews.holdOlder(oldestFirst(runs.slice(i)));
+          if (answer === "refused") lockedAlready();
           break;
         }
         if (overflowed && !walletGateClosed()) void client.invalidateQueries({ queryKey: keys.dashpayAll });
@@ -271,12 +307,28 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const stopGateEffects = subscribeWalletGate(() => {
     if (walletGateClosed()) {
       moveEventsOverflowed();
+      // It locked: what came meanwhile is newer than the bell's own.
+      if (!lockUnconfirmed()) heldNews.holdOlder(oldestFirst(duringLock.take().runs));
       heldNews.holdOlder(sealReceived());
     } else {
+      settleDuringLock();
       void drain();
       void pullHeld();
       void readNotices().catch(() => undefined);
     }
+  });
+  const stopLockEnd = subscribeLockEnd((how) => {
+    if (how === "locked") return;
+    if (how === "unknown") {
+      lockUnknown = true;
+      if (!walletGateClosed()) confirmLockState(client, () => backend.lockStatus());
+      return;
+    }
+    if (walletGateClosed() || lockAsked()) return;
+    settleDuringLock();
+    void readNotices().catch(() => undefined);
+    // A first read still out may predate what came meanwhile: it is cancelled, not joined.
+    void client.cancelQueries({ predicate: (q) => q.state.fetchStatus === "fetching" && NOT_JOINED(q.queryKey) }).then(readAllAgain);
   });
   const stopGate = followLockStatus(client);
   let reconcile: ReturnType<typeof setTimeout> | undefined;
@@ -284,6 +336,11 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const stopReconcile = () => {
     clearTimeout(reconcile);
     reconcile = undefined;
+  };
+  const readAllAgain = () => {
+    scanHeightsStale(backend);
+    stopReconcile();
+    void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
   };
   const unsubscribe = await backend.onEvent((event) => {
     if (ofOtherNetwork(event, network)) return;
@@ -301,11 +358,22 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       recordConnectProgress(event);
       return;
     }
+    if (locking() && NOT_WHILE_LOCKING.has(event.kind)) {
+      if (event.kind === "newTransactions") {
+        const txids = toAnnounce(event, event.catchUp && announceable(backend));
+        if (duringLock.size === 0) locksBefore = lockCount();
+        if (txids.length > 0) duringLock.hold(event.walletId, txids);
+      }
+      return;
+    }
     // The lock is the engine's word: the gate closes before anything below reads again, and no
     // status read or lock answer from before this event counts.
     if (event.kind === "vaultLockState") {
       lockStateChanged();
-      if (event.state === "locked") closeWalletGate(client);
+      if (event.state === "locked") {
+        lockUnknown = false;
+        closeWalletGate(client, undefined, true);
+      }
       if (event.state === "unlockedMixingOnly") {
         const history = { queryKey: keys.shieldedHistoryAll };
         void client.cancelQueries(history);
@@ -322,6 +390,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     if (event.kind === "walletRemoved") {
       if (pulling) removedDuringPull.add(event.walletId);
       heldNews.drop(event.walletId);
+      duringLock.drop(event.walletId);
       forgetReceived(event.walletId);
       forgetUnsent(event.walletId);
       forgetScanned(event.walletId);
@@ -337,6 +406,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     if (event.kind === "sessionOpened" || event.kind === "sessionClosed" || (event.kind === "vaultLockState" && event.state === "noVault")) {
       sessionVersion++;
       heldNews.clear();
+      duringLock.clear();
       forgetReceived();
       forgetUnsent();
       forgetScanned();
@@ -344,9 +414,9 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     // What was lost may be a wallet that went and was restored.
     if (event.kind === "eventsOverflowed") forgetScanned();
     // A notice's detail can name a wallet or an asset lock: not while locked.
-    if (event.kind === "notice") console.warn("engine notice", event.code, ...(walletGateClosed() ? [] : [event.detail]));
+    if (event.kind === "notice") console.warn("engine notice", event.code, ...(walletGateClosed() || lockAsked() ? [] : [event.detail]));
     if (event.kind === "notice" && event.code === "backupFailed") showShellToast(t("settings.backups.automaticFailed.toast"));
-    if (event.kind === "notice" && event.detail && !walletGateClosed() && isExportStagingNotice(event.code)) onExportStagingNotice(event.code, event.detail);
+    if (event.kind === "notice" && event.detail && !walletGateClosed() && !lockAsked() && isExportStagingNotice(event.code)) onExportStagingNotice(event.code, event.detail);
     if (event.kind === "notice" && event.code === "blocksMissed") onBlocksMissed(network);
     // The engine's own reading, as it arrives: the display's (api/syncDisplay.ts) and what decides
     // below. Not the query's, which only follows once its refetch is back.
@@ -362,7 +432,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       const txids = toAnnounce(event, event.catchUp && announceable(backend));
       if (txids.length > 0) {
         if (walletGateClosed()) heldNews.hold(event.walletId, txids);
-        else void announceReceived(backend, event.walletId, txids);
+        else void announceOrHold(event.walletId, txids);
       }
     }
     // A contact request that arrives while the app runs is an OS notification on a phone.
@@ -408,17 +478,15 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       }, { cancelRefetch: false });
     }
     const stale = invalidationsFor(event);
-    if (stale === "all" || stale.includes(keys.scanHeightAll)) scanHeightsStale(backend);
+    if (stale !== "all" && stale.includes(keys.scanHeightAll)) scanHeightsStale(backend);
     if (event.kind === "balances") {
       // Home's read for the notice of an unsent payment, still out, may predate the change: its answer must not pass
       // for a new one.
       const queryKey = [...keys.paymentMoves(event.walletId), "unsent"];
       void client.cancelQueries({ queryKey, fetchStatus: "fetching" }).then(() => client.invalidateQueries({ queryKey, fetchStatus: "idle" }));
     }
-    if (stale === "all") {
-      stopReconcile();
-      void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
-    } else
+    if (stale === "all") readAllAgain();
+    else
       for (const queryKey of stale) {
         if (queryKey === keys.dashpayStatusAll)
           void client.invalidateQueries({ queryKey, predicate: (q) => withoutIdentity((q.state.data as DashPayStatus | undefined)?.kind) });
@@ -479,6 +547,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     disposed = true;
     stopReconcile();
     stopGateEffects();
+    stopLockEnd();
     stopGate();
     disposeConfirm();
     stopTopUps();

@@ -11,10 +11,10 @@ import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import type { Backend } from "../api/backend";
 import type { DeviceUnlockStatus, LockStatus } from "../api/generated/types";
-import { closeWalletGate, lockGeneration, lockUnconfirmed, subscribeWalletGate, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, lockCount, lockGeneration, lockUnanswered, lockUnconfirmed, subscribeWalletGate, walletGateClosed, whenUnlocked } from "../api/lockGate";
 import { keys } from "../api/queries";
 import { inTauri } from "../api/tauri";
-import { showShellToast } from "../components/toast";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { ACTIVITY_EVENTS, armedFor, AutoLockTimer, AWAKE_LOCK_MIN_SECS, LOCK_ON_LEAVE_SECS, type AutoLockClock } from "../settings/autoLock";
 import { SecurityText } from "../settings/security";
@@ -169,10 +169,17 @@ export function startVaultLockGuard(
           }
           return true;
         },
-        () => {
-          reportLockFailure();
-          // Still open: a later lock the shell makes by itself asks as before.
-          if (!walletGateClosed()) promptMayStart();
+        (e: unknown) => {
+          const failed = () => {
+            reportLockFailure();
+            // Still open: a later lock the shell makes by itself asks as before.
+            if (!walletGateClosed()) promptMayStart();
+          };
+          if (!lockUnanswered(e)) failed();
+          else {
+            const before = lockCount();
+            void whenUnlocked().then(() => !disposed && lockCount() === before && failed());
+          }
           return false;
         },
       )
@@ -299,6 +306,7 @@ export function startVaultLockGuard(
   const unsubGate = subscribeWalletGate(() => {
     const nowClosed = walletGateClosed();
     if (!prevGateClosed && nowClosed) {
+      if (!lockUnconfirmed()) dropShellToast(t("app.errorBoundary.lockFailed"));
       if (client.getQueryData<LockStatus>(keys.lockStatus) === undefined && knownStatus && knownStatus.state !== "locked") {
         knownStatus = { ...knownStatus, state: "locked" };
       }

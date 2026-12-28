@@ -6,7 +6,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ShellEvent } from "../api/generated/commands";
 import type { LockOutcome, LockStatus } from "../api/generated/types";
-import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, lockGeneration, resetWalletGate, seedLockStatus, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, guardWhileLocked, LOCK_ANSWER_MS, lockGeneration, resetWalletGate, seedLockStatus, subscribeLockEnd, walletGateClosed } from "../api/lockGate";
+import type { Backend } from "../api/backend";
 import { keys } from "../api/queries";
 import type { AutoLockClock } from "../settings/autoLock";
 import { DEFAULT_PREFS, ui } from "./ui";
@@ -16,12 +17,13 @@ import { deviceUnlockKey } from "./useDeviceUnlock";
 import { startVaultLockGuard } from "./vaultLockGuard";
 import { lockedBy, promptMayStart, promptWaitsForTap } from "./lockPromptWait";
 import { overOwnSurface, ownSurfaceUntilReturn } from "./appPresence";
-import { showShellToast } from "../components/toast";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { SecurityText } from "../settings/security";
 
 vi.mock("../components/toast", async (original) => ({
   ...(await original<typeof import("../components/toast")>()),
   showShellToast: vi.fn(),
+  dropShellToast: vi.fn(),
 }));
 
 const initialUi = ui.get();
@@ -228,6 +230,50 @@ describe("VaultLockGuard", () => {
     expect(await guard.beforeRecover()).toBe(false);
     expect(walletGateClosed()).toBe(false);
     guard.dispose();
+  });
+
+  it("the message that a lock failed goes with the next lock, not while the status is only read again", async () => {
+    let fail = true;
+    const { client, guard } = setup({ autoLockSecs: null, followGate: true, lockImpl: () => (fail ? Promise.reject(new Error("no")) : Promise.resolve(lockOutcome())) });
+    vi.mocked(dropShellToast).mockClear();
+    await guard.lockNow("manual");
+    expect(guard.lockError).not.toBeNull();
+    seedLockStatus(client, unlockedStatus(), lockGeneration());
+    confirmLockState(client, async () => unlockedStatus());
+    await flushMicrotasks();
+    expect(walletGateClosed()).toBe(false);
+    expect(dropShellToast).not.toHaveBeenCalled();
+    fail = false;
+    await guard.lockNow("manual");
+    expect(walletGateClosed()).toBe(true);
+    expect(dropShellToast).toHaveBeenCalledWith("Could not lock the wallet. Try locking again before continuing.");
+    guard.dispose();
+  });
+
+  it("a lock that does not answer is said to have failed only once the status says the wallet is open", async () => {
+    vi.useFakeTimers();
+    for (const [state, error] of [["unlocked", "Could not lock the wallet. Try locking again before continuing."], ["locked", null]] as const) {
+      const silent = guardWhileLocked({ lock: () => new Promise(() => undefined) } as unknown as Backend);
+      const { client, guard } = setup({ autoLockSecs: null, lockImpl: () => silent.lock() });
+      vi.mocked(showShellToast).mockClear();
+      const stop = subscribeLockEnd((how) => how === "unknown" && confirmLockState(client, async () => ({ ...unlockedStatus(), state })));
+      const done = guard.lockNow("manual");
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect(await done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(walletGateClosed()).toBe(state === "locked");
+      if (state === "locked") {
+        seedLockStatus(client, unlockedStatus(), lockGeneration());
+        const unfollow = followLockStatus(client);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(walletGateClosed()).toBe(false);
+        unfollow();
+      }
+      expect(vi.mocked(showShellToast).mock.calls.map(([text]) => text)).toEqual(error === null ? [] : [error]);
+      expect(guard.lockError).toBe(error);
+      stop();
+      guard.dispose();
+    }
   });
 
   it("keeps Auto-Lock armed across a root crash and locks when idle time expires", async () => {
