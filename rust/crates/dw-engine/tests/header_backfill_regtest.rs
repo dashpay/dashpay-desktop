@@ -427,6 +427,16 @@ impl Fixture {
             .unwrap()
     }
 
+    /// A stop then stores the block each wallet is scanned to, and compares the one
+    /// before it: the headers are known to be synced.
+    fn wait_caught_up(&self) {
+        let deadline = Instant::now() + LOAD_WAIT;
+        while !self.session.sync_snapshot().unwrap().caught_up {
+            assert!(Instant::now() < deadline, "never caught up");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn wait_scanned(&self, id: WalletId, height: u32) {
         let deadline = Instant::now() + LOAD_WAIT;
         while self
@@ -986,6 +996,11 @@ fn payments_mined_again_only_after_a_restart_count() {
         ..session_options(&node)
     };
     f.reopen_with(offline, |_| {});
+    assert_eq!(
+        f.session.wallet_scan_height(&id),
+        Some(305),
+        "it is scanned"
+    );
     f.start_spv();
     assert_eq!(confirmed(&f), 0);
     let own = (f.engine).block_on(f.session.tx_detail_extras(id, made.parse().unwrap()));
@@ -1009,5 +1024,154 @@ fn payments_mined_again_only_after_a_restart_count() {
         f.start_spv();
     }
     assert_eq!(confirmed(&f), change + COIN);
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
+/// A wallet opened later has the payments in the chain's blocks and no others, in
+/// that session and after the next start.
+#[test]
+fn a_wallet_opened_later_has_the_payments_of_the_chain() {
+    a_wallet_opened_later(false, true, false);
+}
+
+/// As before, with nothing stored of the block the wallet was scanned to.
+#[test]
+fn a_wallet_without_a_scanned_block_has_the_payments_of_the_chain() {
+    a_wallet_opened_later(true, true, false);
+}
+
+/// Nothing is stored of that block, and the wallet has no payment that shows it.
+#[test]
+fn a_wallet_without_a_scanned_block_has_a_payment_of_the_chains_last_blocks() {
+    a_wallet_opened_later(true, false, false);
+}
+
+/// The chain data is gone as well, and the wallet is opened before any of it is
+/// there again.
+#[test]
+fn a_wallet_opened_without_chain_data_has_a_payment_of_the_chains_last_blocks() {
+    a_wallet_opened_later(true, false, true);
+}
+
+fn a_wallet_opened_later(nothing_stored: bool, had_payments: bool, no_chain_data: bool) {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["createwallet", "miner"]);
+    let to = first_receive_address(HISTORY_PHRASE);
+    node.mine(149);
+    node.cli(&["createwallet", "payer"]);
+    let payer = node.cli(&["-rpcwallet=payer", "getnewaddress"]);
+    node.cli(&["-rpcwallet=miner", "sendtoaddress", &payer, "5.0"]);
+    node.mine(293 - node.height());
+    let elsewhere = node.cli(&["-rpcwallet=miner", "getnewaddress"]);
+    let first = if had_payments { &to } else { &elsewhere };
+    let in_both = node.pay_locked("payer", first, 0);
+    let replaced = node.pay_locked("miner", first, node.height());
+    let (before, after) = if had_payments { (2, 2) } else { (0, 1) };
+    node.mine(300 - node.height());
+    let mut f = Fixture::new(dir.path(), &node);
+    let closed = f.import(HISTORY_PHRASE, 0);
+    let open = f.import(TIP_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(closed, 300);
+    f.wait_scanned(open, 300);
+    let confirmed = |f: &Fixture| f.session.balances(&closed).unwrap().unwrap().confirmed;
+    assert_eq!(confirmed(&f), before * COIN);
+    f.engine.block_on(f.session.unload_wallet(closed)).unwrap();
+    f.engine
+        .block_on(f.session.set_load_on_startup(closed, false))
+        .unwrap();
+    let mut paid = String::new();
+    f.reopen_after(&node, |data| {
+        if nothing_stored {
+            let db = rusqlite::Connection::open(data.join("app.sqlite")).unwrap();
+            let stored = "DELETE FROM settings_kv WHERE key IN ('scanned_block', 'off_chain')";
+            assert!(db.execute(stored, []).unwrap() >= 2);
+        }
+        if no_chain_data {
+            std::fs::remove_dir_all(data.join("spv")).unwrap();
+        }
+        paid = node.replace_blocks(290, 305, &[&to]);
+        let blocks = (290..=305).map(|h: u32| node.cli(&["getblockhash", &h.to_string()]));
+        let blocks: Vec<String> = blocks.map(|hash| node.cli(&["getblock", &hash])).collect();
+        let mined = |txid: &String| blocks.iter().any(|b| b.contains(txid));
+        assert!(mined(&in_both) && !mined(&replaced));
+    });
+    for start in ["the first", "the next"] {
+        if no_chain_data {
+            f.engine.block_on(f.session.load_wallet(closed)).unwrap();
+        }
+        f.start_spv();
+        f.wait_scanned(open, 305);
+        f.engine.block_on(f.session.load_wallet(closed)).unwrap();
+        f.wait_scanned(closed, 305);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while confirmed(&f) != after * COIN || !f.holdings(closed).0.contains(&paid) {
+            assert!(
+                Instant::now() < deadline,
+                "{start} start: {} counts, the new payment is there: {}",
+                confirmed(&f),
+                f.holdings(closed).0.contains(&paid)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        f.reopen(&node);
+    }
+}
+
+/// The wallet's store has blocks above the last saved header, and the chain others.
+/// The first session with a network compares them, and the next start has the wallet
+/// scanned again from below: a payment in the new ones is found.
+#[test]
+fn a_payment_above_the_last_saved_header_is_found() {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["createwallet", "miner"]);
+    node.mine(295);
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(id, 295);
+    let saved = dir.path().join("saved");
+    f.reopen_after(&node, |data| {
+        dw_testutil::copy_dir(&data.join("spv"), &saved)
+    });
+    f.start_spv();
+    node.mine(5);
+    f.wait_scanned(id, 300);
+    f.wait_caught_up();
+    let mut paid = String::new();
+    f.reopen_after(&node, |data| {
+        std::fs::remove_dir_all(data.join("spv")).unwrap();
+        dw_testutil::copy_dir(&saved, &data.join("spv"));
+        // The payment is in 299, and the saved headers end at 295.
+        paid = node.replace_blocks(297, 305, &[&first_receive_address(HISTORY_PHRASE)]);
+        let hash = node.cli(&["getblockhash", "299"]);
+        assert!(node.cli(&["getblock", &hash]).contains(&paid));
+    });
+    f.start_spv();
+    f.wait_scanned(id, 305);
+    assert_eq!(f.holdings(id), (vec![], 0), "not before the next start");
+    f.wait_caught_up();
+    f.reopen(&node);
+    f.start_spv();
+    f.wait_scanned(id, 305);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while f.holdings(id) != (vec![paid.clone()], COIN) {
+        assert!(Instant::now() < deadline, "missing: {:?}", f.holdings(id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
     f.engine.block_on(f.session.stop_spv()).unwrap();
 }

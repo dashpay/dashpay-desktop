@@ -474,7 +474,11 @@ impl NetworkSession {
                 Ok(true) => {
                     tracing::info!(wallet_id = %wallet, %txid, "a payment another one overtook is abandoned");
                 }
-                Err(e @ (EngineError::TxActionRefused(_) | EngineError::SpvNotRunning)) => {
+                Err(
+                    e @ (EngineError::TxActionRefused(_)
+                    | EngineError::RescanInProgress
+                    | EngineError::SpvNotRunning),
+                ) => {
                     if matches!(e, EngineError::TxActionRefused(_)) {
                         stays(txid);
                     }

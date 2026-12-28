@@ -2361,6 +2361,7 @@ fn test_QT_126_the_coordinator_signs_last_and_sends() {
     f.both_signed(&id);
     let short = f.send(0, &id, 400 * COIN + FEE - 1).unwrap_err();
     assert_eq!(send_code(&short), "send.grant_exceeded");
+    assert!(f.waits_for_its_repair(0, || f.send(0, &id, 400 * COIN + FEE)));
     assert!(f.row(0, &id).out_at.is_none() && f.net.sent().is_empty());
 
     let done = f.send(0, &id, 400 * COIN + FEE).unwrap();
@@ -2661,6 +2662,7 @@ fn test_QT_126_abandon_spends_a_reserved_coin_and_releases_once_buried() {
     f.sign(1, &id, 301 * COIN).unwrap();
     assert!(f.session_of(1, &id).abandonable, "out, its coins held");
     let reserved = f.locked(1);
+    assert!(f.waits_for_its_repair(1, || f.abandon(1, &id)));
     let s = f.abandon(1, &id).unwrap();
     assert_eq!(s.stage, SharedStage::FundingSigned);
     let sent = f.net.sent();
@@ -3506,6 +3508,23 @@ impl Fx {
             },
         );
         self.checkpoint(w, 500);
+    }
+}
+
+impl Fx {
+    /// Whether wallet `w` refuses `call` while blocks the network replaced could not
+    /// be taken out of it.
+    fn waits_for_its_repair<T: std::fmt::Debug>(
+        &self,
+        w: usize,
+        call: impl Fn() -> Result<T, MasternodesError>,
+    ) -> bool {
+        let live = self.session.live().unwrap();
+        let followed = &live.store.forks.followed;
+        followed.set_not_taken_back(self.wallets[w], true);
+        let refused = call();
+        followed.set_not_taken_back(self.wallets[w], false);
+        refused.is_err_and(|e| matches!(e.engine(), Some(crate::EngineError::Storage(_))))
     }
 }
 
