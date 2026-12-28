@@ -78,7 +78,6 @@ env:
   CHECK: ${{ inputs.check }}
   SIGNING: ${{ inputs.signing }}
   REPO: ${{ github.repository }}
-  GH_TOKEN: ${{ github.token }}
 
 jobs:
   windows:
@@ -92,6 +91,8 @@ jobs:
       - name: What this run tests
         run: ci/release/app-test-inputs.sh windows
       - name: Download the installer and verify it against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           out="$RUNNER_TEMP/rc-smoke"; mkdir -p "$out" "$RUNNER_TEMP/assets"
           echo "OUT=$out" >> "$GITHUB_ENV"

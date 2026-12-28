@@ -34,7 +34,8 @@
 #      or, written before the signing, the checksum over the build's files as in 4:
 #          Test plan passed: vOLD to vX.Y.Z, build files <checksum>
 #
-# It asks for no waiting time. --record writes the answer with the runs it relied on, as Markdown for the release page.
+# It asks for no waiting time. --record writes the answer with the runs it relied on, as Markdown for the release page, and to
+# FILE.open the workflow and title of an update test that had not started: promote.sh looks at it again before it writes.
 set -euo pipefail
 
 tag=
@@ -131,13 +132,6 @@ build_files() {
 }
 
 on_main() { git merge-base --is-ancestor "$2" refs/remotes/origin/main || die "$1 did not run on a commit of main"; }
-# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id attempt commit title". One
-# line each: a title is made from what somebody typed, and a line break in it would add a run that never was.
-runs_of() {
-  gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
-    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.run_attempt) \(.head_sha) \(.display_title | gsub(\"[\\r\\n]\"; \"?\"))\"" ||
-    die "cannot list the runs of $1"
-}
 apps=()
 app_test() { # app_test WORKFLOW NAME COMMAND. `when` says what the run that counts tested: published or build
   local late runs run status='' conclusion='' rid='' head='' title newest=none
@@ -158,14 +152,14 @@ app_test() { # app_test WORKFLOW NAME COMMAND. `when` says what the run that cou
   on_main "$2: run $rid" "$head"
   apps+=("$2$([[ $when == published ]] || echo ", before the signing")|$rid")
 }
-open=()
+open=() open_runs=()
 green() { # green WORKFLOW NAME TITLE COMMAND [may-wait]: the newest run with exactly this title is green, or goes to `open`: see 5 above
   local runs status conclusion rid head
   runs=$(runs_of "$1" ".display_title == \"$3\"")
   read -r status conclusion rid _ head _ <<< "${runs:-none none none none none}"
   if [[ "${5:-}" == may-wait ]] && never_ran <<< "$runs"; then
     on_main "$2: run $rid" "$head"
-    open+=("$2|$rid")
+    open+=("$2|$rid") open_runs+=("$1|$3")
     return
   fi
   [[ "$status $conclusion" == "completed success" ]] || die "$2: no green run for these files (newest: $status $conclusion $rid); run it with: $4"
@@ -236,6 +230,7 @@ fi
 
 echo "promotion-gate: $tag ($sha) may become Latest: CI $ci_run, Nightly $nightly_run, app tests ${apps[*]##*|}${open[*]+, not run yet ${open[*]##*|}}, out for $age h, stored formats changed: $formats"
 if [[ -n "$record" ]]; then
+  printf '%s\n' ${open_runs[@]+"${open_runs[@]}"} > "$record.open"
   run_link() { echo "[$1](https://github.com/$repo/actions/runs/$1)"; }
   {
     echo "<!-- promotion-record -->"

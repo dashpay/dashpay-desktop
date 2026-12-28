@@ -39,8 +39,8 @@
    release write permission.
 7. The three workflows that run the released app (macos-qa.yml, linux-smoke.yml, rc-smoke.yml) run a downloaded program, partly
    before anybody approved it. They name no secret and no environment, call no reusable workflow, and state permissions that are
-   all read-only. The stand-in for github.com (ci/update-test/) puts a certificate it made itself on the runner, so no other
-   workflow or action may name it.
+   all read-only. No `env` of the workflow or a job has the run's token. The stand-in for github.com (ci/update-test/) puts a
+   certificate it made itself on the runner, so no other workflow or action may name it. A script that they call is not read.
 
 The files are parsed as YAML (PyYAML, part of the hosted Ubuntu runner's Python), so flow style, quoting
 and anchors read as GitHub reads them. Exits 1 and prints every break.
@@ -102,6 +102,8 @@ RUNS_WHEN_CANCELLED = re.compile(r"\balways\s*\(|(?<!!)\bcancelled\s*\(|!\s*(?:s
 APP_TEST_WORKFLOWS = ("macos-qa.yml", "linux-smoke.yml", "rc-smoke.yml")
 # `secrets` in any expression, also toJSON(secrets) and secrets[...].
 ANY_SECRET = re.compile(r"\$\{\{(?:(?!\}\}).)*\bsecrets\b", re.I | re.S)
+# The run's own token, by name or in the whole context.
+RUN_TOKEN = re.compile(r"\$\{\{(?:(?!\}\}).)*\bgithub(?:\.token\b|\[|(?![\w.-]))", re.I | re.S)
 STAND_IN = re.compile(r"\bupdate-test/")
 SIGNING_WORKFLOWS = ("release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml")
 BREW_PACKAGE_INSTALL = re.compile(
@@ -501,6 +503,8 @@ def app_test_breaks(rel: pathlib.PurePath, doc) -> list[str]:
         errors.append(f"{rel}: this workflow runs a downloaded app and may name no secret")
     jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
     for where, holder in [("the workflow", doc)] + [(f"jobs.{n}", j) for n, j in jobs.items() if isinstance(j, dict)]:
+        if any(RUN_TOKEN.search(s) for s in strings(holder.get("env"))):
+            errors.append(f"{rel}: {where}: env: give the token to the steps that need it: a downloaded app inherits this one")
         if where != "the workflow" and "permissions" not in holder:
             continue
         granted = holder.get("permissions")

@@ -79,8 +79,9 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   (`dash-x64-build` is our pool of single-use VMs). It is only dispatched, and no secret is in its reach. Name only
   single-use machines there: an update test before a release makes the runner trust a certificate and answer as github.com
   until its last step (`ci/update-test/`).
-- The three app-test workflows run a downloaded app, so they name no secret, no environment and no write permission, and
-  nothing else may use `ci/update-test/` (`ci/github/workflow-lint.py`, rule 7).
+- The three app-test workflows run a downloaded app, so they name no secret, no environment and no write permission, give
+  the run's token only to single steps, and no other workflow or action may name `ci/update-test/`
+  (`ci/github/workflow-lint.py`, rule 7). The lint reads the workflows and actions, not the scripts they call.
 - Every job of the release, signing and publishing workflows, and every job in an environment, with a secret (the admin
   half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally.
 - `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, a literal matrix map of them, a variable

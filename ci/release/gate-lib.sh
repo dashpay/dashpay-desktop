@@ -21,6 +21,13 @@ never_ran() {
     NR == 1 { newest = idle } NR > 1 && !idle && $1 " " $2 != "completed success" { other = 1 } END { exit !(newest && !other) }'
 }
 
+# runs_of WORKFLOW JQ-CONDITION: the dispatched runs on main that meet it, the newest first, as "status conclusion id attempt commit title". One
+# line each: a title is made from what somebody typed, and a line break in it would add a run that never was.
+runs_of() {
+  gh api "repos/$repo/actions/workflows/$1/runs?event=workflow_dispatch&branch=main&per_page=100" \
+    --jq "[.workflow_runs[] | select($2)] | sort_by(.created_at, .id) | reverse | .[] | \"\(.status) \(.conclusion) \(.id) \(.run_attempt) \(.head_sha) \(.display_title | gsub(\"[\\r\\n]\"; \"?\"))\"" ||
+    die "cannot list the runs of $1"
+}
 # gate_api: how the functions here read GitHub. ship.sh asks again when GitHub has a bad moment.
 gate_api() { gh api "$@"; }
 

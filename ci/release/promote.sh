@@ -217,6 +217,11 @@ require_newer "$tag"
 # The gate compared the wallet's formats with those versions. Another one can have others, which the record would not name.
 now=$(baseline_of "$tag")
 [[ "$now" == "$baseline" ]] || die "the versions to compare with changed from '$baseline' to '$now' while the gate ran; run this again"
+while IFS='|' read -r workflow title; do
+  [[ -n "$workflow" ]] || continue
+  runs=$(runs_of "$workflow" ".display_title == \"$title\"")
+  never_ran <<< "$runs" || die "the $title had not started, and did while the gate ran; run this again"
+done < "$work/record.md.open"
 release "$tag" > "$work/release.json" || die "cannot read the release $tag"
 state=$(state_of < "$work/release.json") || die "cannot tell what the page of $tag says"
 [[ "$state" == under-test && "$(jq .prerelease "$work/release.json")" == true ]] ||

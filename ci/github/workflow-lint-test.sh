@@ -414,6 +414,12 @@ on_app fail "an app test in an environment with a URL" "$read" "    environment:
 on_app fail "an app test with a secret" "$read" "    env: {K: '\${{ secrets.K }}'}"
 on_app fail "an app test with every secret" "$read" "    env: {K: '\${{ toJSON(secrets) }}'}"
 on_app fail "an app test with a secret behind a condition" "$read" "    env: {K: '\${{ github.ref == 1 && secrets[github.ref] }}'}"
+on_app pass "an app test whose job has another value of the run" "$read" "    env: {K: '\${{ github.ref }}'}"
+on_app fail "an app test whose job hands out the token" "$read" "    env: {K: '\${{ github.token }}'}"
+on_app fail "an app test whose job hands out the token by index" "$read" "    env: {K: '\${{ github[env.X] }}'}"
+on_app fail "an app test whose job hands out the whole context" "$read" "    env: {K: '\${{ toJSON(github) }}'}"
+on_app fail "an app test that hands every step the token" "$read
+env: {K: '\${{ github.token }}'}"
 expect fail "the stand-in in another workflow" "$ci" "      - run: bash ./ci/update-test/start.sh"
 expect fail "the stand-in in a release workflow" "$rel" "      - run: ci/update-test/start.sh"
 expect fail "the stand-in in an action" "$act" "    - run: ci/update-test/start.sh" "      shell: bash"

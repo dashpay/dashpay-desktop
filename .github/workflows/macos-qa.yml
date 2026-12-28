@@ -72,9 +72,10 @@ permissions:
   attestations: read
 
 # Every run spends from the one testnet fixture wallet: one run at a time, never cancelled midway. All
-# wait their turn: without `queue: max` a third run would cancel the second. The update test before a release spends nothing.
+# wait their turn: without `queue: max` a third run would cancel the second. The update test before a release spends
+# nothing, unless `only` names other steps.
 concurrency:
-  group: ${{ inputs.manifest && format('macos-update-{0}', github.run_id) || 'macos-qa-testnet-fixture' }}
+  group: ${{ inputs.manifest && !inputs.only && format('macos-update-{0}', github.run_id) || 'macos-qa-testnet-fixture' }}
   cancel-in-progress: false
   queue: max
 

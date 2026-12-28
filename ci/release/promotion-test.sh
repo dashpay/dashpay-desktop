@@ -319,7 +319,7 @@ signed_tests() {
 
 not_started_macos() { not_started macos-qa macOS linux-smoke Linux; }
 not_started_linux() { not_started linux-smoke Linux macos-qa macOS; }
-not_started_rules() { not_started; }
+not_started_rules() { not_started; not_started_at_the_write; }
 not_started() { # not_started [WORKFLOW SYSTEM WORKFLOW SYSTEM]: the test that waits and the other one. Without them, the rest
   local early published m w wf name owf oname st title
   early=$(early 1.0.1) published=$(sum "$work/1.0.1/dist/SHA256SUMS")
@@ -368,6 +368,20 @@ not_started() { # not_started [WORKFLOW SYSTEM WORKFLOW SYSTEM]: the test that w
   check "not started: so must the Windows start test" 'refused "Windows start test: no green run for these files (newest: queued null 60)"'
   good; gate v1.0.1
   check "not started: with everything green the record says nothing of it" '[[ $rc -eq 0 ]] && ! grep -q "not run yet" "$work/record.md" "$work/out"'
+}
+
+not_started_at_the_write() {
+  # The open test starts, fails or passes after the gate's look, right before the last one of promote.sh.
+  local m at to
+  m=$(sum "$work/1.0.1/feed/stable-update.json")
+  opened() { good; without macos-qa.yml "from v1.0.0"; app_run macos-qa.yml "macOS update test before release from v1.0.0 to v1.0.1, update manifest $m" success 60; set_state '.runs["macos-qa.yml"] |= map(if .id == 60 then .status = "queued" | .conclusion = null | .run_attempt = 1 else . end)'; }
+  opened; MEANWHILE_CALL=0 promote v1.0.1; at=$(($(cat "$FAKE/write-call") - 2))
+  check "not started: the version is promoted, and its page says so" '[[ $rc -eq 0 && $(latest) == v1.0.1 ]] && rel v1.0.1 .body | grep -q "^| macOS update test from v1.0.0 | \*\*had not run yet\*\*"'
+  for to in 'in_progress null' 'completed "failure"' 'completed "success"'; do
+    opened; printf '%s\n' "jq '.runs[\"macos-qa.yml\"] |= map(if .id == 60 then .status = \"${to% *}\" | .conclusion = ${to#* } else . end)' '$FAKE/state.json' > '$FAKE/s' && mv '$FAKE/s' '$FAKE/state.json'" > "$FAKE/meanwhile"
+    MEANWHILE_CALL=$at promote v1.0.1
+    check "not started: when it is $to right before the promotion's write, nothing is written" 'refused "had not started, and did while the gate ran; run this again" && [[ -e "$FAKE/meanwhile-done" && $(latest) == v1.0.0 && $(state .writes) -eq 14 ]]'
+  done
 }
 
 plan_from_build() {
