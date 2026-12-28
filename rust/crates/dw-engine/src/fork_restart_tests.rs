@@ -182,6 +182,51 @@ fn a_mark_whose_block_the_header_chain_holds_goes_and_the_change_counts() {
     fx.assert_change_counted("a restart");
 }
 
+/// The balance is right at a start once the headers are synced, without another block.
+#[test]
+fn the_balance_is_right_once_the_headers_are_synced() {
+    for waits in [true, false] {
+        let fx = forked_out();
+        let block = fx.block().expect("the payment is mined");
+        let barriers = Arc::new((std::sync::Barrier::new(2), std::sync::Barrier::new(2)));
+        if waits {
+            let live = fx.session.live().unwrap();
+            *live.store.hold_store.lock().unwrap() =
+                Some((Box::new(|c| c.core.is_some()), Arc::clone(&barriers)));
+            mined(&fx.engine, &fx.session, fx.id, TIP + 2, vec![foreign()]);
+            barriers.0.wait();
+        }
+        fx.truncate(TIP);
+        if !waits {
+            eventually("the payment is marked", || fx.marked());
+        }
+        mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![fx.p.clone()]);
+        assert_eq!(fx.block(), Some(block), "in a block");
+        if waits {
+            barriers.1.wait();
+            eventually("the payment is marked", || fx.marked());
+        } else {
+            eventually("the mark goes", || !fx.marked());
+        }
+        let fx = fx.reopen();
+        if waits {
+            fx.assert_change_withheld("before the start of dash-spv");
+        }
+        super::own_spend_disk_tests::header_chain(&fx.session, &[(TIP + 1, block)]);
+        super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
+        fx.session.hub.settle_rereads();
+        if waits {
+            fx.assert_change_withheld("before");
+        }
+        super::scanned_block_tests::headers(&fx.session, dash_spv::SyncState::Synced);
+        eventually("the change counts", || fx.total() == fx.change_value());
+        eventually("the mark goes", || !fx.marked());
+        // Sending waits until the wallet's scan has caught up.
+        mined(&fx.engine, &fx.session, fx.id, TIP + 2, vec![foreign()]);
+        fx.assert_change_counted("after");
+    }
+}
+
 /// The marks do not read at a load: every record in a block above the
 /// ChainLock is withheld until the header chain holds its block.
 #[test]
