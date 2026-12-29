@@ -767,9 +767,6 @@ export class TransferModel extends Model {
   private mixingView: object | null = null;
   /** The text Max last filled on each route, while Max holds there. */
   readonly maxText: Partial<Record<AmountRouteId, string>> = {};
-  /** The text Max last filled on each route until the user edits the amount: discreet mode masks it while the field
-   * still holds it, even once Max no longer holds (the balance it read changed). */
-  readonly maskText: Partial<Record<AmountRouteId, string>> = {};
   readonly lines: Lines;
 
   constructor(
@@ -840,14 +837,12 @@ export class TransferModel extends Model {
     return this.isMax("platformToShielded") ? { kind: "all" } : { kind: "credits", credits: String(BigInt(duffs) * CREDITS_PER_DUFF) };
   }
 
-  /** The user edited the amount on `route`: it is no longer Max's, and discreet mode shows what they type. */
+  /** The user edited the amount on `route`: it is no longer Max's. */
   edited(route: AmountRouteId) {
     this.forgetMax(route);
-    delete this.maskText[route];
   }
 
-  /** What Max would fill on `route` changed: the field's figure is an amount of its own (still masked in discreet
-   * mode until the user edits it). */
+  /** What Max would fill on `route` changed: the field's figure is an amount of its own. */
   private forgetMax(route: AmountRouteId) {
     delete this.maxText[route];
     delete this.maxAt[route];
@@ -1155,7 +1150,7 @@ export class TransferModel extends Model {
       ? await line.maxWhole(probe, this.wholeQuote[route], (q) => (route === "platformToShielded" ? Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF) : (q as ShieldQuote | PlatformFundQuote).duffs))
       : await line.max(probe, MAX_DERIVE[route] as (answer: Settled<unknown>, amount: number) => number | null, SHIELDED_MAX_QUOTES);
     if (got === null) return;
-    if (text) this.maxText[route] = this.maskText[route] = text(got);
+    if (text) this.maxText[route] = text(got);
     this.maxAt[route] = { duffs: got, basis: probe, bound };
     fill(got);
   }

@@ -24,7 +24,6 @@ import {
   shieldResultText,
   type MoveMixedFlow,
 } from "../../coinjoin/move";
-import { useMaskedAmount } from "../../coinjoin/queries";
 import { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useShieldedStatus } from "../../api/queries";
@@ -49,9 +48,8 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
   const phone = usePhoneAmount();
   useModel(flow);
   const shieldedStatus = useShieldedStatus(flow.walletId).data;
-  const masked = useMaskedAmount(network);
   const display = useDisplay(network);
-  const exact = (duffs: number) => masked ?? display.withUnit(duffs);
+  const exact = (duffs: number) => display.withUnit(duffs);
   const credits = (c: string) => exact(creditsToDuffs(c));
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;

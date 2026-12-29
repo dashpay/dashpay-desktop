@@ -4,7 +4,6 @@
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
-import { useUi } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
 import { TransferOutcome } from "../components/TransferOutcome";
@@ -45,10 +44,9 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
   useT();
   useModel(flow);
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
   const addresses = usePlatformAddresses(walletId).data;
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
   const credits = (c: string | bigint) => amount(creditsToDuffs(String(c)));
   const { step, quote: q } = flow;
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);

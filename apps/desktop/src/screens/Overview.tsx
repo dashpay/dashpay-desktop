@@ -112,11 +112,12 @@ function useBalanceTooltip() {
 }
 
 /** `amount` null: the read failed, shown as "—" with no unit; `undefined`: still being read. */
-function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount, unitName, testId, fiat, onOpen, action, icon, syncing = false, syncMark, provisional = false, masked }: { title: string; description: string; subtitle: string; detail: string; hoveredId: string | null; amount: string | null | undefined; unitName: string; testId: string; fiat: ReactNode; onOpen: () => void; action?: ReactNode; icon: VectorName; syncing?: boolean; syncMark?: string; provisional?: boolean; masked?: { hidden: boolean; amount: string | null | undefined; subtitle: string } }) {
+function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount, unitName, testId, fiat, onOpen, action, icon, syncing = false, syncMark, provisional = false, masked }: { title: string; description: string; subtitle: string; detail: string; hoveredId: string | null; amount: string | null | undefined; unitName: string; testId: string; fiat: ReactNode; onOpen?: () => void; action?: ReactNode; icon: VectorName; syncing?: boolean; syncMark?: string; provisional?: boolean; masked?: { hidden: boolean; amount: string | null | undefined; subtitle: string } }) {
   const tr = useT();
   const detailId = useId();
   const [dismissed, setDismissed] = useState(false);
   const hovered = !!detail && hoveredId === detailId;
+  const interactive = onOpen !== undefined;
   useEffect(() => {
     if (!hovered) return;
     const dismiss = (event: KeyboardEvent) => {
@@ -144,13 +145,14 @@ function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount
     <div
       className="breakdown-cell"
       data-testid={testId}
-      role="button"
-      aria-description={description}
-      aria-describedby={detail ? detailId : undefined}
+      role={interactive ? "button" : undefined}
+      aria-description={interactive ? description : undefined}
+      aria-describedby={interactive && detail ? detailId : undefined}
       data-hovered={hovered || undefined}
-      tabIndex={0}
-      onClick={onOpen}
+      tabIndex={interactive ? 0 : undefined}
+      onClick={interactive ? onOpen : undefined}
       onKeyDown={(e) => {
+        if (!onOpen) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpen();
@@ -160,8 +162,8 @@ function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount
       data-dismissed={dismissed || undefined}
       data-syncing={syncing || undefined}
       data-provisional={provisional || undefined}
-      onFocus={() => setDismissed(false)}
-      onPointerEnter={() => setDismissed(false)}
+      onFocus={interactive ? () => setDismissed(false) : undefined}
+      onPointerEnter={interactive ? () => setDismissed(false) : undefined}
     >
       <VectorIcon name={icon} size={22} className="compact-only breakdown-icon" />
       <span className="breakdown-title">
@@ -396,13 +398,20 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
   const roomLeft = band ? band.room : 0;
   const fiat = useFiat();
   const [infoPool, setInfoPool] = useState<"core" | "mixing" | "mixed" | "shielded" | "platform" | null>(null);
+  useEffect(() => {
+    if (discreet) setInfoPool(null);
+  }, [discreet]);
   const info = infoPool ? POOL_INFO[infoPool] : null;
   const asked = useUi((s) => s.poolSheet);
   useEffect(() => {
     if (asked === null) return;
+    if (discreet) {
+      ui.set({ poolSheet: null });
+      return;
+    }
     setInfoPool(asked);
     ui.set({ poolSheet: null });
-  }, [asked]);
+  }, [asked, discreet]);
   const syncLine = heroSyncLine(balances, hero) || (provisional ? HERO_SYNC.syncing : "");
   // A row's caption and the details behind it, in `f`'s amounts: Home's short ones, or the sheet's exact ones.
   const describe = (pool: Pool, f: (duffs: number) => string, hide = hideCaptions) => {
@@ -604,7 +613,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                   provisional={reread && !uncounted}
                   fiat={part && part.duffs > 0 && <FiatLine fiat={fiat} duffs={part.duffs} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} />}
                   masked={fades ? { hidden: discreet, amount: figureOf(true), subtitle: captionOf(true) } : undefined}
-                  onOpen={() => setInfoPool(row.pool)}
+                  onOpen={discreet ? undefined : () => setInfoPool(row.pool)}
                   action={row.pool === "mixing" && resume.resume ? <ResumeTileAction r={resume} onRefused={() => setInfoPool("mixing")} /> : undefined}
                 />
               </Fragment>
@@ -623,7 +632,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
         </div>
       )}
       {held && balances && <HeldLine text={held} unitName={unit} walletId={walletId} awaiting={balances.heldAwaiting} />}
-      {infoPool && info && (
+      {!discreet && infoPool && info && (
         <Sheet title={home && shown.phone ? tr("home.poolInfo.balances") : info.title} width="small" testId="balance-info-sheet" slideOut onClose={() => setInfoPool(null)}>
           {home && shown.phone && <ExactBalances {...exactBalances(infoPool)} />}
           {home && !shown.phone && (

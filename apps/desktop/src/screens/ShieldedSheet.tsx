@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { NetworkInfo, ShieldedStatus, ShieldQuote } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
 import { keys, latestSyncRead, SHIELDED_SCAN_POLL_MS, shieldedDuffs, useBackend, useShieldedBind, useRereadWhenBound, useShieldedEstimate, useShieldedQuote, useShieldedSyncInfo, type ShieldedQuoteView } from "../api/queries";
-import { ui, useUi } from "../app/ui";
+import { ui } from "../app/ui";
 import { useCompact } from "../app/layout";
 import { DashButton } from "../components/basics";
 import { MoveSteps } from "../components/MoveSteps";
@@ -31,12 +31,10 @@ import { FinishReview } from "./pay/FinishReview";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
-/** Formats for the sheet: Dash in the display unit to the duff (UX-SPEC §5.2, as Pay's sheets), masked in
- * discreet mode. Home's lines pass `brief`. */
+/** Formats for transaction figures in the sheet. Home's balance lines pass `brief` separately. */
 export function useFormats(network: NetworkInfo, style: "exact" | "brief" = "exact") {
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
-  const duffs = (d: number) => (discreet ? shown.masked() : `${shown[style](d)} ${shown.name}`);
+  const duffs = (d: number) => `${shown[style](d)} ${shown.name}`;
   return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 

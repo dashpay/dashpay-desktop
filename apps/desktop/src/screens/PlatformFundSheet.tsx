@@ -6,7 +6,6 @@ import { useId, useRef } from "react";
 import type { NetworkInfo, PendingPlatformFund, PlatformFundQuote } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, fundAmount } from "../api/pending";
 import { usePendingPlatformFunds, usePlatformActivity, usePlatformAddresses, usePlatformFundQuote } from "../api/queries";
-import { useUi } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { MoveSteps } from "../components/MoveSteps";
 import { TransferOutcome } from "../components/TransferOutcome";
@@ -21,11 +20,10 @@ import { coreMaxNotes } from "../transfer/model";
 import { namedElsewhere } from "../tools/grant";
 import { platformHoldText } from "../api/platformHold";
 
-/** Formats for the sheet: Dash in the display unit to the duff, masked in discreet mode. */
+/** Formats for the sheet: transaction figures stay readable in discreet mode. */
 function useFormats(network: NetworkInfo) {
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
-  const duffs = (d: number) => (discreet ? shown.masked() : `${shown.exact(d)} ${shown.name}`);
+  const duffs = (d: number) => `${shown.exact(d)} ${shown.name}`;
   return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 

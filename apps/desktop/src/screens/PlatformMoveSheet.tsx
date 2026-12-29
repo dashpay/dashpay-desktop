@@ -5,7 +5,7 @@ import { useEffect, useId } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from "../api/queries";
-import { openActivity, useUi } from "../app/ui";
+import { openActivity } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
 import { TransferOutcome } from "../components/TransferOutcome";
@@ -136,9 +136,8 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   useModel(flow);
   const tr = useT();
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
   const credits = (c: string) => amount(creditsToDuffs(c));
   // "About" a figure: a phone's short one, not eight decimals.
   const phone = usePhoneAmount();
