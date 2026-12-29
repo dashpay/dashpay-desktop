@@ -1338,12 +1338,13 @@ fn an_arrival_after_an_unread_finish_is_told_before_the_next_payment() {
                 false => SpentRead::Consumed,
             });
             lib.sync_success.store(false, Ordering::SeqCst);
+            let grant = payment_grant(&fx.s, fx.wallet, 1, listed(&fx, &lib, at).payment_plan);
+            if !refused {
+                // The Finish notes it by itself, whatever Home said before.
+                untell(&fx, at);
+            }
             let wallet = fx.wallet;
             let outcome = run(&fx, &lib, move |s, lib| async move {
-                let status = pool::status(&*lib).await.unwrap();
-                let status = pool::marked_status(&s, wallet, &*lib, status);
-                let plan = status.await.unwrap().pending_shields[0].payment_plan;
-                let grant = payment_grant(&s, wallet, 1, plan);
                 pool::resume(&s, wallet, &*lib, &at.txid.to_string(), &grant).await
             })
             .unwrap();
