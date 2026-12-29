@@ -30,7 +30,6 @@ import {
   liveOutcome,
   offersMove,
   platformHold,
-  maxMasked,
   platformOutcomeText,
   SOURCE_COPY,
   topUpSources,
@@ -355,7 +354,7 @@ function ConfirmStep({ flow, walletId, costs, amount, discreet, inline }: { flow
 }
 
 /** T2 from Platform: the quote, the D-C3 confirm copy, Confirm & pay under the quote's grant. */
-function PlatformConfirmStep({ flow, walletId, name, amount, discreet, masked }: { flow: TopUpFlow; walletId: string; name: string; amount: (duffs: number) => string; discreet: boolean; masked: string }) {
+function PlatformConfirmStep({ flow, walletId, name, amount, discreet }: { flow: TopUpFlow; walletId: string; name: string; amount: (duffs: number) => string; discreet: boolean }) {
   const t = useT();
   const b = useBackend();
   const activity = usePlatformActivity(walletId);
@@ -377,12 +376,11 @@ function PlatformConfirmStep({ flow, walletId, name, amount, discreet, masked }:
   // Only a current answer pays: never one cached from before, one being read again, or one a
   // later read refused.
   const q = quote.isSuccess && !quote.isFetching ? quote.data : undefined;
-  const hidden = maxMasked(discreet, flow.duffs === null, masked);
-  const credits = (c: string) => hidden ?? amount(creditsToDuffs(c));
+  const credits = (c: string) => amount(creditsToDuffs(c));
   // The grant binds the claims and the fee bound (`debitCredits`): the Total says it "up to", rounded up to
   // the duff, the amount rounds down, and the fee is their difference, so the rows add up.
   const d = q ? reviewDuffs(BigInt(q.debitCredits), [BigInt(q.debitCredits) - BigInt(q.credits)], BigInt(q.credits)) : null;
-  const duffs = (v: bigint) => hidden ?? amount(Number(v));
+  const duffs = (v: bigint) => amount(Number(v));
   return (
     <>
       {moving ? (
@@ -538,7 +536,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
   const { step } = flow;
   const balance = (credits: string) => creditBalance(credits, costs, discreet, amount, shown.masked());
   // A top-up from Platform answered `pending` may since have failed by height: Activity says.
-  const fromPlatform = step === "done" && flow.platformOutcome ? platformOutcomeText(liveOutcome(flow.platformOutcome, activity.data), balance, (d) => amount(d), maxMasked(discreet, flow.duffs === null, shown.masked())) : null;
+  const fromPlatform = step === "done" && flow.platformOutcome ? platformOutcomeText(liveOutcome(flow.platformOutcome, activity.data), balance, amount) : null;
   const done = fromPlatform ?? (step === "done" && outcome ? outcomeText(outcome, balance, amount) : null);
   // Done is the only action once nothing still loading can add Finish or Move to Dash wallet beside it.
   const soleDone = !row && !fromPlatform?.move && !(finishable && pending.isPending) && !(flow.platformOutcome && activity.data === undefined);
@@ -559,7 +557,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
         <div className="move-body" data-testid="topup-body" data-step={step} data-source={flow.source} data-phase={flow.shieldedPhase ?? undefined} data-outcome={flow.platformOutcome?.state ?? outcome?.state.kind}>
           {step === "amount" && <AmountStep flow={flow} walletId={walletId} costs={costs} network={network} amount={amount} discreet={discreet} />}
           {step === "confirm" && shieldedUnshield && <ShieldedConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} />}
-          {step === "confirm" && (flow.source === "platform" || shieldedPlatform) && <PlatformConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} discreet={discreet} masked={shown.masked()} />}
+          {step === "confirm" && (flow.source === "platform" || shieldedPlatform) && <PlatformConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} discreet={discreet} />}
           {step === "confirm" && flow.source === "core" && <ConfirmStep flow={flow} walletId={walletId} costs={costs} amount={amount} discreet={discreet} inline={inline} />}
           {step === "running" && (
             <div role="status" className="topup-running">
@@ -591,7 +589,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
                   </DashButton>
                 )}
                 {row && (
-                  <DashButton variant="filledBlue" size="large" data-testid="topup-finish" arm disabled={flow.rowRunning !== null} onClick={() => void flow.finish(row, { head: t("components.pinStep.finish", { amount: discreet ? shown.masked() : `${shown.exact(row.duffs)} ${shown.name}` }), tail: "" })}>
+                  <DashButton variant="filledBlue" size="large" data-testid="topup-finish" arm disabled={flow.rowRunning !== null} onClick={() => void flow.finish(row, { head: t("components.pinStep.finish", { amount: amount(row.duffs) }), tail: "" })}>
                     {t("dashpay.topUp.shortfall.finish")}
                   </DashButton>
                 )}

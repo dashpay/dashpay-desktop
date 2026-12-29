@@ -574,6 +574,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
 }
 
 export function PendingTransfersSheet({ model, walletId, network, onClose }: { model: RecoveryModel; walletId: string; network: NetworkInfo; onClose: () => void }) {
+  const discreet = useUi((s) => s.discreet);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
   const tr = useT();
   useModel(model);
@@ -593,8 +594,9 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
     recoverOff,
     network.kind === "mainnet",
   );
+  // With balances hidden the rows don't say their amounts: a request then opens as a sheet of its own, which does.
   return (
-    <Sheet title={C.sheet.title} width="medium" testId="unfinished-sheet" grants={model.grants} onClose={onClose}>
+    <Sheet title={C.sheet.title} width="medium" testId="unfinished-sheet" grants={discreet ? undefined : model.grants} onClose={onClose}>
       {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
       {copy.intros.map((l) => (
         <p key={l.kind} className="sheet-text" data-testid="unfinished-intro-recover">

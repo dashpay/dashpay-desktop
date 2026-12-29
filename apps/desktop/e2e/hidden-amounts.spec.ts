@@ -183,6 +183,29 @@ test("recovering a restored transfer asks with its amount", async ({ page }) => 
   await expect(page.getByTestId("restore-destination")).toContainText("0.50 tDASH");
 });
 
+test("Finish in Unfinished transfers with balances hidden names the transfer in its own step", async ({ page }) => {
+  await page.addInitScript(() => {
+    let fixture: typeof window.__dwFixture;
+    Object.defineProperty(window, "__dwFixture", {
+      configurable: true,
+      get: () => fixture,
+      set: (f: NonNullable<typeof window.__dwFixture>) => {
+        const r = f.world.pending.recovery;
+        r.locks.push({ ...r.locks[0], txid: "ab".repeat(32), duffs: 25_000_000 });
+        fixture = f;
+      },
+    });
+  });
+  await openHidden(page, "paddr-recovery-restored");
+  await page.getByTestId("breakdown-platform").click();
+  await page.getByTestId("balance-info-sheet").getByTestId("unfinished-details").click();
+  const rows = page.getByTestId("unfinished-row");
+  await expect(rows.first()).toContainText(MASK);
+  await expect(page.getByTestId("unfinished-sheet")).not.toContainText(CLEAR);
+  await rows.last().getByTestId("unfinished-row-finish").click();
+  await expect(page.getByTestId("grant-sheet-summary")).toHaveText("Finish this transfer of 0.25 tDASH");
+});
+
 test("hiding balances closes an open balance that only says its figure", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));
   await page.getByTestId("breakdown-core").click();

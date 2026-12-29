@@ -202,7 +202,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(errors).toEqual([]);
   });
 
-  test(`in discreet mode Max from Platform shows no amount on Confirm (${theme})`, async ({ page }) => {
+  test(`in discreet mode Max from Platform shows what it approves on Confirm (${theme})`, async ({ page }) => {
     const errors = await openTopUp(page, theme);
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
     await page.getByTestId("topup-source-platform").click();
@@ -211,9 +211,11 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("topup-quote")).toBeVisible();
     await shot(page, theme, "platform-confirm-max-discreet");
     const amountRow = page.getByTestId("topup-quote").locator(".detail-row").first().locator(".detail-value");
-    expect((await amountRow.textContent())!.replace(/\D/g, "")).toBe("");
-    // Masked amounts; only the fee address keeps its digits.
-    await expect(page.getByTestId("topup-platform-message")).toContainText("with #.## from Platform? Up to #.## leaves it, including a fee of up to #.## from");
+    await expect(amountRow).toHaveText(/^\d[\d.]* tDASH$/);
+    const amount = (await amountRow.innerText()).trim();
+    await expect(page.getByTestId("topup-quote")).toHaveAttribute("data-step-summary", `Top up ${amount}`);
+    await expect(page.getByTestId("topup-platform-message")).toContainText(`with ${amount} from Platform?`);
+    await expect(sheet(page)).not.toContainText("#.##");
     expect(errors).toEqual([]);
   });
 
