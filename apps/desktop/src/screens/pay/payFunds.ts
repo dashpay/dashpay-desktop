@@ -144,8 +144,8 @@ const FROM_TEXT: Record<PaidFrom, () => string> = {
 export const paidByText = (from: PaidFrom | null): { detail?: string } => (from === null ? {} : { detail: FROM_TEXT[from]() });
 
 /** The same on a phone, whose row has room for the names alone. */
-export const payerNames = (from: PaidFrom | null): { detail?: string } =>
-  (from === null ? {} : { detail: (from === "both" ? (["shielded", "core"] as const) : [from]).map(sourceLabel).join(" + ") });
+export const payerNames = (from: PaidFrom | null): Pick<FromRow, "detail" | "wraps"> =>
+  (from === null ? {} : { detail: (from === "both" ? (["shielded", "core"] as const) : [from]).map(sourceLabel).join(" + "), wraps: true });
 
 /** From's tiles: the choice, Shielded and the Dash wallet (`core`, as the form shows it), or that row alone where
  * Shielded is not offered. `duffs`: the payment, once known: the choice left to the wallet says what pays it. */

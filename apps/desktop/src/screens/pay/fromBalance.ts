@@ -104,6 +104,8 @@ export interface FromRow<S extends string = PaySource> {
    * with a reason holds Review and says it. */
   reason: string | null;
   detail?: string;
+  /** A phone's row takes a second line for a long `detail` instead of cutting it. */
+  wraps?: boolean;
   /** What is in CoinJoin ("2.22 in CoinJoin"): the row offers the action that frees it beside it. */
   freeable?: string;
   /** The Transfer move that comes first when this source pays the recipient through another balance. */
