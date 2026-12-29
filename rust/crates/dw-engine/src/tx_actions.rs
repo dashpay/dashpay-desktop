@@ -1117,7 +1117,7 @@ fn parse_inputs(value: &str) -> BTreeMap<OutPoint, (u64, String)> {
 /// What a sent mark holds: the wallet's coins the app signed, and the
 /// signed transaction ([`SENT_TX_PREFIX`]), which a mark an earlier build
 /// wrote lacks. `kept`: a transaction is stored for it, read or not.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SentMark {
     pub coins: BTreeSet<OutPoint>,
     pub tx: Option<Transaction>,
@@ -1971,6 +1971,14 @@ struct Facts {
     chain_locked: bool,
     instant_locked: bool,
     uncertain_fork: bool,
+    /// [`crate::history::WalletHistory::claims_are_over`].
+    claims_over: bool,
+    /// Listed out of a block for a fork's mark, in a block of the stored
+    /// chain ([`NetworkSession::in_a_stored_block`]).
+    in_a_stored_block: bool,
+    /// Its blocks are being scanned again
+    /// ([`NetworkSession::awaiting_their_scan`]).
+    awaits_its_scan: bool,
     /// [`chainlock_beaten`]: a block under the wallet's ChainLock spends
     /// one of its inputs.
     chainlock_beaten: bool,
@@ -3126,6 +3134,9 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         chain_locked: status.chain_locked,
         instant_locked,
         uncertain_fork: false,
+        claims_over: false,
+        in_a_stored_block: false,
+        awaits_its_scan: false,
         chainlock_beaten: instant_locked
             && depth == 0
             && !proof.blocked.contains(&entry.tx.txid())
@@ -3156,6 +3167,15 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     }
 }
 
+/// Whether Abandon is offered: also where its claims are over, as its refusal says that a
+/// restart comes first.
+fn offers_abandon(f: &Facts) -> bool {
+    match f.abandon_refusal() {
+        Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
+        refusal => refusal.is_none(),
+    }
+}
+
 impl Facts {
     /// dash-qt Abandon enablement. "In a mempool" cannot be known on SPV
     /// and does not refuse, except for an asset unlock its block may still
@@ -3164,11 +3184,11 @@ impl Facts {
     fn abandon_refusal(&self) -> Option<TxActionRefusal> {
         if self.abandoned {
             Some(TxActionRefusal::AlreadyAbandoned)
-        } else if self.depth > 0 || self.chain_locked {
+        } else if self.depth > 0 || self.chain_locked || self.in_a_stored_block {
             Some(TxActionRefusal::Confirmed)
         } else if self.instant_locked && !self.chainlock_beaten {
             Some(TxActionRefusal::InstantLocked)
-        } else if self.uncertain_fork {
+        } else if self.uncertain_fork || self.claims_over {
             Some(TxActionRefusal::RescanFirst)
         } else if self.settled_descendant {
             Some(TxActionRefusal::SettledDescendant)
@@ -3187,7 +3207,7 @@ impl Facts {
     fn resend_refusal(&self) -> Option<TxActionRefusal> {
         if self.abandoned || self.abandon_marked {
             Some(TxActionRefusal::AlreadyAbandoned)
-        } else if self.depth > 0 || self.chain_locked {
+        } else if self.depth > 0 || self.chain_locked || self.in_a_stored_block {
             Some(TxActionRefusal::Confirmed)
         } else if self.coinbase {
             Some(TxActionRefusal::Coinbase)
@@ -3208,6 +3228,7 @@ impl Facts {
 pub(crate) enum ActivityRefusal {
     SpvNotRunning,
     NoPeers,
+    AwaitsItsScan,
     Tx(TxActionRefusal),
 }
 
@@ -3216,6 +3237,7 @@ impl From<ActivityRefusal> for EngineError {
         match r {
             ActivityRefusal::SpvNotRunning => EngineError::SpvNotRunning,
             ActivityRefusal::NoPeers => EngineError::NoPeers,
+            ActivityRefusal::AwaitsItsScan => EngineError::RescanInProgress,
             ActivityRefusal::Tx(r) => EngineError::TxActionRefused(r),
         }
     }
@@ -3227,7 +3249,8 @@ fn activity_abandon_refusal(spv_running: bool, f: &Facts) -> Option<ActivityRefu
     if !spv_running {
         return Some(ActivityRefusal::SpvNotRunning);
     }
-    f.abandon_refusal().map(ActivityRefusal::Tx)
+    (f.abandon_refusal().map(ActivityRefusal::Tx))
+        .or(f.awaits_its_scan.then_some(ActivityRefusal::AwaitsItsScan))
 }
 
 /// [`NetworkSession::resend_transaction`]'s refusal, in its order: dash-qt's
@@ -3235,6 +3258,9 @@ fn activity_abandon_refusal(spv_running: bool, f: &Facts) -> Option<ActivityRefu
 fn activity_resend_refusal(f: &Facts, spv_running: bool, peers: u32) -> Option<ActivityRefusal> {
     if let Some(r) = f.resend_refusal() {
         return Some(ActivityRefusal::Tx(r));
+    }
+    if f.awaits_its_scan {
+        return Some(ActivityRefusal::AwaitsItsScan);
     }
     if !spv_running {
         return Some(ActivityRefusal::SpvNotRunning);
@@ -3291,10 +3317,12 @@ impl NetworkSession {
             })
             .await?
             .ok_or_else(|| EngineError::TxNotFound(txid.to_string()))?;
-        f.uncertain_fork = self
-            .hub
-            .history
-            .read_wallet(&wallet, |h| h.uncertain_fork_spends.contains_key(&txid));
+        (f.uncertain_fork, f.claims_over) = self.hub.history.read_wallet(&wallet, |h| {
+            let uncertain = h.uncertain_fork_spends.contains_key(&txid);
+            (uncertain, h.claims_are_over(&txid))
+        });
+        f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
+        f.awaits_its_scan = self.awaiting_their_scan(wallet).await?.contains(&txid);
         if offer {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
@@ -3569,8 +3597,8 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: f.abandon_refusal().is_none(),
-                can_resend: (f.resend_refusal().is_none()
+                can_abandon: offers_abandon(&f) && !f.awaits_its_scan,
+                can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,
                 dust_locked_outputs,
@@ -3767,6 +3795,14 @@ impl NetworkSession {
             funding_gates.push(self.asset_lock_gate(wallet, *txid).write_owned().await);
         }
         let proof = self.root_proof(manager, wallet, root).await;
+        // What a dead payment is dropped with can be in no block.
+        let (awaited, in_a_block) = match dead_drop {
+            Some(_) => (BTreeSet::new(), Vec::new()),
+            None => (
+                self.awaiting_their_scan(wallet).await?,
+                self.in_a_stored_block(wallet).await,
+            ),
+        };
         let _gate = self.abandon_gate(wallet).write_owned().await;
         // Planned on a copy under the lock that applies it, so the replay
         // record stored before it covers what is abandoned; held until the
@@ -3840,6 +3876,13 @@ impl NetworkSession {
                     &settled,
                 )
                 .await?;
+            let taken_along = |t: &Txid| *t == root || planned.contains(t);
+            if awaited.iter().any(taken_along) {
+                return Err(EngineError::RescanInProgress);
+            }
+            if in_a_block.iter().any(taken_along) {
+                return Err(EngineError::TxActionRefused(TxActionRefusal::Confirmed));
+            }
             // Repair's abandon of its own locks takes nothing else: no
             // descendant, and no dead parent.
             if !own.is_empty() && (!links.is_empty() || planned.iter().any(|t| !own.contains(t))) {
@@ -5998,7 +6041,7 @@ impl NetworkSession {
         let uncertain = self.hub.history.read_wallet(&wallet, |h| {
             std::iter::once(&root)
                 .chain(&planned)
-                .any(|t| h.uncertain_fork_spends.contains_key(t))
+                .any(|t| h.uncertain_fork_spends.contains_key(t) || h.claims_are_over(t))
         });
         if uncertain {
             return Err(EngineError::TxActionRefused(TxActionRefusal::RescanFirst));
@@ -7066,10 +7109,13 @@ impl NetworkSession {
             let (mut dropped, mut unreadable) = (0u32, None);
             for (id, sent) in marked {
                 let proof = this.chain_proof(&manager, id).await;
+                let mut in_a_block = this.awaiting_their_scan(id).await?;
+                in_a_block.extend(this.in_a_stored_block(id).await);
                 let candidates: Vec<Txid> = this
                     .with_view(&manager, id, |view| {
                         view.history
                             .iter()
+                            .filter(|(t, _)| !in_a_block.contains(*t))
                             .filter(|(_, e)| facts(e, view, &proof).abandon_refusal().is_none())
                             .map(|(t, _)| *t)
                             .collect()
@@ -7105,8 +7151,9 @@ impl NetworkSession {
                         )) => {
                             unreadable = Some(refusal);
                         }
-                        // Settled meanwhile: nothing to drop.
-                        Err(EngineError::TxActionRefused(_)) => {}
+                        // Settled meanwhile, or taken with one whose blocks
+                        // are scanned again: nothing to drop.
+                        Err(EngineError::TxActionRefused(_) | EngineError::RescanInProgress) => {}
                         Err(e) => {
                             failed = Some(e);
                             break;
@@ -7159,7 +7206,7 @@ impl NetworkSession {
                         )) => {
                             unreadable = Some(refusal);
                         }
-                        Err(EngineError::TxActionRefused(_)) => {}
+                        Err(EngineError::TxActionRefused(_) | EngineError::RescanInProgress) => {}
                         Err(e) => {
                             failed = Some(e);
                             break;
@@ -7928,6 +7975,9 @@ mod tests {
             chain_locked: false,
             instant_locked: false,
             uncertain_fork: false,
+            claims_over: false,
+            in_a_stored_block: false,
+            awaits_its_scan: false,
             chainlock_beaten: false,
             settled_descendant: false,
             coinbase: false,

@@ -348,6 +348,7 @@ export const PHONE_CASES: Record<string, (w: Where) => Promise<void>> = {
     await open(w, "two-wallets", "&unlock=passphrase");
     await nameWallet(w.page, 0, LONG_WALLET);
     await fromMore(w.page, "settings-backups");
+    await w.page.getByTestId("settings-backup-wallet").filter({ hasText: LONG_WALLET }).waitFor();
     await lineFits(w.page, "chosen wallet", '[data-testid="settings-backup-wallet"] > .ph-item-value', LONG_WALLET);
   },
 

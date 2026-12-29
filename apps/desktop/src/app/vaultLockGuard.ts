@@ -311,6 +311,7 @@ export function startVaultLockGuard(
 
   const unlistenShell = backend.onShellEvent((event) => {
     if (disposed) return;
+    if (event.kind === "syncWait") void client.invalidateQueries({ queryKey: keys.syncWait });
     if (event.kind === "awake") noteScreenAwake((awake = event.on));
     if (event.kind === "presence") inFront = event.state === "front";
     if (event.kind === "awake" || event.kind === "presence") syncAutoLock();

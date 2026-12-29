@@ -7,6 +7,8 @@ export const pay = {
     late: "The wallet is taking longer than usual to start. Nothing was paid. You can wait here or try again later.",
     checking: "The wallet is checking its stored blocks. This can take a few minutes. You can send this payment after that.",
     stopped: "Syncing has stopped, so this payment can't be sent. Nothing was paid.",
+    /** A phone's sync waits for Wi-Fi, or is about to once another payment is sent. `pay.sync.wifi` follows. */
+    onHold: "Syncing waits for Wi-Fi, so this payment can't be sent. Nothing was paid.",
     /** The wallet gave no answer whether it syncs. In the review it goes once there is one. */
     unread: "Can't check right now whether the wallet is syncing. Nothing was paid. Try again in a moment.",
     /** The sync stopped once Dash was moved for the payment, and before the payment itself was sent. */
@@ -15,6 +17,8 @@ export const pay = {
     movedUnknown: "Nothing was paid. The Dash for this payment may be on its way to your Dash wallet. If it is, it shows once the sync runs. Look there before you pay again. If it is there, pay from your Dash wallet.",
     /** Follows each text about a stopped sync, as a sentence of its own. */
     restart: "To start the sync again, restart the app.",
+    /** In its place where the sync waits for Wi-Fi. `{now}`: the button on Home that syncs over mobile data, "Download now". */
+    wifi: "To sync again, connect to Wi-Fi, or choose {now} on Home.",
   },
   notSelectable: {
     reserved: "Reserved by a payment in progress",
@@ -190,6 +194,47 @@ export const pay = {
     clearAll: "Clear all",
     platform: "A Dash Platform address can't be added to a payment. Send to it on its own.",
     shielded: "A shielded address can't be one of several recipients. Send to it on its own.",
+  },
+  /** An earlier payment from the Dash wallet to the same person's Shielded address, with no result yet. */
+  earlier: {
+    /** While the network is asked about it. */
+    checking: "Checking your earlier payment…",
+    /** Its Dash was used and nothing shows that it arrived. Never say that it failed: only they can tell. */
+    ask: "Did {name} get your earlier payment of {amount}? The app can't tell, so ask them first. If they did, paying again pays them twice.",
+    askAddress: "Did your earlier payment of {amount} to this address arrive? The app can't tell, so ask the recipient first. If it did, paying again pays them twice.",
+    askNoAmount: "Did {name} get your earlier payment? The app can't tell, so ask them first. If they did, paying again pays them twice.",
+    askAddressNoAmount: "Did your earlier payment to this address arrive? The app can't tell, so ask the recipient first. If it did, paying again pays them twice.",
+    arrived: "It arrived",
+    notArrived: "It didn't arrive",
+    /** In the payment's details and the transfers, once answered; `change` opens the two answers again. */
+    saidArrived: "You said it arrived.",
+    saidNotArrived: "You said it didn't arrive.",
+    change: "Change answer",
+    /** The answer was not needed: its arrival showed meanwhile. */
+    shown: "Your earlier payment of {amount} arrived.",
+    /** The user had said it didn't. */
+    arrivedAfterAll: "Your earlier payment arrived after all, so this one wasn't sent.",
+    unchecked: "Couldn't check the earlier payment just now. Try again.",
+    /** It may still go through, and only finishing it ends the wait. */
+    finish: "Your earlier payment of {amount} to {name} may still go through. Finish it before you pay them again.",
+    finishGo: "Finish payment",
+    syncing: "The wallet is still syncing, so it can't check your earlier payment to {name} yet. Try again once it has finished.",
+    /** It may still go through, and the user may pay all the same. Titled "An earlier payment may still go through". */
+    warn: "Your earlier payment of {amount} to {name} may still go through. If you pay again, they could get both.",
+    warnAddress: "Your earlier payment of {amount} to this address may still go through. If you pay again, the recipient could get both.",
+    warnNoAmount: "An earlier payment to {name} may still go through. If you pay again, they could get both.",
+    warnAddressNoAmount: "An earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+    warnSeveral: {
+      one: "Your earlier payment to {name} may still go through. If you pay again, they could get both.",
+      other: "Your {count} earlier payments to {name} may still go through. If you pay again, they could get all of them.",
+    },
+    warnSeveralAddress: {
+      one: "Your earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+      other: "Your {count} earlier payments to this address may still go through. If you pay again, the recipient could get all of them.",
+    },
+    /** The engine refused the new payment, the approval not used: what it found of an earlier one to them. */
+    reviewAgain: "An earlier payment may still go through. Review this payment again before sending.",
+    unconfirmedAgain: "The app can't tell if an earlier payment arrived. Review this payment again before sending.",
   },
   duplicate: {
     title: "Duplicate address",
@@ -369,6 +414,10 @@ export const pay = {
     unmixedSome: "Some of these coins aren't mixed, so this payment can be traced. To pay privately, choose Fully mixed funds only.",
     /** A normal payment that also spends fully mixed coins (funds review P1). */
     fullyMixed: "This payment also spends fully mixed coins.",
+    /** Its Dash left the Shielded balance for an earlier payment that wasn't sent. */
+    waitsForMoved: "Waits for Dash on its way from your Shielded balance.",
+    /** The same as a small line under the balance in a window's Using row: "Shielded balance". */
+    usingWaits: "Waits for Dash still on its way",
     checkingPolicy: "Checking the payment settings",
     passphrase: "Passphrase",
     wait: "Too many attempts. Try again in {secs} s.",
@@ -398,6 +447,8 @@ export const pay = {
     shielded: "Comes from your Shielded balance.",
     core: "Comes from your Dash wallet.",
     both: "Comes from your Shielded balance and Dash wallet.",
+    /** Dash may have moved for an earlier payment that was not sent; the wallet could not read whether it did. */
+    unchecked: "The wallet couldn't check whether Dash already moved for an earlier payment, so nothing was moved or paid now. Try again.",
   },
   request: {
     title: "Payment request",

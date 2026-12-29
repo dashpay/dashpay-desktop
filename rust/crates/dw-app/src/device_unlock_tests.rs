@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use dw_vault::fault::Fault;
 use serde_json::{Value, json};
 use tauri::Manager;
 
@@ -474,19 +475,87 @@ fn a_device_secret_the_vault_refuses_unmarked_is_kept() {
     assert_eq!(*store.entries.lock().unwrap(), kept_entries);
 }
 
+/// The next passphrase change lands without holding, and the old vault file goes back for good.
+pub(crate) const UNDONE: [Fault; 3] = [Fault::DirSync; 3];
+/// It lands, and the disk takes nothing more: after a restart the new way opens the wallet.
+pub(crate) const UNCLEAR_NEW: [Fault; 6] = [
+    Fault::DirSync,
+    Fault::Move,
+    Fault::Move,
+    Fault::Move,
+    Fault::Move,
+    Fault::Move,
+];
+/// The old file goes back, but no folder sync holds: after a restart the old way opens it.
+pub(crate) const UNCLEAR_OLD: [Fault; 6] = [Fault::DirSync; 6];
+
+pub(crate) fn fail_vault_writes(vault: &std::path::Path, faults: &[Fault]) {
+    for fault in faults {
+        dw_vault::fault::arm(vault, *fault);
+    }
+}
+
+/// After a restart the user tries what the app asks for: the device lock. Only where the passphrase is in
+/// force does that lead to it.
+#[test]
+fn add_passphrase_that_fails_leaves_a_way_in_after_a_restart() {
+    for (faults, code, device_opens) in [
+        (&UNDONE[..], "storage", true),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", true),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", false),
+    ] {
+        let store = FakeStore::new();
+        let (demo, _, _) = protected(&store);
+        unlock_device(&demo).unwrap();
+        let entries = store.entries.lock().unwrap().clone();
+        fail_vault_writes(&data_dir(&demo).join(dw_vault::VAULT_DIR), faults);
+        demo.err(
+            "add_passphrase",
+            json!({ "newPassphrase": "stronger", "prompt": prompt() }),
+            code,
+        );
+        assert_eq!(*store.entries.lock().unwrap(), entries, "{faults:?}");
+        demo.ok("close_network", json!({}));
+        demo.open();
+        if device_opens {
+            assert_eq!(unlock_device(&demo).expect("device")["state"], "unlocked");
+            assert!(index(&demo).unwrap().get("superseding").is_none());
+        } else {
+            let e = unlock_device(&demo).expect_err("the passphrase is in force");
+            assert_eq!(e["code"], "app.device_unlock_not_protected", "{e}");
+            let status = demo.ok("unlock", json!({ "passphrase": "stronger" }));
+            assert_eq!(status["state"], "unlocked");
+        }
+    }
+}
+
+/// Nothing changed, so the same change works at once, without a restart.
+#[test]
+fn add_passphrase_that_was_undone_can_be_tried_again() {
+    let store = FakeStore::new();
+    let (demo, _, _) = protected(&store);
+    unlock_device(&demo).unwrap();
+    fail_vault_writes(&data_dir(&demo).join(dw_vault::VAULT_DIR), &UNDONE);
+    let args = json!({ "newPassphrase": "stronger", "prompt": prompt() });
+    demo.err("add_passphrase", args.clone(), "storage");
+    demo.ok("add_passphrase", args);
+    demo.ok("lock", json!({}));
+    assert_eq!(
+        demo.ok("unlock", json!({ "passphrase": "stronger" }))["state"],
+        "unlocked"
+    );
+}
+
 #[test]
 fn add_passphrase_marks_its_slot_before_the_vault_changes() {
     let store = FakeStore::new();
     let (demo, _, _) = protected(&store);
     unlock_device(&demo).unwrap();
-    dw_vault::fault::arm(
-        &data_dir(&demo).join(dw_vault::VAULT_DIR),
-        dw_vault::fault::Fault::DirSync,
-    );
+    fail_vault_writes(&data_dir(&demo).join(dw_vault::VAULT_DIR), &UNCLEAR_NEW);
     demo.err(
         "add_passphrase",
         json!({ "newPassphrase": "stronger", "prompt": prompt() }),
-        "storage",
+        "vault.change_unclear",
     );
     assert_eq!(index(&demo).unwrap()["superseding"], true);
     // This session still holds the old passphrase: its unlock proves nothing about the file.

@@ -163,6 +163,8 @@ objc2 = "0.6"
 libc = "0.2"
 
 [dev-dependencies]
+# A paused clock for the tests of the sync's owner (sync_owner/tests.rs).
+tokio = { workspace = true, features = ["test-util"] }
 # Test certificate chains and http to a loopback stub (api/bip70_tests.rs).
 dw-bip70 = { workspace = true, features = ["test-support"] }
 # PK-03: a throwaway key pair made at test time signs the test feed entries.

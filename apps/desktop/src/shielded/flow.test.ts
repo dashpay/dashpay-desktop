@@ -8,6 +8,10 @@ import type { ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpe
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { handOverEstimate, keys, latestSyncRead, moveRefreshEndedAt, takenRead } from "../api/queries";
 import { QueryClient } from "@tanstack/react-query";
+import type { Backend } from "../api/backend";
+import { bridgeEvents } from "../api/events";
+import type { AppEvent } from "../api/generated/commands";
+import { lockGeneration, resetWalletGate, seedLockStatus } from "../api/lockGate";
 import { fakeVault } from "../tools/testApi";
 import { nextMillisecond } from "./testClock";
 import { moveThrough, moveView } from "./testNotes";
@@ -102,6 +106,38 @@ describe("the shielded flow", () => {
     flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
     expect(flow.displayStep).toBe("done");
     expect(flow.moveSteps.every((row) => row.state === "done")).toBe(true);
+  });
+
+  it("uses the command result when final progress was withheld across a lock", async () => {
+    resetWalletGate();
+    const { api, vault } = setup();
+    const client = new QueryClient();
+    const lockStatus = { ...await vault.api.lockStatus(), state: "unlocked" as const };
+    seedLockStatus(client, lockStatus, lockGeneration());
+    const flow = shieldedFor(api, WALLET_A);
+    let emit: (event: AppEvent) => void = () => undefined;
+    const backend = { onEvent: async (listen: typeof emit) => ((emit = listen), () => undefined) } as unknown as Backend;
+    const stop = await bridgeEvents(backend, client, "testnet");
+    try {
+      let finish!: (outcome: ShieldOutcome) => void;
+      api.shieldFromCore.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      flow.begin("add");
+      flow.next({ kind: "add", duffs: 100_000 });
+      const move = flow.run({ maxDuffs: 101_000, maxCredits: "0" });
+      await vi.waitFor(() => expect(api.shieldFromCore).toHaveBeenCalled());
+      const progressId = api.shieldFromCore.mock.calls[0][3]!;
+      emit({ kind: "moveProgress", network: "testnet", walletId: WALLET_A, progressId, stage: "platformSubmission", status: { kind: "running" } });
+      emit({ kind: "vaultLockState", network: "testnet", state: "locked" });
+      finish(APPLIED);
+      await move;
+      seedLockStatus(client, lockStatus, lockGeneration());
+      expect(flow.displayStep).toBe("checkActivity");
+      expect(flow.result).toEqual({ kind: "shield", outcome: APPLIED });
+      expect(flow.refreshingInBackground).toBe(false);
+    } finally {
+      stop();
+      resetWalletGate();
+    }
   });
 
   it("keeps a command result when the sheet closes before its settled event", async () => {

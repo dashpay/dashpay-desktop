@@ -1013,6 +1013,7 @@ impl NetworkSession {
     pub(crate) fn emit_lock_state_change(&self, before: (LockState, bool)) {
         let (state, device_unlocked) = self.vault.lock_state_with_origin();
         if (state, device_unlocked) != before {
+            self.note_lock_for_payments(state);
             if state == LockState::Unlocked && !device_unlocked {
                 self.route_note_unlock();
             }

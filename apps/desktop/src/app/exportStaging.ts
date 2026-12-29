@@ -32,8 +32,8 @@ export function onExportStagingNotice(code: StagingCode, path: string) {
 }
 
 /** The boot's read of `network`'s notices sent before the renderer listened. */
-export async function readExportStagingNotices(recent: () => Promise<RecentNotice[]>, network: string) {
-  for (const n of await recent()) {
+export function readExportStagingNotices(recent: RecentNotice[], network: string) {
+  for (const n of recent) {
     if (n.network === network && isExportStagingNotice(n.code)) onExportStagingNotice(n.code, n.detail);
   }
 }

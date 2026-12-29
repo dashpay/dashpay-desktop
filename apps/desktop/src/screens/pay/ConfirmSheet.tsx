@@ -38,12 +38,14 @@ import { feeWarningText, payFeeWarning } from "../../format/feeWarning";
 import { messageTable, t as tr, useT } from "../../i18n";
 import { exact } from "../../format/amount";
 import { swapQuoteRefused } from "../../dex/expiry";
+import type { FundedEstimate } from "../giftCards/funding";
 import { expiryText, paymentRequestRefused, requestErrorText, requestLive, requestUnconfirmed, type RequestFacts } from "./paymentRequest";
 import { Avatar } from "../contacts/Avatar";
 import { useActionToast } from "../contacts/afterAction";
 import { targetTitle } from "./CoinControl";
 import { KeepsRoom, reviewStands, type ReviewedPayee } from "./payeeName";
 import { AcceptFailed, acceptFailedText, acceptUnderLease, acceptedText, reviewNames } from "./contact";
+import { syncRefusalText } from "./paymentSync";
 import { usePaymentSyncHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
 import { ReviewedWalletPayee } from "./WalletPayeeView";
@@ -325,7 +327,7 @@ export function ConfirmSheet({
   // A payment another balance funds first also spends what that move takes.
   const funding = useMemo(() => draft.funding?.(estimate, spec) ?? null, [draft, estimate, spec]);
   // Dash still on its way pays this one: nothing sees it land while the sync is not running.
-  const { held: syncHeld, text: syncHold } = usePaymentSyncHold(funding !== null);
+  const { held: syncHeld, text: syncHold } = usePaymentSyncHold(walletId, funding !== null);
   // The payment's own part of the total: the move's cost is the other balance's, under the move's grant.
   const payTotal = total - (funding?.cost ?? 0);
   const coveredAmount = direct ? acceptAndPayValue(0, direct.grant) : funding?.grant ? acceptAndPayValue(payTotal, funding.grant) : !contact?.acceptsToo ? total : acceptQuote.isSuccess ? acceptAndPayValue(total, acceptQuote.data) : Number.MAX_SAFE_INTEGER;
@@ -907,8 +909,15 @@ export function ConfirmSheet({
     let promised = confirmed;
     let moveCost = 0;
     if (funding && grant) {
+      const waiting = pays?.kind === "draft" ? pays.draft : null;
       setFunded(true);
       try {
+        // From here until it is sent, a phone that loses its Wi-Fi goes on syncing for this payment.
+        if (waiting !== null) {
+          await b.draftWaits(waiting, true).catch((e: unknown) => {
+            throw new PayFundingRefused(syncRefusalText(e) ?? t("pay.sync.unread"));
+          });
+        }
         const fresh = await funding.run(moveGrant?.id ?? null);
         moveCost = fresh.cost;
         moved = funding.moved;
@@ -926,9 +935,10 @@ export function ConfirmSheet({
           authId = grant.id;
         }
       } catch (e) {
+        if (waiting !== null) void b.draftWaits(waiting, false).catch(() => null);
         funding.giveUp?.();
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
-        if (e instanceof PayFundingRefused) notSent(e.text, undefined, e.moved || moved !== "");
+        if (e instanceof PayFundingRefused) notSent(e.text, e.behind, e.moved || moved !== "");
         else {
           const o = paymentRefused(e);
           notSent(o.text, o.error);
@@ -1046,10 +1056,16 @@ export function ConfirmSheet({
         : t("pay.confirm.feeRateValue", { rate: exact(spec.fee.duffsPerKb, false), unit: network.unitName })}
     </DetailRow>
   );
-  const usingRow = <DetailRow label={t("pay.confirm.usingLabel")} testId="pay-confirm-using">{draft.paidFrom?.(estimate) ?? coinsText(coins)}</DetailRow>;
   // A window shows the fee and the coins with the other facts only where the user chose them.
   const feeShown = !compact && (spec.fee.kind !== "recommended" || spec.fee.targetBlocks !== DEFAULT_TARGET_BLOCKS);
   const usingShown = !compact && (coins.coins !== "any" || draft.paidFrom !== undefined);
+  const waitsForMoved = (estimate as FundedEstimate).fundedBy?.waits === true;
+  const usingRow = (
+    <DetailRow label={t("pay.confirm.usingLabel")} testId="pay-confirm-using">
+      {draft.paidFrom?.(estimate) ?? coinsText(coins)}
+      {waitsForMoved && usingShown && <span className="confirm-fiat" data-testid="pay-confirm-using-waits">{t("pay.confirm.usingWaits")}</span>}
+    </DetailRow>
+  );
   const offersUnsigned = canCreateUnsigned && !hardware;
   const unsignedInActions = offersUnsigned && (actions.unsignedFirst || walletUnknown);
   const unsignedInDetails = offersUnsigned && !unsignedInActions && !compact;
@@ -1080,7 +1096,7 @@ export function ConfirmSheet({
             </p>
           )}
         </div>
-        <dl className="detail-list card-l1" data-testid="pay-confirm-facts">
+        <dl className={`detail-list card-l1${waitsForMoved && usingShown ? " confirm-facts-close" : ""}`} data-testid="pay-confirm-facts">
           {request && <RequestRows request={request} nowMs={nowMs} />}
           {isContact(recipient) ? (
             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-contact">
@@ -1161,6 +1177,12 @@ export function ConfirmSheet({
         {estimate.waitsForIncoming && (
           <p className="fee-warning" data-testid="pay-confirm-waits">
             {t("pay.result.waits")}
+          </p>
+        )}
+        {/* In a window's Using row where it has one: a note of its own would scroll the amount out of a full review. */}
+        {waitsForMoved && !usingShown && (
+          <p className="fee-warning" data-testid="pay-confirm-waits-moved">
+            {t("pay.confirm.waitsForMoved")}
           </p>
         )}
         {fullyMixed && (

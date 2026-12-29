@@ -5,13 +5,13 @@ import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, ty
 import * as cmd from "../api/generated/commands";
 import { useUi } from "../app/ui";
 import { useServiceAgreed } from "../services/agreed";
-import type { AtmQuery, Coord, ExploreStatus, MerchantPage, MerchantQuery } from "../api/generated/types";
+import type { AtmQuery, Coord, ExploreStatus, MerchantPage, MerchantQuery, MerchantSummary } from "../api/generated/types";
 
 const exploreKeys = {
   status: (net: string) => ["explore", net, "status"] as const,
   merchants: (net: string, q: Omit<MerchantQuery, "offset"> | null) => ["explore", net, "merchants", q] as const,
   merchant: (net: string, id: string, at: Coord | null) => ["explore", net, "merchant", id, at] as const,
-  giftNames: (net: string, q: Omit<MerchantQuery, "offset" | "limit">) => ["explore", net, "giftNames", q] as const,
+  giftStores: (net: string, q: GiftStoresQuery) => ["explore", net, "giftStores", q] as const,
   atms: (net: string, q: Omit<AtmQuery, "offset">) => ["explore", net, "atms", q] as const,
   places: (net: string, text: string) => ["explore", net, "places", text] as const,
   territories: (net: string) => ["explore", net, "territories"] as const,
@@ -82,32 +82,41 @@ export function useAtms(net: string, q: AtmQuery, enabled: boolean) {
   });
 }
 
-/** How many gift card merchants a query may list before the names stop being read up front. */
-const GIFT_NAMES_MAX = 1000;
-const GIFT_NAMES_PAGE = 50;
+/** How many gift card merchants a query may list before they stop being read up front. */
+const GIFT_STORES_MAX = 1000;
+const GIFT_STORES_PAGE = 50;
 
-/** The names of every merchant sold by gift card that a merchant query finds, all pages, so Stores
- * knows from its first page which provider merchants the directory lists; `null` past
- * `GIFT_NAMES_MAX` (or while reading). */
-export function useGiftCardNames(net: string, q: MerchantQuery, enabled: boolean) {
-  // Sorted by name the place changes nothing (Nearby, which needs it, lists no provider rows).
-  const key: Omit<MerchantQuery, "offset" | "limit"> = { text: q.text, scope: q.scope, payment: "giftCard", at: null, radiusKm: null, bounds: null, territory: q.territory, sort: "name" };
+type GiftStoresQuery = Omit<MerchantQuery, "offset" | "limit">;
+
+/** Whether `a`'s stores may stand in while `b`'s are read: the same places, for another search. A new
+ * place to measure from changes which stores there are only in Nearby. */
+export function sameGiftStorePlaces(a: GiftStoresQuery, b: GiftStoresQuery): boolean {
+  const places = (q: GiftStoresQuery) => JSON.stringify([q.scope, q.radiusKm, q.bounds ?? null, q.territory, q.scope === "nearby" ? q.at : null]);
+  return places(a) === places(b);
+}
+
+/** Every merchant sold by gift card that a merchant query finds, all pages, by name, so Stores knows
+ * from its first page which provider merchants the directory lists and where a favorite on a later
+ * page is; `null` past `GIFT_STORES_MAX` (or while reading). */
+export function useGiftCardStores(net: string, q: MerchantQuery, enabled: boolean) {
+  const { offset: _offset, limit: _limit, ...rest } = q;
+  const key: GiftStoresQuery = { ...rest, payment: "giftCard", sort: "name" };
   return useQuery({
     ...LOCAL,
-    queryKey: exploreKeys.giftNames(net, key),
-    queryFn: async (): Promise<string[] | null> => {
-      const names: string[] = [];
-      for (let offset = 0; ; offset += GIFT_NAMES_PAGE) {
-        const page = await cmd.exploreMerchants({ ...key, offset, limit: GIFT_NAMES_PAGE });
-        if (page.total > GIFT_NAMES_MAX) return null;
-        names.push(...page.items.map((m) => m.name));
-        if (page.items.length === 0 || offset + page.items.length >= page.total) return names;
+    queryKey: exploreKeys.giftStores(net, key),
+    queryFn: async (): Promise<MerchantSummary[] | null> => {
+      const stores: MerchantSummary[] = [];
+      for (;;) {
+        const page = await cmd.exploreMerchants({ ...key, offset: stores.length, limit: GIFT_STORES_PAGE });
+        if (page.total > GIFT_STORES_MAX) return null;
+        stores.push(...page.items);
+        if (page.items.length === 0 || stores.length >= page.total) return stores;
       }
     },
     enabled,
     staleTime: 5 * 60_000,
-    // While a new search reads its names, the last ones stand in: the rows do not blink per key.
-    placeholderData: (prev) => prev,
+    // While a new search reads its merchants, the last ones stand in: the rows do not blink per key.
+    placeholderData: (prev, last) => (last && sameGiftStorePlaces(last.queryKey[3], key) ? prev : undefined),
   });
 }
 

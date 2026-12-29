@@ -632,6 +632,21 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// SPV was started and not stopped since (`spv_watch`).
+    pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
+    /// Test seam: the sync loop counts as ended.
+    #[cfg(test)]
+    pub(crate) spv_ended: std::sync::atomic::AtomicBool,
+    /// Held while what is known of the wallets' blocks is read and stored
+    /// (`crate::scanned_block`, `crate::off_chain`): the loop, a close and an
+    /// open would undo each other's.
+    pub(crate) scanned_blocks: tokio::sync::Mutex<()>,
+    /// Tests: how often SPV was started again by itself.
+    #[cfg(test)]
+    pub(crate) spv_revived: AtomicU64,
+    /// Tests: the watch waits here before it starts SPV again.
+    #[cfg(test)]
+    pub(crate) pause_revive: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// The replacement client's run that needs pending-send replay, or zero.
     pub(crate) rebroadcast_replay: AtomicU64,
     pub(crate) rebroadcast_replay_gate: tokio::sync::Mutex<()>,
@@ -954,7 +969,14 @@ impl NetworkSession {
                         let every: std::collections::BTreeSet<WalletId> =
                             registered.iter().copied().map(WalletId).collect();
                         let (appdb, stored) = (Arc::clone(&appdb), every.clone());
+                        // An empty list names no wallet that was closed: the removal
+                        // of the only one leaves it.
+                        let closed = !list.is_empty();
+                        let wallet_db = data_dir.join(WALLET_DB_FILE);
                         if let Err(e) = tokio::task::spawn_blocking(move || {
+                            for wallet in stored.iter().filter(|_| closed) {
+                                crate::off_chain::mark_closed(&appdb, &wallet_db, *wallet)?;
+                            }
                             crate::multiwallet::write_startup_list(&appdb, &stored)
                         })
                         .await?
@@ -973,6 +995,7 @@ impl NetworkSession {
         // is swept when it is opened.
         let dropped_holds = {
             let (persister, appdb) = (Arc::clone(&persister), Arc::clone(&appdb));
+            let dir = data_dir.to_path_buf();
             let db_path = data_dir.join(WALLET_DB_FILE);
             let closed = unloaded.clone();
             tokio::task::spawn_blocking(move || {
@@ -982,6 +1005,9 @@ impl NetworkSession {
                     .filter(|id| !closed.contains(id))
                     .map(WalletId)
                     .collect();
+                for wallet in &wallets {
+                    crate::mined_records::put_back(&persister, &appdb, &dir, *wallet)?;
+                }
                 crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &wallets)
             })
             .await??
@@ -1084,6 +1110,43 @@ impl NetworkSession {
         );
         if hub.trust.set(Arc::clone(&trust)).is_err() {
             tracing::warn!("the session hub already had a quorum provider");
+        }
+        let closed = crate::off_chain::Closed {
+            appdb: &appdb,
+            persister: &persister,
+            replay: &replay,
+            forks: &store.forks,
+            data_dir: &data_dir,
+            synced: None,
+        };
+        let db_path = data_dir.join(WALLET_DB_FILE);
+        let registered =
+            tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
+                .await?;
+        let registered = match registered {
+            Ok(registered) => {
+                let open: Vec<WalletId> = (registered.iter())
+                    .filter(|id| !store.is_unloaded(id))
+                    .map(|id| WalletId(*id))
+                    .collect();
+                let (db, path) = (Arc::clone(&appdb), data_dir.join(WALLET_DB_FILE));
+                let note = move || crate::scanned_before::note(&db, &path, &open);
+                let noted = tokio::task::spawn_blocking(note).await;
+                if let Err(error) = noted.map_err(EngineError::from).and_then(|noted| noted) {
+                    tracing::warn!(%error, "how far the wallets were scanned before is not noted");
+                }
+                registered
+            }
+            Err(error) => {
+                tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+                Vec::new()
+            }
+        };
+        for id in registered {
+            let wallet = WalletId(id);
+            if !store.is_unloaded(&id) {
+                closed.take_back_or_log(wallet).await;
+            }
         }
         let loaded = manager
             .load_from_persistor()
@@ -1263,6 +1326,14 @@ impl NetworkSession {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            spv_wanted: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            spv_ended: std::sync::atomic::AtomicBool::new(false),
+            scanned_blocks: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            spv_revived: AtomicU64::new(0),
+            #[cfg(test)]
+            pause_revive: Mutex::default(),
             rebroadcast_replay: AtomicU64::new(0),
             rebroadcast_replay_gate: tokio::sync::Mutex::new(()),
             coinjoin: crate::coinjoin::CoinJoinRuntime::new(coinjoin_settings),
@@ -1330,7 +1401,10 @@ impl NetworkSession {
         session.attach_dead_claims();
         session.attach_sweep_resend();
         session.attach_rebroadcast_rebuild(rebuild_requests);
+        session.attach_spv_watch();
+        session.attach_scanned_blocks();
         session.attach_balance_reread();
+        session.attach_replaced_claims();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
         session.attach_lock_rerun();
@@ -1822,16 +1896,40 @@ impl NetworkSession {
         Ok(())
     }
 
+    /// Each open wallet follows the chain from its scan's place, or from where
+    /// a replay stands, also when recent blocks are replaced. The hub reads it
+    /// at that height under the same lock, which is how it finds a fork
+    /// ([`SessionHub::detect_truncation`]).
+    pub(crate) async fn follow_forks(&self, manager: &Manager) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let behind: Vec<_> = (wm.get_all_wallet_infos().iter())
+            .map(|(id, info)| (*id, &info.core_wallet))
+            .filter(|(_, core)| core.last_processed_height() < core.synced_height())
+            .map(|(id, core)| (id, core.synced_height()))
+            .collect();
+        for (id, scanned) in behind {
+            wm.update_wallet_last_processed_height(&id, scanned);
+            if let Some(info) = wm.get_wallet_info(&id) {
+                self.hub.apply_balance_read(WalletId(id), &info.core_wallet);
+            }
+        }
+    }
+
     /// Starts dash-spv on chain data just checked ([`Self::check_chain_data`]).
     async fn open_spv(&self, manager: &Manager) -> Result<(), EngineError> {
         let config = self.spv_config()?;
         let dir = self.data_dir.clone();
-        blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
-            create_owned_dir(&dir, Path::new(SPV_DIR))
+        let opening = blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
+            create_owned_dir(&dir, Path::new(SPV_DIR))?;
+            std::io::Result::Ok(crate::chain_files::opening(&dir))
         })
         .await??;
         let spv = manager.spv_arc();
         self.live()?.replay.scan_starts(manager).await;
+        self.follow_forks(manager).await;
+        self.hub.tracker().check_opens(opening);
         if let Some(checkpoint) = CheckpointManager::for_network(config.network)
             .checkpoints()
             .last()
@@ -1878,6 +1976,7 @@ impl NetworkSession {
     pub(crate) async fn stop_spv_inner(&self, manager: &Manager) -> Result<(), EngineError> {
         self.leases.spv_stopped();
         self.abort_resends();
+        self.write_scanned_blocks().await;
         let stopped = manager.spv().stop().await;
         if stopped.is_ok() {
             self.hub.end_rebroadcast_holds();
@@ -2004,6 +2103,9 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // Nothing starts SPV again by itself while the rest is waited for.
+        self.spv_wanted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // A running bring-up ends first (DASHPAY §3.2). It holds no
         // operation guard, so it is cancelled before waiting for the guards,
         // and again after, for a start admitted meanwhile; then its blocking

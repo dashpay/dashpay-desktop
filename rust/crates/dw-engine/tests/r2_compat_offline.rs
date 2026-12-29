@@ -26,6 +26,32 @@ impl EventSink for Quiet {
     fn emit(&self, _event: EngineEvent) {}
 }
 
+#[test]
+fn imports_dash_cores_p2pk_wallet_snapshots_with_an_omission_only_before_the_spend() {
+    for (kind, amount) in [
+        ("ordinary", None),
+        ("unspent", Some(50_000_000_000)),
+        ("spent", None),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine(dir.path());
+        let session = open(&engine, None);
+        let path = testdata(&format!("compat/walletdat/bdb_core24_p2pk_{kind}.dat"));
+        let report = engine
+            .block_on(session.import_wallet_dat(path, None, ImportOptions::default()))
+            .unwrap();
+        assert_eq!(
+            report.p2pk_omission,
+            amount.map(dw_engine::P2pkOmission::Duffs),
+            "{kind}"
+        );
+        assert_eq!(
+            session.balances(&report.wallet_id).unwrap().unwrap().total,
+            0
+        );
+    }
+}
+
 fn testdata(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testdata")
@@ -257,7 +283,10 @@ fn test_qt_106_import_wallet_dat() {
         opts(),
     ));
     assert!(
-        matches!(&xprv_only, Err(EngineError::NotImplemented(c)) if c.starts_with("import_wallet_dat.xprv")),
+        matches!(
+            &xprv_only,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{xprv_only:?}"
     );
 
@@ -1090,7 +1119,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&short, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.seed_length")),
+        matches!(
+            &short,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{short:?}"
     );
     let tiny = e.block_on(s.import_key_material(
@@ -1111,7 +1143,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&x, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.xprv")),
+        matches!(
+            &x,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{x:?}"
     );
     let mainnet = e.block_on(s.import_key_material(
@@ -1169,14 +1204,20 @@ fn test_qt_109_a_wallet_without_a_phrase_comes_back_from_its_dumpwallet_export_o
     let s2 = open(&e2, None);
     let refused = e2.block_on(s2.import_wallet_dat(dat, None, ImportOptions::default()));
     assert!(
-        matches!(&refused, Err(EngineError::NotImplemented(c)) if c == "import_wallet_dat.xprv"),
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{refused:?}"
     );
     let json = Zeroizing::new(std::fs::read(json).unwrap());
     let refused = e2
         .block_on(s2.import_key_material(KeyMaterial::Descriptors(json), ImportOptions::default()));
     assert!(
-        matches!(&refused, Err(EngineError::NotImplemented(c)) if c == "import_key_material.xprv"),
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{refused:?}"
     );
     let back = e2

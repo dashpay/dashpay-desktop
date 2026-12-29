@@ -275,6 +275,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
         });
         if request.save || request.purpose.filters_open() {
             dialog = dialog.add_filter(spec.filter, spec.extensions);
+            if !request.save && matches!(request.purpose, FilePurpose::WalletFile) {
+                dialog = dialog.add_filter(super::texts::say("All files"), &["*"]);
+            }
         }
         if request.save {
             if let Some(name) = &request.suggested_name {

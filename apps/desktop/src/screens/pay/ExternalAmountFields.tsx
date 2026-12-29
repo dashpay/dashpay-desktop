@@ -24,6 +24,7 @@ import {
   fiatAmountToDuffs,
   formatExternalAvailable,
   formatExternalSecondary,
+  MAX_ASSET_DECIMALS,
   parseAssetAmount,
   parseDisplayUnitAmount,
   type ExternalPricing,
@@ -301,7 +302,8 @@ export function useExternalPayAmount({
       }
     }
   } else {
-    const parsed = parseAssetAmount(value, pricing.assetDecimals);
+    // A link's exact amount is not refused before the coin's own decimals are read.
+    const parsed = parseAssetAmount(value, asset ? pricing.assetDecimals : MAX_ASSET_DECIMALS);
     if (parsed.kind === "zero") {
       error = t("pay.error.invalidAmount");
       line = t("pay.amountLine.enterMoreThanZero");

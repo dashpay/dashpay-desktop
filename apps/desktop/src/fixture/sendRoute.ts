@@ -11,7 +11,7 @@
 import type { AppError, MoveToCoreQuote, SendRouteQuote, SendRouteSource, SendRouteView, ShieldedSpendQuote } from "../api/generated/types";
 import { paymentTerms } from "./send";
 import { CREDITS_PER_DUFF } from "../api/pending";
-import { checkGrant, HANDLERS, useGrant, wallet, type Ctx } from "./handlers";
+import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { pendingHandlers } from "./pending";
 import { FIXTURE_NOW } from "./wallet";
 
@@ -85,6 +85,7 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean },
     ctx: Ctx,
   ): SendRouteView => {
+    refuseUnsynced(ctx.world, "payment");
     const routes = routesOf(ctx, walletId);
     if (routes.some(open)) throw refused("open");
     const q = quote(ctx, walletId, source, recipient, amountDuffs);

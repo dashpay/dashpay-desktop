@@ -32,6 +32,15 @@ describe("scan to pay on the lock screen", () => {
     expect(await paymentOf(b, "testnet", [` ${ADDR} `])).toEqual({ kind: "pay", prefill: { address: ADDR, amount: null, label: null, message: null, username: null, memo: null } });
   });
 
+  it("takes another chain's link whole, and its bare address, but not one a swap can't pay", async () => {
+    const b = backend({ kind: "pay" } as LinkRoute, "invalid");
+    for (const code of ["BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?AMOUNT=0.0001", "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L"]) {
+      expect(await paymentOf(b, "mainnet", [code])).toEqual({ kind: "pay", prefill: { address: code, amount: null, label: null, message: null, username: null, memo: null } });
+    }
+    expect(await paymentOf(b, "mainnet", ["ripple:rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH?amount=5&dt=7"])).toEqual({ kind: "none" });
+    expect(b.routeLink).not.toHaveBeenCalled();
+  });
+
   it("never routes another kind of link, and says none for it", async () => {
     const b = backend({ kind: "pay" } as LinkRoute);
     for (const code of ["https://example.invalid", "dashwallet:invite?x=1", "mailto:a@b.c", "wc:abc@2"]) {

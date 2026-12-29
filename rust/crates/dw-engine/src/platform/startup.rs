@@ -22,17 +22,26 @@ pub enum DashPayStatus {
     NoIdentity { reason: Option<NoIdentityReason> },
     /// A registration flow is running; `draft` is its id.
     Registering { draft: String },
-    /// The main identity's username is in a contest.
+    /// The main identity's username is in a contest. `others`: its further
+    /// open contests, if it asked for several names.
     ContestPending {
         identity: String,
         label: String,
         ends_at: Option<u64>,
         vote_poll_ms: Option<u64>,
+        others: Vec<OpenContest>,
     },
     /// `main` is the main identity.
     Ready { main: String },
     /// The bring-up did not settle (§3.2).
     StartupIncomplete { startup: StartupStatus },
+}
+
+/// A username still being voted on; `ends_at` is `None` while its end is not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenContest {
+    pub label: String,
+    pub ends_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

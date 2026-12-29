@@ -686,6 +686,9 @@ pub(crate) struct SessionHub {
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
+    /// Claims the coins of payments a fork took out of their block, and reads
+    /// the balances again.
+    replaced_claims: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -723,6 +726,8 @@ pub(crate) struct SessionHub {
     /// truncated the header chain, or Rebuild Index) checks every wallet
     /// for a truncation ([`Self::detect_truncation`]).
     header_tip: Mutex<Option<u32>>,
+    /// A scan moved on, or the sync did (`crate::scanned_block`).
+    pub(crate) scan_moved: Arc<tokio::sync::Notify>,
     /// Payments whose own block a wallet's ChainLock named, by wallet:
     /// their sent marks go at the next history flush.
     final_sends: Mutex<Vec<(WalletId, Vec<Txid>)>>,
@@ -808,6 +813,14 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next wallet open before its replay is resumed.
     #[cfg(test)]
     pub(crate) pause_load: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a comparison of a wallet's blocks waits before it notes what it
+    /// found.
+    #[cfg(test)]
+    pub(crate) pause_comparison: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a payment stops once its coins were looked at, before the library is
+    /// entered.
+    #[cfg(test)]
+    pub(crate) pause_hand_off: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1066,7 +1079,7 @@ pub(crate) struct CheckingData {
 impl Drop for CheckingData {
     fn drop(&mut self) {
         self.shown.abort();
-        self.hub.tracker().set_checking(None);
+        self.hub.tracker().check_ends();
         self.hub.pump.mark_sync();
     }
 }
@@ -1190,10 +1203,9 @@ impl SessionHub {
                 .iter()
                 .filter(|t| {
                     txs.get(*t).is_some_and(|e| {
-                        let block = e.context.block_info().map(|b| u64::from(b.timestamp()));
                         e.first_seen
                             .into_iter()
-                            .chain(block)
+                            .chain(e.block_time())
                             .min()
                             .is_none_or(|time| now.saturating_sub(time) <= STAMP_MAX_AGE)
                     })
@@ -1232,6 +1244,7 @@ impl SessionHub {
             funded: OnceLock::new(),
             peers_up: OnceLock::new(),
             balance_reread: OnceLock::new(),
+            replaced_claims: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
             held_refresh: OnceLock::new(),
             held_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -1248,6 +1261,7 @@ impl SessionHub {
             sweep_retry: OnceLock::new(),
             headers: RwLock::new(None),
             header_tip: Mutex::new(None),
+            scan_moved: Arc::default(),
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
@@ -1279,6 +1293,10 @@ impl SessionHub {
             pause_seen: Mutex::new(None),
             #[cfg(test)]
             pause_load: Mutex::new(None),
+            #[cfg(test)]
+            pause_comparison: Mutex::new(None),
+            #[cfg(test)]
+            pause_hand_off: Mutex::new(None),
             #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]
@@ -1413,6 +1431,51 @@ impl SessionHub {
     /// Sets what reads a wallet's balances again (once).
     pub(crate) fn attach_balance_reread(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
         let _ = self.balance_reread.set(run);
+    }
+
+    /// Has the balances of `wallet` read again.
+    pub(crate) fn reread_balance(&self, wallet: WalletId) {
+        if let Some(reread) = self.balance_reread.get() {
+            reread(wallet);
+        }
+    }
+
+    /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
+    /// a block that one of them names may be in that block
+    /// ([`crate::session::NetworkSession::settle_fork_marks`]). Before them it dropped
+    /// those in blocks above `cut`, which the network replaced.
+    pub(crate) fn note_block_spends(
+        &self,
+        wallet: WalletId,
+        cut: Option<u32>,
+        spends: &[platform_wallet::changeset::BlockSpend],
+    ) {
+        let (out, noted) = (self.history).with_wallet(wallet, |h| {
+            let out = cut.map_or(Vec::new(), |height| h.cut_block_spends(height));
+            (out, h.note_block_spends(spends))
+        });
+        if !out.is_empty() {
+            self.pump.mark_history(wallet, Some(&out));
+        }
+        if (noted || !out.is_empty())
+            && let Some(reread) = self.balance_reread.get()
+        {
+            reread(wallet);
+        }
+    }
+
+    /// Sets what claims the coins of payments a fork took out of their block
+    /// (once).
+    pub(crate) fn attach_replaced_claims(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
+        let _ = self.replaced_claims.set(run);
+    }
+
+    /// The coins of `wallet`'s payments a fork took out of their block are claimed
+    /// soon.
+    pub(crate) fn claim_replaced(&self, wallet: WalletId) {
+        if let Some(claim) = self.replaced_claims.get() {
+            claim(wallet);
+        }
     }
 
     /// Sets what sweeps a redelivered ChainLock defeat again (once).
@@ -2305,6 +2368,14 @@ impl SessionHub {
             .map(|s| (s.scanned_to_tip().then(|| s.tip()), s.balance))
     }
 
+    /// Whether the wallet is still being loaded, and the height it is scanned to.
+    pub(crate) fn scan_state(&self, id: &WalletId) -> Option<(bool, u32)> {
+        (self.wallets.read())
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .map(|s| (s.loading, s.synced_height))
+    }
+
     pub(crate) fn wallet_state(&self, id: &WalletId) -> Option<WalletState> {
         self.wallets
             .read()
@@ -2598,12 +2669,17 @@ impl SessionHub {
     /// The stored chain data is checked until the value drops: hosts hear of
     /// it once that takes [`CHECK_QUIET`].
     pub(crate) fn checking_data(self: &Arc<Self>, rt: &tokio::runtime::Handle) -> CheckingData {
-        self.tracker()
-            .set_checking(Some(DataCheck { percent: None }));
+        self.tracker().check_begins();
         let hub = Arc::clone(self);
         let shown = rt.spawn(async move {
             tokio::time::sleep(CHECK_QUIET).await;
             hub.pump.mark_sync();
+            // One that no longer moves says nothing by itself: the host hears
+            // for how long.
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                hub.pump.mark_sync();
+            }
         });
         CheckingData {
             hub: Arc::clone(self),
@@ -2611,12 +2687,12 @@ impl SessionHub {
         }
     }
 
-    /// `done` of the `size` bytes of the stored chain data are looked
-    /// through.
-    pub(crate) fn data_checked(&self, done: u64, size: u64) {
+    /// Check `number` has looked through `done` of the `size` bytes of the
+    /// stored chain data.
+    pub(crate) fn data_checked(&self, number: u64, done: u64, size: u64) {
         let percent = (done.min(size) * 100).checked_div(size).unwrap_or(100);
         let percent = u8::try_from(percent).ok().filter(|p| *p < 100);
-        self.tracker().set_checking(Some(DataCheck { percent }));
+        self.tracker().check_moved(number, DataCheck { percent });
         self.pump.mark_sync();
     }
 
@@ -3051,6 +3127,12 @@ impl SessionHub {
         if !changed.is_empty() {
             self.pump.mark_history(id, Some(&changed));
         }
+        let replaced = (self.history).read_wallet(&id, |h| {
+            (changed.iter()).any(|t| h.fork_replaced.contains_key(t))
+        });
+        if replaced {
+            self.claim_replaced(id);
+        }
         self.mark_young(id);
         if self.update_balance(id, balance, accounts) || flipped {
             self.pump.mark_balances(id);
@@ -3135,6 +3217,10 @@ impl SessionHub {
                 let Some(mined) = entry.context.block_info().map(|b| b.height()) else {
                     continue;
                 };
+                // Key-wallet has no say in it: `HistoryStore::truncate` takes it out.
+                if h.in_a_spent_block(txid) {
+                    continue;
+                }
                 let is_final = matches!(entry.context, TransactionContext::InChainLockedBlock(_))
                     || finalized(txid);
                 let held_here = h.session_held.contains(txid) && !is_final;
@@ -3628,12 +3714,15 @@ impl SessionHub {
                 ..
             } => {
                 let truncating = self.truncating.lock().unwrap_or_else(|p| p.into_inner());
+                // Key-wallet holds no record of an earlier session, so it names none.
+                let mut removed = (self.history).read_wallet(&id, |h| h.stored_above(*height));
+                removed.extend(txids);
                 self.apply_truncation(
                     &truncating,
                     id,
                     *height,
                     Truncated {
-                        removed: txids,
+                        removed: &removed,
                         unconfirmed: unconfirmed_txids,
                         unlocked: &[],
                         restored: ForkRestorations::Reported(restored_outpoints),
@@ -3714,8 +3803,19 @@ impl SessionHub {
                 // A reader of the wallet's checkpoint is told of every advance:
                 // the last one can come after the last progress report.
                 self.pump.mark_sync();
+                self.scan_moved.notify_one();
                 self.mark_young(id);
                 self.schedule_reconcile(id);
+                // The new blocks can be of a chain that replaced the block of one, or have
+                // the header one waits for.
+                let by_spends = |h: &crate::history::WalletHistory| {
+                    !h.in_spent_blocks().is_empty() || !h.spent_in_blocks().is_empty()
+                };
+                if (self.history).read_wallet(&id, by_spends)
+                    && let Some(reread) = self.balance_reread.get()
+                {
+                    reread(id);
+                }
             }
             WalletEvent::ChainLockProcessed {
                 chain_lock,
@@ -3944,14 +4044,16 @@ impl EventHandler for SessionHub {
     }
 
     fn on_progress(&self, progress: &SyncProgress) {
-        let (changed, masternodes_synced, list_height, tip) = {
+        let (changed, headers_synced, masternodes_synced, list_height, tip) = {
             let mut tracker = self.tracker();
             #[cfg(test)]
             if self.pin_progress.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
+            let were_synced = tracker.headers_synced();
             (
                 tracker.on_progress(progress),
+                !were_synced && tracker.headers_synced(),
                 // A stopped run's late progress is not this run's sync.
                 tracker.running() && tracker.masternodes_synced(),
                 tracker
@@ -3970,7 +4072,12 @@ impl EventHandler for SessionHub {
         }
         if changed {
             self.pump.mark_sync();
+            self.scan_moved.notify_one();
             self.restore.wake.notify_one();
+        }
+        // A payment can wait for the header of its block.
+        if headers_synced {
+            self.reread_loaded_balances();
         }
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
             let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
@@ -4306,6 +4413,10 @@ impl PumpTarget for SessionPump {
                 code: NoticeCode::SyncStalled,
                 detail: format!("no sync progress for {} s", since.unwrap_or(0)),
             });
+            self.hub.pump.mark_sync();
+        }
+        let now = crate::standstill::Now::read();
+        if self.hub.tracker().look_for_a_standstill(now) {
             self.hub.pump.mark_sync();
         }
     }

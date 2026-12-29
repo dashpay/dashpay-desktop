@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { DETAILS, errorMessage, saysWhy } from "./errorText";
-import { CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
+import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
 import type { AppError } from "./generated/types";
 
 const rust = (f: string) => readFileSync(fileURLToPath(new URL(`../../../../rust/crates/${f}`, import.meta.url)), "utf8");
@@ -16,6 +16,7 @@ it("knows the refusals that only the engine's words tell apart, as the engine wr
   expect(rust("dw-engine/src/send/mod.rs")).toMatch(DETAILS[3][0]);
   expect(sellers[0]).toMatch(DETAILS[2][0]);
   expect(sellers[3]).toContain(CARDSRELAY_PRICE_CHANGED);
+  expect(rust("dw-app/src/api/gift_cards/cardsrelay.rs")).toContain(CARDSRELAY_CURRENCY_CHANGED);
   expect(errorMessage(refused("A payment was already started for this CTX order."))).toBe("A payment for this order was already started. Check Activity before you pay again.");
   expect(errorMessage(refused("This swap was already sent. Its deposit address must not be paid again."))).toBe("This swap was already sent. Don't pay its deposit address again.");
   expect(errorMessage(refused("Bitrefill asks for far more DASH than this card is worth. Get a new price."))).toBe("This price is far more than the card is worth. Get a new price.");

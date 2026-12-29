@@ -297,6 +297,7 @@ impl NetworkSession {
         let ctx = super::v24_context(self, wallet).await?;
         let updating = self.masternodes.update_lock().await;
         let fence = self.coin_fence(wallet).await?;
+        self.refuse_until_taken_back(wallet)?;
         self.check_no_pending_maintenance(wallet, hash, None)
             .await?;
         let plan = self.plan_dissolve(wallet, &request, hash, &ctx).await?;

@@ -346,9 +346,23 @@ impl NetworkSession {
         floor: u32,
     ) -> Result<u32, EngineError> {
         self.refuse_while_restored()?;
+        self.refuse_until_taken_back(wallet_id)?;
         let replay = self.replay_wait(wallet_id, floor).await;
         self.hub.check_fork_spend(wallet_id)?;
         replay
+    }
+
+    /// A wallet that knows a block the network replaced, and could not be taken back
+    /// for it at its load, may hold coins that are none any more, or offer one a
+    /// payment spends: no rescan ends that, only a load that stores it. Asked by
+    /// [`Self::replay_guard`], and where a masternode's kept inputs are signed.
+    pub(crate) fn refuse_until_taken_back(&self, wallet: WalletId) -> Result<(), EngineError> {
+        match self.live()?.store.forks.followed.not_taken_back(wallet) {
+            false => Ok(()),
+            true => Err(EngineError::Storage(
+                "blocks the network replaced could not be taken out of the wallet".into(),
+            )),
+        }
     }
 
     /// [`Self::replay_guard`] without the money gate: what waits for a
@@ -903,7 +917,11 @@ impl NetworkSession {
     /// Open wallets whose history starts below the first stored header.
     /// While SPV runs, a scan still below that header waits for automatic
     /// backfill. Only a scan already past the gap warrants a reset notice.
-    pub async fn history_gap(self: &Arc<Self>) -> Result<Option<HistoryGap>, EngineError> {
+    /// `resumes`: SPV is stopped for a while only, so the same holds.
+    pub async fn history_gap(
+        self: &Arc<Self>,
+        resumes: bool,
+    ) -> Result<Option<HistoryGap>, EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
@@ -917,7 +935,7 @@ impl NetworkSession {
                 use dashcore::network::constants::NetworkExt;
                 this.network.core_network().hd_wallet_sync_floor()
             };
-            let syncing = this.platform_spv_state(&manager) != crate::SpvState::Stopped;
+            let syncing = resumes || this.platform_spv_state(&manager) != crate::SpvState::Stopped;
             let births: Vec<(WalletId, u32)> = {
                 let wm = manager.wallet_manager_arc();
                 let wm = wm.read().await;
@@ -1223,7 +1241,13 @@ impl NetworkSession {
             .chain(self.live()?.store.unloaded().into_iter().map(WalletId))
             .collect();
         self.appdb_op(move |db| {
-            (every.iter()).try_for_each(|w| crate::tx_actions::forget_spend_notes(db, *w))
+            (every.iter()).try_for_each(|w| {
+                // Each is scanned again from its birth, on whatever chain comes.
+                let scope = dw_appdb::local_scope(&w.to_string());
+                db.set_setting(&scope, crate::scanned_block::KEY, None)?;
+                db.set_setting(&scope, crate::scanned_before::KEY, None)?;
+                crate::tx_actions::forget_spend_notes(db, *w)
+            })
         })
         .await
     }

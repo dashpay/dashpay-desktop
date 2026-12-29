@@ -378,6 +378,172 @@ test("a move Shielded refuses leaves the card unpaid and says so", async ({ page
   expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
 });
 
+test("a card whose earlier moves can't be read moves and pays nothing, and says so", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0);
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.purchasesUnread = 1));
+  await confirm(page);
+  const result = page.getByTestId("pay-result");
+  await expect(result).toContainText("Payment not sent");
+  await expect(result).toContainText("The wallet couldn't check whether DASH already moved for this card, so nothing was moved or paid now. Try again.");
+  await result.getByTestId("pay-result-error-toggle").click();
+  await expect(page.getByTestId("pay-result-error-code")).toContainText("storage");
+  expect(await made(page, ["unshield_to_core"])).toEqual([]);
+  expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
+
+  await result.getByRole("button", { name: "Back to payment" }).click();
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await confirm(page);
+  await expect.poll(() => made(page, ["unshield_to_core"])).toEqual(["unshield_to_core"]);
+});
+
+const UNREAD = "The wallet couldn't check whether DASH already moved for this card, so nothing was moved or paid now. Try again.";
+
+/** An order at its checkout whose next `reads` of the Dash moved for it fail, and when it was estimated since, in ms
+ * from the first of them. */
+async function unreadOrder(page: Page, reads: number) {
+  await page.clock.install();
+  await cardsrelayOrder(page, "light", 0);
+  const pay = page.getByRole("button", { name: "Continue to Pay" });
+  await expect(pay).toBeEnabled();
+  await page.evaluate((n) => {
+    const f = window.__dwFixture!;
+    const w = window as unknown as { __estimatedAt: number[] };
+    w.__estimatedAt = [];
+    const push = f.calls.push.bind(f.calls);
+    f.calls.push = (...calls) => {
+      if (calls.includes("draft_estimate")) w.__estimatedAt.push(Date.now());
+      return push(...calls);
+    };
+    f.world.pending.shielded!.purchasesUnread = n;
+  }, reads);
+  await dashWalletHolds(page, 0);
+  const said = page.getByTestId("gift-estimate-issue");
+  await expect(said).toHaveText(UNREAD);
+  await expect(pay).toBeDisabled();
+  const estimates = () =>
+    page.evaluate(() => {
+      const { __estimatedAt: at } = window as unknown as { __estimatedAt: number[] };
+      return at.map((t) => t - at[0]);
+    });
+  return { pay, said, estimates };
+}
+
+test("an order whose earlier moves can't be read once asks again by itself, and its button comes back in its place", async ({ page }) => {
+  const { pay, said } = await unreadOrder(page, 1);
+  const at = await pay.boundingBox();
+  await page.clock.runFor(2_500);
+  await expect(pay).toBeEnabled();
+  await expect(said).toHaveCount(0);
+  expect(await pay.boundingBox()).toEqual(at);
+  await pay.click();
+  await confirm(page);
+  await expect.poll(() => made(page, ["unshield_to_core"])).toEqual(["unshield_to_core"]);
+});
+
+for (const kind of CHECKOUT_KINDS)
+  test(`a ${kind} order whose earlier moves can't be read says so, and its button comes back in its place`, async ({ page }) => {
+    await page.clock.install();
+    await windowCheckout(page, kind, "dash");
+    await dashWalletHolds(page, 0);
+    const pay = page.getByRole("button", { name: "Continue to Pay" });
+    await expect(pay).toBeEnabled();
+    await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.purchasesUnread = 1));
+    await dashWalletHolds(page, 0);
+    const said = page.getByTestId("gift-estimate-issue");
+    await expect(said).toHaveText(UNREAD);
+    await expect(pay).toBeDisabled();
+    const at = await pay.boundingBox();
+    await page.clock.runFor(2_500);
+    await expect(pay).toBeEnabled();
+    await expect(said).toHaveCount(0);
+    expect(await pay.boundingBox()).toEqual(at);
+  });
+
+test("an order whose earlier moves stay unread keeps its button off and asks at growing pauses, until one read goes through", async ({ page }) => {
+  const { pay, said, estimates } = await unreadOrder(page, 5);
+  const at = await pay.boundingBox();
+  // Each read fails: the words stay, and nothing is quoted, moved or signed on a guess.
+  for (const failed of [2, 3, 4, 5]) {
+    while ((await estimates()).length < failed) await page.clock.runFor(500);
+    await expect(said).toHaveText(UNREAD);
+    await expect(pay).toBeDisabled();
+    expect(await pay.boundingBox()).toEqual(at);
+  }
+  expect(await made(page, ["unshield_to_core", "authorize", "draft_prepare", "stop_purchase_moves"])).toEqual([]);
+  await page.clock.runFor(33_000);
+  await expect(pay).toBeEnabled();
+  expect(await pay.boundingBox()).toEqual(at);
+  // 2, 4, 8, 16 and 32 seconds after the read before.
+  const times = await estimates();
+  expect(times.slice(1, 6).map((t, i) => Math.round((t - times[i]) / 1_000))).toEqual([2, 4, 8, 16, 32]);
+});
+
+test("no order is asked about again while the wallet is locked, on another page, or once it expired", async ({ page }) => {
+  test.slow();
+  const { said, pay, estimates } = await unreadOrder(page, 1_000);
+  const quiet = async () => {
+    const before = await estimates();
+    await page.clock.runFor(3 * 60_000);
+    expect(await estimates()).toEqual(before);
+  };
+  const backToOrder = async () => {
+    await page.getByTestId("sidebar-explore").click();
+    await page.getByTestId("explore-my-cards").click();
+    await page.getByTestId("gift-order-cr-order-1").click();
+    await expect(said).toHaveText(UNREAD);
+    await expect(pay).toBeDisabled();
+  };
+  await page.getByTestId("sidebar-home").click();
+  await expect(said).toBeHidden();
+  await quiet();
+  await backToOrder();
+
+  await page.getByRole("button", { name: "Lock wallet" }).click();
+  await page.getByTestId("lock-field").waitFor();
+  await quiet();
+  await page.getByTestId("lock-field").fill(FIXTURE_PASSPHRASE);
+  await page.getByTestId("lock-field").press("Enter");
+  await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+  await backToOrder();
+
+  await page.clock.fastForward(31 * 60_000);
+  await expect(page.getByText("This price expired.")).toBeVisible();
+  await quiet();
+});
+
+test("a balance that is still confirming is said as before where the earlier moves can be read", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0);
+  const pay = page.getByRole("button", { name: "Continue to Pay" });
+  await expect(pay).toBeEnabled();
+  await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.balance = "0"));
+  await dashWalletHolds(page, 0);
+  await expect(page.getByTestId("gift-estimate-issue")).toHaveText("0.20 tDASH is still confirming. Try again in a few minutes.");
+  await expect(pay).toBeDisabled();
+});
+
+test("paying again after the Dash came too late asks the seller first: an order paid elsewhere meanwhile is not paid twice", async ({ page }) => {
+  await page.clock.install();
+  await cardsrelayOrder(page, "light", 0);
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await confirm(page);
+  await expect.poll(() => made(page, ["unshield_to_core"])).toEqual(["unshield_to_core"]);
+  await page.clock.fastForward(11 * 60_000);
+  const result = page.getByTestId("pay-result");
+  await expect(result).toContainText("Nothing was paid from this wallet.");
+
+  await page.evaluate(() => void (window.__dwFixture!.world.giftOrderRefusal = { at: "prepare", code: "invalid_argument", message: "This CardsRelay order is no longer awaiting payment. Refresh its status." }));
+  await result.getByRole("button", { name: "Back to payment" }).click();
+  await reaches(page, 12_545_678);
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await confirm(page);
+  await expect(result).toContainText("Check the order before you pay again.", { timeout: 15_000 });
+  await expect(result).not.toContainText("Nothing was paid");
+  expect(await made(page, ["unshield_to_core"])).toEqual(["unshield_to_core"]);
+  expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
+});
+
 test("a payment whose Dash came too late is not sent, and the next one waits for that Dash: nothing leaves Shielded twice", async ({ page }) => {
   await page.clock.install();
   await cardsrelayOrder(page, "light", 0);
@@ -389,7 +555,7 @@ test("a payment whose Dash came too late is not sent, and the next one waits for
   await page.clock.fastForward(11 * 60_000);
   const result = page.getByTestId("pay-result");
   await expect(result).toContainText("Payment not sent");
-  await expect(result).toContainText("The payment could not be sent in time. Nothing was paid. The DASH for this card is in your Dash wallet now, or on its way there. Pay again to buy the card.");
+  await expect(result).toContainText("The payment could not be sent in time. Nothing was paid from this wallet. The DASH for this card is in your Dash wallet now, or on its way there. Pay again to buy the card.");
   expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
 
   // Paying again is the usual review, now without the move's cost, and one authorization of a payment alone.

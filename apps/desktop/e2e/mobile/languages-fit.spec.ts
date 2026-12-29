@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { JOIN_STATES } from "../joinStates";
+import { EARLIER_STATES, saidNotArrived } from "../earlierPayment";
 import { expectLanguagesFit, LANGS } from "../languageFit";
 import { OLD_IDENTITY_STEPS } from "../oldIdentity";
 import { expect, test, type Page } from "./base";
@@ -28,7 +29,7 @@ const stuckAdd = (name: string, state: "recorded" | "stopped" | "uncounted", the
 });
 
 /** Send's review of a payment from Shielded to a Dash address, the sync in `state`; `after`: it stops once the Dash moved. */
-const paySync = (state: "checking" | "stopped" | "unread" | "after" | "arrived"): Case => ({
+const paySync = (state: "checking" | "stopped" | "unread" | "rescanInterrupted" | "rescanFirst" | "after" | "arrived"): Case => ({
   name: `pay-sync-${state}`,
   extra: state === "after" || state === "arrived" ? "" : `&paymentSync=${state}`,
   open: async (p) => {
@@ -54,6 +55,21 @@ const paySync = (state: "checking" | "stopped" | "unread" | "after" | "arrived")
 const unconfirmed = (name: string, open: (p: Page) => Promise<void>): Case => ({ name: `payment-unconfirmed-${name}`, scenario: "shielded-payment-unconfirmed", open });
 const UNCONFIRMED_ROW = `[data-txid="${"c0ffee05".repeat(8)}"]`;
 
+/** What the sheet says once a change of what opens the wallet may or may not be in force. */
+const changeUnclear = (name: string, extra: string, row: string, sheet: string, scenario?: string): Case => ({
+  name,
+  scenario,
+  extra,
+  open: async (p) => {
+    await fromMore(p, "settings-security");
+    await p.evaluate(() => void (window.__dwFixture!.world.changeUnclear = true));
+    await p.getByTestId(row).tap();
+    for (const field of ["new", "repeat"]) await p.getByTestId(`${sheet}-${field}`).fill("Fixture pass 42!");
+    await p.getByTestId(`${sheet}-submit`).tap();
+    await p.getByTestId(`${sheet}-unclear`).waitFor();
+  },
+});
+
 // Sheets with words of their own that no route opens.
 const SHEETS: Case[] = [
   stuckAdd("repair-own-payment", "recorded"),
@@ -62,14 +78,34 @@ const SHEETS: Case[] = [
   stuckAdd("repair-coins-uncounted", "uncounted"),
   paySync("checking"),
   paySync("stopped"),
+  paySync("rescanInterrupted"),
+  paySync("rescanFirst"),
   paySync("unread"),
   paySync("after"),
   paySync("arrived"),
   unconfirmed("home", (p) => p.getByTestId("pending-unconfirmed").first().waitFor()),
   unconfirmed("list", async (p) => void (await p.getByTestId("breakdown-shielded").tap(), await p.getByTestId("pending-unconfirmed-note").first().waitFor())),
   unconfirmed("details", async (p) => void (await p.locator(UNCONFIRMED_ROW).first().tap(), await p.getByTestId("tx-detail-unconfirmed").waitFor())),
+  unconfirmed("said", async (p) => void (await p.locator(UNCONFIRMED_ROW).first().tap(), await saidNotArrived(p))),
+  changeUnclear("change-unclear", "&unlock=device", "settings-change-passphrase", "settings-change"),
+  changeUnclear("encrypt-unclear", "", "settings-encrypt", "settings-encrypt", "unencrypted"),
   { name: "swap-form", extra: "&network=mainnet", open: async (p) => void (await navigate(p, "swap"), await p.getByTestId("dex-start-buy").tap(), await p.getByText("Enter an amount to get a quote.").first().waitFor()) },
   { name: "sync", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
+  {
+    name: "sync-check-stuck",
+    scenario: "sync-checking-blocks",
+    open: async (p) => {
+      await p.evaluate(() => {
+        const fx = window.__dwFixture!;
+        fx.world.sync.secondsSinceProgress = 300;
+        fx.emit({ kind: "sync", network: fx.world.launch.network.dirName, status: { ...fx.world.sync } });
+      });
+      await p.getByTestId("tab-more").tap();
+      await p.getByTestId("more-sync").tap();
+      await p.getByTestId("sync-sheet-check-stuck").waitFor();
+    },
+  },
+  { name: "sync-stuck", scenario: "sync-stuck", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet-stuck").waitFor()) },
   { name: "sync-not-synced", scenario: "shielded-pass-failed", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
   { name: "sync-next-start", scenario: "dashpay-seed-unverified", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
   { name: "sync-waits-for-network", scenario: "platform-waits-for-network", open: async (p) => void (await p.getByTestId("tab-more").tap(), await p.getByTestId("more-sync").tap(), await p.getByTestId("sync-sheet").waitFor()) },
@@ -128,6 +164,7 @@ const SHEETS: Case[] = [
       await p.getByTestId("lost-pin").getByRole("alert").filter({ hasText: "wasn't saved" }).waitFor();
     },
   },
+  ...Object.entries(EARLIER_STATES).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
   ...Object.entries(NAME_STATES).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
   ...Object.entries(OLD_IDENTITY_STEPS).map(([step, open]) => ({
     name: `old-identity-${step}`,

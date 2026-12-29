@@ -15,6 +15,7 @@ import { confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice }
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
+import { EstimateNote } from "./EstimateNote";
 import { useShieldedFunding } from "./funding";
 
 function formatRemaining(ms: number): string {
@@ -93,7 +94,7 @@ export function Checkout({
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
   const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName("piggy"), t("giftCards.orderNote", { id: order.id })), DEFAULT_ADVANCED) : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
 
   return (
@@ -107,8 +108,7 @@ export function Checkout({
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t("giftCards.beforeFee")}</p>
             <CardMarketPrice duffs={invoice.duffs} worth={BigInt(order.cents)} />
-            {issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!ready && !issue && !sheets.held && <p className="field-hint" role="status">{t("giftCards.preparing")}</p>}
+            <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t("giftCards.preparing") : null} />
           </div>
           <DashButton ref={review} className="gift-cta-full" variant="filledBlue" size="large" disabled={!ready} onClick={() => {
             if (spec && estimate.data && ready) sheets.review(confirmedOf(spec.recipient, estimate.data, spec.change), spec);

@@ -1,13 +1,14 @@
 # Sign a stable release's checksums and update manifest with the stable release key (docs/release/STABLE-SIGNING.md).
 #
-# Dispatch it on main, for a tag vX.Y.Z that release.yml has built and whose Windows signature is on
-# detached-sigs/<tag>:
+# Dispatch it on main, for a tag vX.Y.Z that release.yml has built. By default the Windows signature is made by Azure
+# Artifact Signing. Pass the full detached-sigs/<tag> commit in windows_sig_ref to use the YubiKey fallback instead.
 #
 #   gate   no environment and no secret: ci/release/stable-gate.sh decides whether the tag may be signed.
-#   sign   the only job that sees the stable key, through the `stable-signing` environment. That environment takes main
+#   sign   the only job that sees signing credentials, through the `stable-signing` environment. That environment takes main
 #          only, so the workflow and scripts that run here are main's reviewed ones, never the tag's. It needs an
 #          approval from an account that did not start the run. The job builds nothing. It verifies the attested build
-#          and both platform signatures before it imports the key, and it cannot write to the repository.
+#          and both platform signatures before it imports the key, and it cannot write to the repository. Azure uses the
+#          same approval and GitHub OIDC. A supplied windows_sig_ref keeps the hardware-token path available.
 #   stage  no environment and no secret: puts the detached signatures on detached-sigs/<tag> and the signed .dmg in a
 #          draft release, where release-publish-signed.yml takes them.
 #
@@ -21,7 +22,7 @@
 # release-publish-signed.yml takes the signatures from this run (sign_run_id). It publishes a pre-release under test.
 # The signatures never reach detached-sigs/<tag>, from which the other route publishes straight to Latest.
 name: Sign stable release
-run-name: Sign ${{ inputs.tag }}${{ inputs.route == 'prerelease' && format(' at {0} for a pre-release, build {1}, Windows signature {2}', inputs.tag_sha, inputs.release_run_id, inputs.windows_sig_ref) || '' }}
+run-name: Sign ${{ inputs.tag }}${{ inputs.route == 'prerelease' && format(' at {0} for a pre-release, build {1}, Windows signature {2}', inputs.tag_sha, inputs.release_run_id, inputs.windows_sig_ref == '' && 'Azure Artifact Signing' || inputs.windows_sig_ref) || '' }}
 
 on:
   workflow_dispatch:
@@ -35,8 +36,9 @@ on:
         required: true
         type: string
       windows_sig_ref:
-        description: "Full 40-hex commit, the tip of detached-sigs/<tag>, holding the installer's Windows signature"
-        required: true
+        description: "Optional full 40-hex detached-sigs/<tag> commit for the YubiKey fallback. Empty uses Azure Artifact Signing"
+        required: false
+        default: ""
         type: string
       route:
         description: "candidate: a soaked candidate of the same commit, published straight to Latest. prerelease: published as a pre-release, tested, then promoted"
@@ -61,6 +63,10 @@ permissions:
 defaults:
   run:
     shell: bash
+
+env:
+  JSIGN_VERSION: "7.6"
+  JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
 
 concurrency:
   group: release-sign-stable
@@ -108,6 +114,7 @@ jobs:
       attestations: read
       contents: read
       issues: read
+      id-token: write
     steps:
       - name: Validate inputs
         env:
@@ -119,7 +126,7 @@ jobs:
         run: |
           [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::not on main" >&2; exit 1; }
           [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be vX.Y.Z" >&2; exit 1; }
-          [[ "$INPUT_WIN_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::windows_sig_ref must be a full 40-hex commit" >&2; exit 1; }
+          [[ -z "$INPUT_WIN_REF" || "$INPUT_WIN_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::windows_sig_ref must be empty or a full 40-hex commit" >&2; exit 1; }
           # Without a gate job before the approval, the commit is the one in the run's title, which the approver saw.
           [[ "$ROUTE" != prerelease ]] || GATE_SHA=$INPUT_SHA
           [[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit to sign: the gate named none, or route=prerelease has no tag_sha" >&2; exit 1; }
@@ -156,6 +163,13 @@ jobs:
         run: ci/release/stable-gate.sh --tag "$TAG" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY" --expedite "$EXPEDITE" --route "$ROUTE" --sha "$TAG_SHA"
       - name: Build pinned osslsigncode with runner OpenSSL and use runner GnuPG
         run: bash ci/github/install-signing-tools.sh
+      - name: Download the pinned jsign tool for Azure
+        if: ${{ inputs.windows_sig_ref == '' }}
+        run: |
+          java -version
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 300 --retry-max-time 900 --output "$RUNNER_TEMP/jsign.jar" \
+            "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $RUNNER_TEMP/jsign.jar" | shasum -a 256 -c -
       - name: Download and attestation-verify the unsigned build and CI's macOS signature
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,7 +179,61 @@ jobs:
           ci/release/fetch-unsigned.sh "${args[@]}"
           mkdir -p "$OUT/dist" "$OUT/feed"
           ci/release/fetch-ci-macos.sh "${args[@]}" --out-dir "$OUT"
+      - name: Check the Windows signer pin for Azure or the YubiKey fallback
+        env:
+          WIN_REF: ${{ inputs.windows_sig_ref }}
+        run: |
+          ids=docs/release/signing-identities.json
+          if [[ -z "$WIN_REF" ]]; then
+            jq -e 'has("windows_signer") and (.windows_signer.organization | type == "string" and length > 0 and (test("REPLACE_|[\\n\\r]") | not)) and (.windows_signer.eku | type == "string" and test("^1[.]3[.]6[.]1[.]4[.]1[.]311[.]97[.][0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")) and ((.windows_leaf_sha256 // "") | test("^sha256:[0-9a-fA-F]{64}$") | not)' "$ids" >/dev/null || {
+              echo "::error::Azure signing needs windows_signer and no windows_leaf_sha256 in $ids. Complete the enrollment pin before using Azure." >&2
+              exit 1
+            }
+            grep -qx -- '-----BEGIN CERTIFICATE-----' docs/release/windows-ca.pem || {
+              echo "::error::Azure signing needs the pinned Microsoft root in docs/release/windows-ca.pem" >&2
+              exit 1
+            }
+          else
+            jq -e '((.windows_leaf_sha256 // "") | test("^sha256:[0-9a-fA-F]{64}$")) and (has("windows_signer") | not)' "$ids" >/dev/null || {
+              echo "::error::the YubiKey fallback needs windows_leaf_sha256 and no windows_signer in $ids" >&2
+              exit 1
+            }
+          fi
+      - name: Sign the Windows installer with Azure Artifact Signing through OIDC
+        if: ${{ inputs.windows_sig_ref == '' }}
+        uses: azure/login@053f7285eb20bf5469ef084617b0b24d3cec53fc # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_PROD_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+      - name: Windows, sign with Azure Artifact Signing
+        if: ${{ inputs.windows_sig_ref == '' }}
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_PROD_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_PROD_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_PROD_SIGNING_PROFILE }}
+        run: |
+          [[ -n "$AZURE_SIGNING_ENDPOINT" && -n "$AZURE_SIGNING_ACCOUNT" && -n "$AZURE_SIGNING_PROFILE" ]] || {
+            echo "::error::Azure Artifact Signing variables are not set in the stable-signing environment" >&2
+            exit 1
+          }
+          endpoint=${AZURE_SIGNING_ENDPOINT#https://}
+          endpoint=${endpoint%/}
+          AZURE_SIGNING_TOKEN=$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)
+          [[ -n "$AZURE_SIGNING_TOKEN" ]] || { echo "::error::Azure returned no Artifact Signing access token" >&2; exit 1; }
+          echo "::add-mask::$AZURE_SIGNING_TOKEN"
+          export AZURE_SIGNING_TOKEN
+          args=(--version "$VERSION" --unsigned-dir "$UNSIGNED" --sigs-dir "$SIGS" --out-dir "$OUT"
+            --jsign-jar "$RUNNER_TEMP/jsign.jar" --jsign-storetype TRUSTEDSIGNING
+            --jsign-keystore "$endpoint" --jsign-alias "$AZURE_SIGNING_ACCOUNT/$AZURE_SIGNING_PROFILE"
+            --jsign-storepass-env AZURE_SIGNING_TOKEN --tsa http://timestamp.acs.microsoft.com
+            --ca-file docs/release/windows-ca.pem)
+          ci/release/sign-windows.sh "${args[@]}"
+      - name: Clear the Azure CLI session
+        if: ${{ always() && inputs.windows_sig_ref == '' }}
+        run: az account clear || true
       - name: Attach the Windows signature from detached-sigs/${{ inputs.tag }}
+        if: ${{ inputs.windows_sig_ref != '' }}
         env:
           WIN_REF: ${{ inputs.windows_sig_ref }}
         run: |
@@ -175,8 +243,13 @@ jobs:
           ci/release/fetch-windows-signature.sh "${args[@]}"
       - name: The signed installer is the pinned publisher's
         run: |
-          args=(--exe "$OUT/dist/dashpay-desktop-$VERSION-windows-x64-setup.exe"
-            --leaf-hash "$(jq -r .windows_leaf_sha256 docs/release/signing-identities.json | tr '[:upper:]' '[:lower:]')")
+          args=(--exe "$OUT/dist/dashpay-desktop-$VERSION-windows-x64-setup.exe")
+          if [[ -z "${{ inputs.windows_sig_ref }}" ]]; then
+            args+=(--signer-org "$(jq -r .windows_signer.organization docs/release/signing-identities.json)"
+              --signer-eku "$(jq -r .windows_signer.eku docs/release/signing-identities.json)")
+          else
+            args+=(--leaf-hash "$(jq -r .windows_leaf_sha256 docs/release/signing-identities.json | tr '[:upper:]' '[:lower:]')")
+          fi
           [[ -z "${WIN_CA:-}" ]] || args+=(--ca-file "$WIN_CA")
           ci/github/windows-verify-pinned.sh "${args[@]}"
       - name: Copy the files no signature changes

@@ -24,6 +24,7 @@ export const SecurityText = withTable(
     "encrypted",
     "notEncrypted",
     "encryptHint",
+    "encryptUnclear",
     "encryptedLocked",
     "oldKeyNotRemoved",
     "passphraseChanged",
@@ -127,7 +128,8 @@ export const vaultCredential = (encrypted: boolean, pass: string): CredentialSpe
 /** Encrypt wallet (QT-111, D9): the new passphrase twice, a `changeCredential` grant with the
  * unencrypted vault's own credential, then `encryptVault`. The vault ends locked. */
 export class EncryptModel extends Model {
-  step: "form" | "working" | "done" = "form";
+  /** `unclear`: it failed, and the new passphrase may be in force all the same. */
+  step: "form" | "working" | "done" | "unclear" = "form";
   error: string | null = null;
 
   constructor(private readonly api: Pick<Backend, "authorize" | "encryptVault" | "revokeGrant">) {
@@ -154,8 +156,9 @@ export class EncryptModel extends Model {
       this.changed();
     } catch (e) {
       if (grant) this.api.revokeGrant(grant).catch(() => {});
-      this.step = "form";
-      this.#fail(failureText(e));
+      this.step = hasCode(e, "vault.change_unclear") ? "unclear" : "form";
+      // There is no old passphrase to keep.
+      this.#fail(this.step === "unclear" ? SecurityText.encryptUnclear : failureText(e));
     }
   }
 
@@ -184,6 +187,11 @@ export class ChangePassphraseModel extends Model {
 
   get message(): string | null {
     return this.error ?? this.lock.message;
+  }
+
+  /** It failed, and either passphrase may be in force: `message` says to keep both. */
+  get unclear(): boolean {
+    return this.lock.code === "vault.change_unclear";
   }
 
   edited() {

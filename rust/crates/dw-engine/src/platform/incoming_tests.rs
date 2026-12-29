@@ -119,6 +119,7 @@ struct Wallet {
     moves: Vec<MoveRecord>,
     from_shielded: Vec<FromShieldedRecord>,
     withdrawals: Vec<OwnWithdrawal>,
+    linked: HashSet<[u8; 32]>,
     unlocks: Vec<Unlock>,
     cache: Snapshot,
     baseline: Option<Snapshot>,
@@ -137,6 +138,7 @@ impl Wallet {
             moves: Vec::new(),
             from_shielded: Vec::new(),
             withdrawals: Vec::new(),
+            linked: HashSet::new(),
             unlocks: Vec::new(),
             cache: Snapshot::new(),
             baseline: None,
@@ -152,6 +154,7 @@ impl Wallet {
             moves: &self.moves,
             from_shielded: &self.from_shielded,
             withdrawals: &self.withdrawals,
+            linked: &self.linked,
             unlocks: self.unlocks.clone(),
             cache: &self.cache,
             baseline: self.baseline.as_ref(),
@@ -441,6 +444,7 @@ fn only_a_done_shield_is_asked_whether_it_arrived() {
         moves: &w.moves,
         from_shielded: &[],
         withdrawals: &[],
+        linked: &HashSet::new(),
         unlocks: Vec::new(),
         cache: &w.cache,
         baseline: None,
@@ -873,6 +877,7 @@ fn a_purchase_move_arrives_once_its_payout_can_be_spent() {
         script: hex::encode(core().as_bytes()),
         credits: 2 * C * 1_000_000,
         at: AT,
+        scanned: None,
     };
     let links = HashMap::from([([1; 32], link("a")), ([2; 32], link("b"))]);
     let mut withdrawals: Vec<OwnWithdrawal> = [3, 1, 2]
@@ -886,7 +891,8 @@ fn a_purchase_move_arrives_once_its_payout_can_be_spent() {
         let own = (own.iter())
             .map(|n| Txid::from_byte_array([*n; 32]))
             .collect();
-        purchase_moves(&[], &withdrawals, (unlocks, &own), &links)
+        let sent = (dashcore::Network::Testnet, &[][..]);
+        purchase_moves(&[], &withdrawals, (unlocks, &own), &links, sent)
             .into_iter()
             .map(|(purchase, made)| {
                 assert_eq!((made.duffs, made.brings), (1_990_000, 2_000_000 - CORE_FEE));
@@ -907,4 +913,144 @@ fn a_purchase_move_arrives_once_its_payout_can_be_spent() {
     assert_eq!(read(settled, &[]), of([false, true]));
     let both = vec![(paid(1), Standing::Settled), (paid(2), Standing::Settled)];
     assert_eq!(read(both, &[]), of([false, false]));
+    // Mined, by its block's time, a day before this device said it was made.
+    let mut early = paid(1);
+    early.time = Some(AT - 86_400);
+    let settled = vec![(early, Standing::Settled)];
+    assert_eq!(read(settled, &[]), of([false, true]));
+}
+
+/// Of a move's equal parts the one payout that is in is the oldest's,
+/// whatever order the records are read in.
+#[test]
+fn one_payout_of_equal_parts_is_the_oldest_ones() {
+    let credits = 2 * C * 1_000_000;
+    let part = |at| {
+        let purchase = PurchaseIntent {
+            provider: "payment".into(),
+            order: "alone".into(),
+            duffs: 3_000_000,
+        };
+        PurchaseLink::of_step(purchase.into(), &core(), credits, at)
+    };
+    let (older, newer) = (AT, AT + 2 * 86_400);
+    let links = HashMap::from([([1; 32], part(newer)), ([2; 32], part(older))]);
+    let mut withdrawals = vec![withdrawal(1, credits), withdrawal(2, credits)];
+    (withdrawals[0].at, withdrawals[1].at) = (newer, older);
+    let mut paid = unlock(1, 2_000_000 - CORE_FEE);
+    paid.time = Some(newer + 60);
+    let unlocks = (vec![(paid, Standing::Settled)], &HashSet::new());
+    let sent = (dashcore::Network::Testnet, &[][..]);
+    let read: Vec<(u64, bool)> = purchase_moves(&[], &withdrawals, unlocks, &links, sent)
+        .into_iter()
+        .map(|(_, made)| (made.at, made.arriving))
+        .collect();
+    assert_eq!(read, [(older, false), (newer, true)]);
+}
+
+/// Home's list leaves out a payment's move whose Dash is in, though its block's
+/// time is a day before this device said it was made. Of one made for no
+/// payment the clock decides: its address may have been paid before.
+#[test]
+fn a_payments_move_that_is_in_is_not_listed_whatever_the_clock_said() {
+    let mut w = Wallet::new();
+    w.withdrawals = vec![withdrawal(1, 2 * C * 1_000_000)];
+    let mut paid = unlock(1, 2_000_000 - CORE_FEE);
+    paid.time = Some(AT - 86_400);
+    w.unlocks = vec![paid];
+    assert_eq!(w.incoming().len(), 1);
+    w.linked = HashSet::from([[1; 32]]);
+    assert!(w.incoming().is_empty());
+}
+
+/// Parts recorded in the same second are paid in the same order at each read.
+#[test]
+fn equal_parts_of_one_second_are_paid_in_one_order() {
+    let (one, two) = (withdrawal(1, C), withdrawal(2, C));
+    for given in [[one.clone(), two.clone()], [two, one]] {
+        let (sorted, awaited) = oldest_first(&given, |_| true);
+        assert_eq!(
+            sorted.iter().map(|w| w.id).collect::<Vec<_>>(),
+            [[1; 32], [2; 32]]
+        );
+        assert!(awaited.iter().all(|a| a.at.is_none()));
+    }
+}
+
+/// A move with no known height may be paid at any: it stands for all.
+#[test]
+fn payments_are_looked_for_from_the_least_height_on() {
+    let above = |heights: &[Option<u32>]| payments_above(heights.iter().copied());
+    assert_eq!(above(&[]), None);
+    assert_eq!(above(&[Some(9), Some(7), Some(8)]), Some(Some(7)));
+    assert_eq!(above(&[Some(9), None, Some(8)]), Some(None));
+}
+
+/// A damaged record stops its payment for a day, one with no date for good.
+#[test]
+fn a_damaged_record_with_no_date_stops_for_good() {
+    assert!(still_stops(AT, AT + DAMAGED_STOPS_SECS - 1));
+    assert!(!still_stops(AT, AT + DAMAGED_STOPS_SECS));
+    assert!(still_stops(0, AT));
+}
+
+/// A link that reads but names no address is damaged where the withdrawal has
+/// no row of its own, which would name it.
+#[test]
+fn a_link_to_no_address_is_damaged_without_a_row() {
+    let of = |script: &str, kept: &[[u8; 32]]| {
+        let link = serde_json::json!({
+            "purchase": {"order": "o", "duffs": 1},
+            "script": script, "credits": 1, "at": AT,
+        });
+        let key = format!("{PURCHASE_PREFIX}o:{}", hex::encode([1; 32]));
+        let (links, damaged) = links_of(vec![(key, Some(link.to_string()))], "o");
+        assert!(damaged.is_empty() && links.len() == 1);
+        assert!(unfollowed(&links, "another", &HashSet::new()).is_empty());
+        unfollowed(&links, "o", &kept.iter().copied().collect())
+    };
+    let named = hex::encode(core().as_bytes());
+    assert!(of(&named, &[]).is_empty());
+    for script in ["", "6a", "zz"] {
+        assert_eq!(of(script, &[]), [Some([1; 32])], "{script}");
+        assert!(of(script, &[[1; 32]]).is_empty(), "{script}");
+    }
+}
+
+/// A block above the best ChainLock may still be replaced.
+#[test]
+fn a_moves_height_is_no_higher_than_the_best_chainlock() {
+    assert_eq!(settled_height(Some(1_000), Some(998)), Some(998));
+    assert_eq!(settled_height(Some(1_000), Some(1_001)), Some(1_000));
+    assert_eq!(settled_height(Some(1_000), None), None);
+    assert_eq!(settled_height(None, Some(1_000)), None);
+}
+
+/// A payment of the same amount in a later block than the chain was settled
+/// to when the move was recorded, or in none, may be the one it was made for:
+/// to one payee or to several in all. Whatever this device's clock said.
+#[test]
+fn a_moves_payment_may_have_been_sent() {
+    const SETTLED: u32 = 1_000;
+    let sent = |out: u64, outputs: &[u64], height: Option<u32>| Outgoing {
+        out: Some(out),
+        outputs: outputs.to_vec(),
+        height,
+    };
+    for (sent, may) in [
+        (sent(1_000, &[1_000, 50], Some(SETTLED + 1)), true),
+        (sent(1_000, &[400, 600, 50], Some(SETTLED + 1)), true),
+        // To an address of the wallet's own.
+        (sent(0, &[1_000], Some(SETTLED + 1)), true),
+        (sent(1_000, &[1_000], None), true),
+        (sent(1_000, &[1_000], Some(SETTLED)), false),
+        (sent(1_001, &[1_001], Some(SETTLED + 1)), false),
+        (sent(1_001, &[1_001], None), false),
+    ] {
+        assert_eq!(sent.may_be(1_000, Some(SETTLED)), may, "{sent:?}");
+    }
+    // Recorded with no height: any payment of the amount may be it.
+    assert!(sent(1_000, &[1_000], Some(1)).may_be(1_000, None));
+    assert!(!sent(1_001, &[1_001], Some(1)).may_be(1_000, None));
+    assert!(Outgoing::unread().may_be(1_000, Some(SETTLED)));
 }

@@ -20,7 +20,7 @@ import { ENTRY_TEXT, FiatSecondary, FiatToggle, useFiatEntry } from "../../fiat/
 import { fieldAmount, type useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
 import { useT, t } from "../../i18n";
-import { availableLabel, changePolicy, coinSource, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, estimateRefusal, feeMode, incompleteText, isContact, mixedFeeText, outpointOf, pendingLine, pendingRefusal, sendErrorText, withSubtractFee, type Advanced, type AmountLine, type CoinChoice, type Confirmed, type Outcome, type PayForm, type PayNotice, type PayRecipient, type Sending } from "./model";
+import { askAgainMs, availableLabel, changePolicy, coinSource, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, estimateRefusal, feeMode, incompleteText, isContact, mixedFeeText, outpointOf, PayFundingUnread, pendingLine, pendingRefusal, sendErrorText, withSubtractFee, type Advanced, type AmountLine, type CoinChoice, type Confirmed, type Outcome, type PayForm, type PayNotice, type PayRecipient, type Sending } from "./model";
 import type { Recipient } from "../../api/generated/types";
 import { unsentKeeper, type Unsent } from "./unsent";
 import type { DraftApi, DraftSpec } from "./useDraft";
@@ -434,11 +434,25 @@ export function useEstimate(walletId: string, draft: DraftApi, spec: DraftSpec |
   const b = useBackend();
   const sync = useShownSync(b);
   const { chain, amountUnit } = shown;
+  /** How many estimates in a row ended because an order's earlier moves can't be read, and what that said. */
+  const unread = useRef<{ failures: number; text: string | null }>({ failures: 0, text: null });
   // Under the wallet's coin keys: a payment or new coins refresh the estimate (events.ts).
   const estimate = useQuery({
     queryKey: [...keys.coinsAll(walletId), "estimate", recipientRevision, spec] as const,
-    queryFn: () => draft.estimate(spec!),
+    queryFn: () =>
+      draft.estimate(spec!).then(
+        (e) => {
+          unread.current.failures = 0;
+          return e;
+        },
+        (e: unknown) => {
+          unread.current = e instanceof PayFundingUnread ? { failures: unread.current.failures + 1, text: e.text } : { failures: 0, text: null };
+          throw e;
+        },
+      ),
     enabled: !!spec && !hold,
+    // Asked again only while it is enabled and its page shows: a lock, an expired order or another page ends it.
+    refetchInterval: (q) => (q.state.error instanceof PayFundingUnread ? askAgainMs(unread.current.failures) : false),
     retry: false,
     gcTime: 0,
   });
@@ -474,7 +488,9 @@ export function useEstimate(walletId: string, draft: DraftApi, spec: DraftSpec |
   });
   let general: string | null = null;
   let notice: PayNotice | null = null;
-  if (mixed) general = mixed;
+  // A read that is made again clears its error meanwhile: what it said stays until there is an answer.
+  if (!!spec && !hold && estimate.isPending && unread.current.failures > 0) general = unread.current.text;
+  else if (mixed) general = mixed;
   // A refusal of a field shows under it and here too: Review's reason is the footer's.
   else if (estimate.isError) ({ general, notice } = estimateRefusal(estimate.error, !!spec && isContact(spec.recipient), refusal?.text ?? null, sync?.caughtUp !== true));
   else if (advanced.coins === "selected" && advanced.selected.length === 0) general = t("pay.form.chooseCoins");
@@ -487,7 +503,9 @@ export function useEstimate(walletId: string, draft: DraftApi, spec: DraftSpec |
   /** A phone's line for the amount's refusal (`AmountLine`); `null` with no refusal of it. */
   const fieldLine = (index = 0): AmountLine | null => (refusal?.field === "amount" && refusedIndex === index ? (refusal.line ?? { line: refusal.text }) : null);
   const ready = !!spec && estimate.isSuccess && !estimate.isFetching && !hold;
-  return { estimate, general, notice, fieldError, fieldLine, ready, offer: subtracted && offer.isSuccess ? offer.data.totalSent : null };
+  /** Said until a read made again went through: its room stays, so that nothing under it moves. */
+  const cleared = estimate.isSuccess ? unread.current.text : null;
+  return { estimate, general, cleared, notice, fieldError, fieldLine, ready, offer: subtracted && offer.isSuccess ? offer.data.totalSent : null };
 }
 
 /** Max (U-03): everything the chosen coins can pay, the fee subtracted from it. */
@@ -901,6 +919,8 @@ export function PayFooter({
   offer,
   reviewLabel,
   form = "address",
+  above,
+  heldBy,
 }: {
   reviewLabel?: string;
   /** Which form this is, for what an incomplete one still needs. */
@@ -919,14 +939,20 @@ export function PayFooter({
   shown: Shown;
   ready: boolean;
   reviewRef: Ref<HTMLButtonElement>;
+  /** What has to be answered before Review, on a row of its own above it. */
+  above?: ReactNode;
+  /** The id of the text in `above` that says why Review waits, while it does. */
+  heldBy?: string;
 }) {
   const t = useT();
   const fiat = usePhoneFiat(shown.phone);
   const waiting = incomplete ? incompleteText(form) : t("pay.checking");
   return (
     <div className="pay-footer" data-testid="pay-footer">
+      {above}
       <div className="pay-footer-text" aria-live="polite">
-        {problem ? (
+        {/* A phone has no room for the fee beside what is asked first. */}
+        {shown.phone && heldBy && !problem ? null : problem ? (
           <>
             <span className="form-problem" id="pay-reason" data-testid="pay-problem">
               {problem}
@@ -963,7 +989,7 @@ export function PayFooter({
           </span>
         ) : null}
       </div>
-      <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} why={problem ?? waiting} whyId="pay-reason">
+      <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} aria-describedby={heldBy} why={problem ?? (heldBy ? null : waiting)} whyId="pay-reason">
         {reviewLabel ?? t("pay.form.review")}
       </DashButton>
     </div>

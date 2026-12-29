@@ -14,7 +14,7 @@ use crate::device_unlock::fake::{FakeStore, HELD, Outcome};
 use crate::device_unlock::{
     DeviceKeyState, DeviceSecret, DeviceStoreError, DeviceUnavailableReason, PinMark, PinProbe,
 };
-use crate::device_unlock_tests::promptly;
+use crate::device_unlock_tests::{UNCLEAR_NEW, UNCLEAR_OLD, UNDONE, fail_vault_writes, promptly};
 use crate::ipc_tests::Demo;
 use crate::pin_unlock::{
     self, AttemptRecord, BootClock, BootInstant, Cap, MARK_LEN, OpenError, PIN_MAX_ATTEMPTS,
@@ -1522,6 +1522,228 @@ fn a_set_a_pin_that_went_through_is_not_reported_failed_when_its_status_cannot_b
         "app.pin_required",
     );
     assert_eq!(unlock_pin(&demo, PIN).unwrap()["state"], "unlocked");
+}
+
+/// After a restart the app asks for the PIN. Only where the passphrase is in force does that lead to it.
+#[test]
+fn pin_to_passphrase_that_fails_leaves_a_way_in_after_a_restart() {
+    for (faults, code, pin_opens) in [
+        (&UNDONE[..], "storage", true),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", true),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", false),
+    ] {
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let (demo, ..) = pin_wallet(&store, &clock);
+        unlock_pin(&demo, PIN).unwrap();
+        let entries = pin_entries(&store);
+        fail_vault_writes(&session_dir(&demo).join(dw_vault::VAULT_DIR), faults);
+        let change = json!({ "pin": PIN, "newPassphrase": "correct horse battery" });
+        demo.err("pin_to_passphrase", change, code);
+        assert_eq!(pin_entries(&store), entries, "{faults:?}");
+        demo.ok("close_network", json!({}));
+        demo.open();
+        if pin_opens {
+            assert_eq!(unlock_pin(&demo, PIN).expect("PIN")["state"], "unlocked");
+        } else {
+            let e = unlock_pin(&demo, PIN).expect_err("the passphrase is in force");
+            assert_eq!(
+                crate::pin_unlock_tests::code(&e),
+                "app.device_unlock_not_protected",
+                "{e}"
+            );
+            let status = demo.ok("unlock", json!({ "passphrase": "correct horse battery" }));
+            assert_eq!(status["state"], "unlocked");
+        }
+    }
+}
+
+/// The other way round nobody knows the new PIN's secret. Undone, the passphrase opens the wallet at the first
+/// try. Unclear, the PIN's entry stays and the app asks for the PIN first, which opens the wallet or leads to
+/// the passphrase.
+#[test]
+fn passphrase_to_pin_that_fails_leaves_a_way_in_after_a_restart() {
+    let typed = json!({ "passphrase": "correct horse battery" });
+    for (faults, code, pin_opens) in [
+        (&UNDONE[..], "storage", false),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", false),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", true),
+    ] {
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let demo = phone(&store, &clock);
+        demo.ok("create_vault", typed.clone());
+        fail_vault_writes(&session_dir(&demo).join(dw_vault::VAULT_DIR), faults);
+        let change = json!({ "passphrase": "correct horse battery", "newPin": PIN });
+        demo.err("passphrase_to_pin", change, code);
+        assert_eq!(
+            pin_entries(&store).is_empty(),
+            code == "storage",
+            "{faults:?}"
+        );
+        demo.ok("close_network", json!({}));
+        demo.open();
+        if pin_opens {
+            assert_eq!(unlock_pin(&demo, PIN).expect("PIN")["state"], "unlocked");
+            continue;
+        }
+        if code != "storage" {
+            demo.err("unlock", typed.clone(), "app.pin_required");
+            let e = unlock_pin(&demo, PIN).expect_err("the passphrase is in force");
+            assert_eq!(
+                crate::pin_unlock_tests::code(&e),
+                "app.device_unlock_not_protected",
+                "{e}"
+            );
+        }
+        assert_eq!(demo.ok("unlock", typed.clone())["state"], "unlocked");
+    }
+}
+
+/// Before that restart the session still holds the old vault, which refuses the new PIN. Its entry stays all
+/// the same: the file may need it.
+#[test]
+fn a_new_pin_in_doubt_is_not_dropped_before_the_restart() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let demo = phone(&store, &clock);
+    demo.ok(
+        "create_vault",
+        json!({ "passphrase": "correct horse battery" }),
+    );
+    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+    fail_vault_writes(&vault, &UNCLEAR_NEW);
+    demo.err(
+        "passphrase_to_pin",
+        json!({ "passphrase": "correct horse battery", "newPin": PIN }),
+        "vault.change_unclear",
+    );
+    let entries = pin_entries(&store);
+    demo.ok("lock", json!({}));
+    // Not one try reaches the vault: its count would write the old file back, and start a wait.
+    for _ in 0..4 {
+        let e = unlock_pin(&demo, PIN).expect_err("this session holds the old vault");
+        assert_eq!(code(&e), "app.device_unlock_restart", "{e}");
+    }
+    assert_eq!(pin_entries(&store), entries);
+    demo.behind_lock_gate();
+    demo.ok("close_network", json!({}));
+    demo.open();
+    assert_eq!(unlock_pin(&demo, PIN).unwrap()["state"], "unlocked");
+}
+
+/// A typed passphrase has no entry to keep: the answer alone tells the user which to keep.
+#[test]
+fn a_typed_change_that_fails_leaves_a_way_in_after_a_restart() {
+    for (faults, code, new_opens) in [
+        (&UNDONE[..], "storage", false),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", false),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", true),
+    ] {
+        let demo = Demo::new();
+        demo.open();
+        demo.ok("create_vault", json!({ "passphrase": "old words" }));
+        fail_vault_writes(&session_dir(&demo).join(dw_vault::VAULT_DIR), faults);
+        demo.err(
+            "change_passphrase",
+            json!({ "oldPassphrase": "old words", "newPassphrase": "new words" }),
+            code,
+        );
+        demo.ok("close_network", json!({}));
+        demo.open();
+        let opens = if new_opens { "new words" } else { "old words" };
+        let status = demo.ok("unlock", json!({ "passphrase": opens }));
+        assert_eq!(status["state"], "unlocked", "{faults:?}");
+    }
+}
+
+/// While the first change is in doubt, a second one would name the wrong passphrases to keep, or say that nothing
+/// changed: it waits for the restart, after which the first one's answer still holds.
+#[test]
+fn a_second_change_waits_until_the_first_is_out_of_doubt() {
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": "old words" }));
+    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+    fail_vault_writes(&vault, &UNCLEAR_NEW);
+    let change = |new: &str| json!({ "oldPassphrase": "old words", "newPassphrase": new });
+    demo.err(
+        "change_passphrase",
+        change("new words"),
+        "vault.change_unclear",
+    );
+    demo.err(
+        "change_passphrase",
+        change("third words"),
+        "app.device_unlock_restart",
+    );
+    demo.err(
+        "passphrase_to_pin",
+        json!({ "passphrase": "old words", "newPin": PIN }),
+        "app.device_unlock_restart",
+    );
+    demo.ok("close_network", json!({}));
+    demo.open();
+    demo.ok("unlock", json!({ "passphrase": "new words" }));
+
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let grant = || {
+        demo.ok(
+        "authorize",
+        json!({ "purpose": { "kind": "changeCredential" }, "walletId": null, "credential": { "kind": "unencrypted" } }),
+    )["id"]
+        .clone()
+    };
+    fail_vault_writes(&session_dir(&demo).join(dw_vault::VAULT_DIR), &UNCLEAR_NEW);
+    let encrypt = |new: &str| json!({ "newPassphrase": new, "grantId": grant() });
+    demo.err(
+        "encrypt_vault",
+        encrypt("new words"),
+        "vault.change_unclear",
+    );
+    demo.err(
+        "encrypt_vault",
+        encrypt("other words"),
+        "app.device_unlock_restart",
+    );
+    demo.ok("close_network", json!({}));
+    demo.open();
+    demo.ok("unlock", json!({ "passphrase": "new words" }));
+}
+
+/// The first passphrase: undone, the wallet asks for none after a restart. Unclear, it may ask for the new one.
+#[test]
+fn an_encryption_that_fails_leaves_a_way_in_after_a_restart() {
+    for (faults, code, encrypted) in [
+        (&UNDONE[..], "storage", false),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", false),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", true),
+    ] {
+        let demo = Demo::new();
+        demo.open();
+        demo.ok("create_vault", json!({ "passphrase": null }));
+        let grant = demo.ok(
+            "authorize",
+            json!({ "purpose": { "kind": "changeCredential" }, "walletId": null, "credential": { "kind": "unencrypted" } }),
+        )["id"]
+            .clone();
+        fail_vault_writes(&session_dir(&demo).join(dw_vault::VAULT_DIR), faults);
+        demo.err(
+            "encrypt_vault",
+            json!({ "newPassphrase": "new words", "grantId": grant }),
+            code,
+        );
+        demo.ok("close_network", json!({}));
+        demo.open();
+        assert_eq!(
+            demo.ok("lock_status", json!({}))["encrypted"],
+            encrypted,
+            "{faults:?}"
+        );
+        if encrypted {
+            let status = demo.ok("unlock", json!({ "passphrase": "new words" }));
+            assert_eq!(status["state"], "unlocked");
+        }
+    }
 }
 
 #[test]

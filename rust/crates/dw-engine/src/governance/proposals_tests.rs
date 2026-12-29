@@ -1602,8 +1602,8 @@ fn a_tick_reads_the_history_once_and_never_for_settled_proposals() {
 }
 
 /// Rows 59 and 65: a fee mined in a block a fork replaced, with no event
-/// announcing it, has no depth once the truncation is found, so its coins
-/// are an unseen fee's again.
+/// announcing it, has no depth once the truncation is found, and is an
+/// unconfirmed payment of the wallet.
 #[test]
 fn a_fee_in_a_replaced_block_has_no_depth_after_a_silent_truncation() {
     use platform_wallet::key_wallet_manager::WalletInterface;
@@ -1627,14 +1627,14 @@ fn a_fee_in_a_replaced_block_has_no_depth_after_a_silent_truncation() {
         wm.write().await.truncate_above(TIP - 10).unwrap();
     });
     let guard = f.engine.block_on(f.session.replay_guard(wallet, 0));
-    let inputs: HashSet<OutPoint> = fee.input.iter().map(|i| i.previous_output).collect();
-    let after = held(&p);
+    let after = super::fee_statuses(&f.session, &wallet, &[&fee], TIP)[0];
     eprintln!(
-        "ROW5965 fee mined at {}, silent truncation to {}: guard {guard:?}, unseen fee inputs {after:?}",
+        "ROW5965 fee mined at {}, silent truncation to {}: guard {guard:?}, fee {after:?}",
         TIP - 5,
         TIP - 10
     );
-    assert_eq!(after, inputs, "the fee keeps its depth");
+    assert_eq!(after, (Some(0), false), "the fee keeps its depth");
+    assert!(held(&p).is_empty(), "the wallet has the fee");
 }
 
 /// MG-06 D26 (issue #148): `e` is the refusal of a draft named as a

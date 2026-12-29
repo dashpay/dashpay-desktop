@@ -104,6 +104,7 @@ import type {
   DissolvePreview,
   DissolveRequest,
   DroppedNoticeRow,
+  EarlierPayment,
   EligibilityName,
   ErrorCode,
   EvonodeCredits,
@@ -132,6 +133,7 @@ import type {
   GrantPurposeSpec,
   GrantRequest,
   HapticKind,
+  HeldTransaction,
   HistoryFilterRequest,
   HistoryRequest,
   HistoryRows,
@@ -209,6 +211,7 @@ import type {
   OutPoint,
   PasteHint,
   PastePlace,
+  PaymentArrival,
   PaymentLockInfo,
   PaymentSourceName,
   PaymentSyncName,
@@ -315,6 +318,7 @@ import type {
   SyncLoopStatus,
   SyncPassReport,
   SyncStatus,
+  SyncWait,
   TaxCategoryName,
   TimedHistoryRows,
   TipAddresses,
@@ -369,6 +373,7 @@ import type {
   WalletName,
   WalletSummary,
   WatchOnlyOptions,
+  WifiAnswer,
   WithdrawAmount,
   WithdrawOutcome,
   WithdrawQuote,
@@ -391,6 +396,9 @@ export const MAX_TXIDS = 256;
 /** Seconds without progress before the engine reports a sync stall. */
 export const ENGINE_STALL_SECS = 45;
 
+/** Seconds without progress before the check of the stored blocks counts as hanging. */
+export const CHECK_STUCK_SECS = 300;
+
 /**
  * How the app was launched: the self-test, the forced theme, and the
  * network `openNetwork` opens by default: the window's, which
@@ -408,6 +416,14 @@ export function launchInfo(): Promise<LaunchInfo> {
  */
 export function recentNotices(): Promise<Array<RecentNotice>> {
   return invoke<Array<RecentNotice>>("recent_notices");
+}
+
+/**
+ * Payments the native bridge withheld during lock, oldest first. Each
+ * read drains the active network's pending list after unlock.
+ */
+export function takeHeldTransactions(network: string): Promise<Array<HeldTransaction>> {
+  return invoke<Array<HeldTransaction>>("take_held_transactions", { network });
 }
 
 /**
@@ -1549,11 +1565,12 @@ export function rotatePeers(): Promise<null> {
 
 /**
  * Schedules a compact-filter rescan of every wallet of the network.
- * Returns once scheduled; progress arrives as `sync` events. The rewind
- * is not persisted: after a restart, call it again.
+ * Returns once scheduled; progress arrives as `sync` events. It goes on
+ * after a restart, and the wallets' Dash is held until it is through.
+ * `answer`: to "Wait for Wi-Fi?", where it has blocks downloaded.
  */
-export function rescan(from: RescanStart): Promise<null> {
-  return invoke<null>("rescan", { from });
+export function rescan(from: RescanStart, answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("rescan", { from, answer });
 }
 
 /**
@@ -1594,33 +1611,63 @@ export function historyGap(): Promise<WalletHistoryGap | null> {
 }
 
 /**
- * "Rebuild index": deletes the SPV chain data and keeps wallets, vault
- * and app data. SPV must be stopped; the next `startSpv` syncs headers
- * again and rescans each wallet from its birth height. Refused with
+ * "Rebuild index": stops SPV, deletes its chain data, keeps wallets,
+ * vault and app data, and has SPV sync headers again and rescan each
+ * wallet from its birth height. SPV goes on as before whether the reset succeeds
+ * or not; a download that waits for Wi-Fi goes on waiting. Refused with
  * `app.network_busy` while mixing, as a network switch is, and with
  * `coinjoin.inputs_held` while a signed round's inputs are held.
  */
-export function resetChainData(): Promise<null> {
-  return invoke<null>("reset_chain_data");
+export function resetChainData(answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("reset_chain_data", { answer });
 }
 
 /**
  * Edits a wallet's birth height. Lower than its filter checkpoint: a
  * rescan of the wallet from `height` is scheduled. Above the known
- * tip: `height_out_of_range`.
+ * tip: `height_out_of_range`. `answer`: to "Wait for Wi-Fi?", if a phone
+ * asked, as in `resetChainData`.
  */
-export function setBirthHeight(walletId: string, height: number): Promise<null> {
-  return invoke<null>("set_birth_height", { walletId, height });
+export function setBirthHeight(walletId: string, height: number, answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("set_birth_height", { walletId, height, answer });
 }
 
 /**
  * Starts SPV. Returns once the start is scheduled: the wallets'
  * DashPay bring-up runs first, `spvState` is `starting` meanwhile and
  * `spvStateChanged` reports the start. Idempotent while starting or
- * running.
+ * running. A download that waits for Wi-Fi goes on waiting.
  */
 export function startSpv(): Promise<null> {
   return invoke<null>("start_spv");
+}
+
+/**
+ * Whether the sync waits for Wi-Fi. Read again on `ShellEvent::SyncWait`.
+ * A computer's never does.
+ */
+export function syncWait(): Promise<SyncWait> {
+  return invoke<SyncWait>("sync_wait");
+}
+
+/**
+ * The answer to "Wait for Wi-Fi?", kept until the download it is given for
+ * is through, after a restart too. `for_import`: given before an import,
+ * which must begin only once this has returned; `wifi_import_ended` takes
+ * the number that is returned. An answer that can't be kept is an error
+ * and changes nothing.
+ */
+export function answerWifi(answer: WifiAnswer, forImport: boolean): Promise<number> {
+  return invoke<number>("answer_wifi", { answer, forImport });
+}
+
+/**
+ * The import that `answer_wifi` was told of has ended. `failed`: it added
+ * no wallet, so the answer goes and the one before it holds again. An
+ * answer given meanwhile stays.
+ */
+export function wifiImportEnded(answer: number, failed: boolean): Promise<null> {
+  return invoke<null>("wifi_import_ended", { answer, failed });
 }
 
 /**
@@ -1632,11 +1679,11 @@ export function stopSpv(): Promise<null> {
 }
 
 /**
- * Whether a payment that waits for Dash on its way to the Dash wallet can
- * start now.
+ * Whether a payment of the wallet that waits for Dash on its way to the
+ * Dash wallet can start now.
  */
-export function paymentSync(): Promise<PaymentSyncName> {
-  return invoke<PaymentSyncName>("payment_sync");
+export function paymentSync(walletId: string): Promise<PaymentSyncName> {
+  return invoke<PaymentSyncName>("payment_sync", { walletId });
 }
 
 /**
@@ -2080,6 +2127,17 @@ export function draftPrepare(draft: number, grantId: string): Promise<PreparedTx
  */
 export function draftBroadcast(draft: number, prepared: number): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("draft_broadcast", { draft, prepared });
+}
+
+/**
+ * The draft's payment waits for Dash on its way to the Dash wallet, from
+ * before that Dash is moved: no wait for Wi-Fi stops the sync until the
+ * payment is sent, can't be prepared, or the draft is closed, for eleven
+ * minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+ * moved now. `waits` false: it is not going to be sent.
+ */
+export function draftWaits(draft: number, waits: boolean): Promise<null> {
+  return invoke<null>("draft_waits", { draft, waits });
 }
 
 /**
@@ -2838,7 +2896,7 @@ export function incomingTransfers(walletId: string): Promise<Array<IncomingTrans
 }
 
 /**
- * The moves from Shielded made for the gift card order `order` of
+ * The moves from Shielded made for the payment `order` of
  * `provider`, the oldest first: a restart in the middle of one goes on
  * with it.
  */
@@ -3176,6 +3234,13 @@ export function shieldedReceiveAddress(walletId: string): Promise<ShieldedAddres
 }
 
 /**
+ * Another address of the same Shielded balance, for Receive's New address.
+ */
+export function shieldedNewAddress(walletId: string): Promise<ShieldedAddress> {
+  return invoke<ShieldedAddress>("shielded_new_address", { walletId });
+}
+
+/**
  * What moving `amount` of the Core balance into the pool costs and
  * buys.
  */
@@ -3195,10 +3260,31 @@ export function shieldPaymentQuote(walletId: string, to: string, amountDuffs: nu
  * Pays the Shielded address `to` from the Dash wallet under `grant`,
  * with `coins` from those coins alone, as quoted. `payee`: the username
  * whose published address `to` is; the pending payment and its history
- * name them.
+ * name them. `acceptEarlier`: the `warn` payments of `earlierPayments`
+ * the user was warned of.
  */
-export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string, coins: Array<OutPoint> | null, payee: ShieldPayee | null): Promise<ShieldOutcome> {
-  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant, coins, payee });
+export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string, coins: Array<OutPoint> | null, payee: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldOutcome> {
+  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant, coins, payee, acceptEarlier });
+}
+
+/**
+ * The earlier payments of the Dash wallet to the person at the Shielded
+ * address `to` (`payee`: the username it belongs to) that stand between
+ * them and a new payment, oldest first; empty where none does. For one
+ * whose result is not known it asks Platform and scans, 30 seconds at
+ * most.
+ */
+export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
+  return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
+}
+
+/**
+ * Keeps whether the user says that the payment by lock `txid` arrived,
+ * once it is proved used with no sign of its arrival. Sends and settles
+ * nothing; a later answer corrects it.
+ */
+export function answerEarlierPayment(walletId: string, txid: string, arrived: boolean): Promise<PaymentArrival> {
+  return invoke<PaymentArrival>("answer_earlier_payment", { walletId, txid, arrived });
 }
 
 /**
@@ -3252,10 +3338,11 @@ export function shieldedSendQuote(walletId: string, to: string, credits: string)
 
 /**
  * Shielded → Shielded: sends `credits` to `to` under `grant`. `tip`: the
- * username whose published address `to` is.
+ * username whose published address `to` is. `acceptEarlier` as for
+ * `shieldPayment`.
  */
-export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean, tip: ShieldPayee | null): Promise<ShieldedSpendOutcome> {
-  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded, tip });
+export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean, tip: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldedSpendOutcome> {
+  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded, tip, acceptEarlier });
 }
 
 /**
@@ -3311,7 +3398,7 @@ export function shieldedMost(walletId: string, kind: ShieldedSpendKind): Promise
 /**
  * Shielded → the wallet's own Dash wallet or Platform address: moves
  * `credits` as quoted, in one or more transitions, under `grant`.
- * `purchase`: the gift card payment a move to the Dash wallet is for.
+ * `purchase`: the payment a move to the Dash wallet is for.
  * `purpose` of any other: what is not said is a payment, refused while
  * the sync is not running (`platform.sync_not_ready`) before `grant` is
  * used, as a gift card's is.
@@ -3335,7 +3422,7 @@ export function shieldedMoveDismiss(walletId: string, id: string): Promise<Shiel
 }
 
 /**
- * Gives up the rest of the moves made for a gift card order that were
+ * Gives up the rest of the moves made for a payment that were
  * cut off part way, before a payment of the order moves it itself.
  */
 export function stopPurchaseMoves(walletId: string, provider: string, order: string): Promise<null> {
@@ -4122,6 +4209,14 @@ export function deviceLocate(fresh: boolean): Promise<Located> {
 }
 
 /**
+ * Whether the phone's connection may charge for data; `true` without a
+ * connection.
+ */
+export function deviceMetered(): Promise<boolean> {
+  return invoke<boolean>("device_metered");
+}
+
+/**
  * The renderer drew the app's return from the background (the lock
  * screen when Auto-Lock locked, else the app): a phone takes away the
  * cover it laid over the app as it stopped. Nothing elsewhere.
@@ -4905,6 +5000,14 @@ export function giftCardOpenTerms(): Promise<null> {
 }
 
 /**
+ * Opens a web address from a card's terms or instructions in the
+ * browser: only one a seller gave this run, over HTTPS.
+ */
+export function giftCardOpenLink(link: string): Promise<null> {
+  return invoke<null>("gift_card_open_link", { link });
+}
+
+/**
  * Verifies the email code, saves the generated password, and signs in.
  */
 export function giftCardVerifyEmail(walletId: string, code: string): Promise<GiftAccount> {
@@ -5195,10 +5298,10 @@ export function cardsrelayGiftCardSignOut(walletId: string): Promise<CardsRelayA
 }
 
 /**
- * CardsRelay's orderable merchants (no sign-in needed).
+ * CardsRelay's orderable merchants in `country`, a two-letter code (no sign-in needed).
  */
-export function cardsrelayGiftCardMerchants(): Promise<Array<CardsRelayMerchant>> {
-  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants");
+export function cardsrelayGiftCardMerchants(country: string): Promise<Array<CardsRelayMerchant>> {
+  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants", { country });
 }
 
 /**
@@ -5216,11 +5319,12 @@ export function cardsrelayGiftCardMerchant(merchantId: string, name: string): Pr
 }
 
 /**
- * Orders one CardsRelay gift card, refunds to this wallet. `network`:
+ * Orders one CardsRelay gift card of `cents` hundredths of `currency`, the
+ * one the user was shown, refunds to this wallet. `network`:
  * how it will be paid; the order says which one CardsRelay took.
  */
-export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder> {
-  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents, discountBps, network });
+export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, currency: string, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder> {
+  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents, currency, discountBps, network });
 }
 
 /**
@@ -5777,6 +5881,7 @@ export function historyPageTimed(walletId: string, request: HistoryRequest): Pro
 export type CommandArgs = {
   launch_info: {  };
   recent_notices: {  };
+  take_held_transactions: { network: string };
   startup_mark: { mark: string };
   ui_settings: {  };
   set_ui_settings: { settings: UiSettings };
@@ -5904,17 +6009,20 @@ export type CommandArgs = {
   sync_status: {  };
   peers: {  };
   rotate_peers: {  };
-  rescan: { from: RescanStart };
+  rescan: { from: RescanStart; answer: WifiAnswer | null };
   rescan_progress: {  };
   cancel_rescan: {  };
   node_info: {  };
   warnings: {  };
   history_gap: {  };
-  reset_chain_data: {  };
-  set_birth_height: { walletId: string; height: number };
+  reset_chain_data: { answer: WifiAnswer | null };
+  set_birth_height: { walletId: string; height: number; answer: WifiAnswer | null };
   start_spv: {  };
+  sync_wait: {  };
+  answer_wifi: { answer: WifiAnswer; forImport: boolean };
+  wifi_import_ended: { answer: number; failed: boolean };
   stop_spv: {  };
-  payment_sync: {  };
+  payment_sync: { walletId: string };
   spv_running: {  };
   spv_state: {  };
   dashpay_startup: { walletId: string };
@@ -5964,6 +6072,7 @@ export type CommandArgs = {
   draft_estimate: { draft: number };
   draft_prepare: { draft: number; grantId: string };
   draft_broadcast: { draft: number; prepared: number };
+  draft_waits: { draft: number; waits: boolean };
   draft_abandon: { draft: number; prepared: number };
   prepared_summary: { prepared: number };
   draft_create_unsigned: { draft: number };
@@ -6104,16 +6213,19 @@ export type CommandArgs = {
   shielded_sync_info: { walletId: string };
   shielded_sync: { walletId: string };
   shielded_receive_address: { walletId: string };
+  shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
-  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null };
+  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
+  earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
+  answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
   stuck_shield_fundings: { walletId: string };
   shield_mixed_coins: { walletId: string; grant: string };
   resume_shield: { walletId: string; txid: string; grant: string };
   shielded_send_quote: { walletId: string; to: string; credits: string };
-  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; tip: ShieldPayee | null };
+  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; tip: ShieldPayee | null; acceptEarlier: Array<string> };
   unshield_quote: { walletId: string; credits: string; to: string | null };
   unshield_to_core: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; purpose: MovePurposeName | null };
   unshield_to_platform_quote: { walletId: string; credits: string; to: string | null };
@@ -6217,6 +6329,7 @@ export type CommandArgs = {
   device_open_location_settings: {  };
   device_set_screen_bright: { on: boolean };
   device_locate: { fresh: boolean };
+  device_metered: {  };
   device_uncover: {  };
   device_page_loaded: {  };
   device_set_texts: { texts: ShellTexts };
@@ -6313,6 +6426,7 @@ export type CommandArgs = {
   gift_card_accounts: { walletId: string };
   gift_card_signup: { walletId: string; email: string; termsAccepted: boolean };
   gift_card_open_terms: {  };
+  gift_card_open_link: { link: string };
   gift_card_verify_email: { walletId: string; code: string };
   gift_card_sign_in: { walletId: string; account: string | null };
   gift_card_sign_out: { walletId: string };
@@ -6351,10 +6465,10 @@ export type CommandArgs = {
   cardsrelay_gift_card_account: { walletId: string };
   cardsrelay_gift_card_sign_in: { walletId: string };
   cardsrelay_gift_card_sign_out: { walletId: string };
-  cardsrelay_gift_card_merchants: {  };
+  cardsrelay_gift_card_merchants: { country: string };
   cardsrelay_gift_card_logo: { merchantId: string };
   cardsrelay_gift_card_merchant: { merchantId: string; name: string };
-  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number; discountBps: number; network: CardsRelayNetwork };
+  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number; currency: string; discountBps: number; network: CardsRelayNetwork };
   cardsrelay_gift_card_orders: { walletId: string };
   cardsrelay_gift_card_details: { walletId: string; orderId: string };
   cardsrelay_gift_card_open_claim: { walletId: string; orderId: string; card: number; host: string };
@@ -6427,6 +6541,7 @@ export type CommandArgs = {
 export type CommandResults = {
   launch_info: LaunchInfo;
   recent_notices: Array<RecentNotice>;
+  take_held_transactions: Array<HeldTransaction>;
   startup_mark: number;
   ui_settings: UiSettings;
   set_ui_settings: UiSettings;
@@ -6563,6 +6678,9 @@ export type CommandResults = {
   reset_chain_data: null;
   set_birth_height: null;
   start_spv: null;
+  sync_wait: SyncWait;
+  answer_wifi: number;
+  wifi_import_ended: null;
   stop_spv: null;
   payment_sync: PaymentSyncName;
   spv_running: boolean;
@@ -6614,6 +6732,7 @@ export type CommandResults = {
   draft_estimate: TxEstimate;
   draft_prepare: PreparedTxHandle;
   draft_broadcast: BroadcastOutcome;
+  draft_waits: null;
   draft_abandon: null;
   prepared_summary: PreparedTxSummary;
   draft_create_unsigned: string;
@@ -6754,9 +6873,12 @@ export type CommandResults = {
   shielded_sync_info: ShieldedSyncInfo;
   shielded_sync: ShieldedStatus;
   shielded_receive_address: ShieldedAddress;
+  shielded_new_address: ShieldedAddress;
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
+  earlier_payments: Array<EarlierPayment>;
+  answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
   shield_mixed_quote: MixedShieldQuote;
   stuck_shield_fundings: Array<StuckShieldFunding>;
@@ -6867,6 +6989,7 @@ export type CommandResults = {
   device_open_location_settings: null;
   device_set_screen_bright: null;
   device_locate: Located;
+  device_metered: boolean;
   device_uncover: null;
   device_page_loaded: null;
   device_set_texts: null;
@@ -6963,6 +7086,7 @@ export type CommandResults = {
   gift_card_accounts: Array<GiftStoredAccount>;
   gift_card_signup: GiftAccount;
   gift_card_open_terms: null;
+  gift_card_open_link: null;
   gift_card_verify_email: GiftAccount;
   gift_card_sign_in: GiftAccount;
   gift_card_sign_out: GiftAccount;
@@ -7079,6 +7203,7 @@ export type CommandName = keyof CommandResults;
 export const COMMANDS: Record<CommandName, string> = {
   launch_info: "app",
   recent_notices: "app",
+  take_held_transactions: "app",
   startup_mark: "app",
   ui_settings: "app",
   set_ui_settings: "app",
@@ -7215,6 +7340,9 @@ export const COMMANDS: Record<CommandName, string> = {
   reset_chain_data: "chain",
   set_birth_height: "chain",
   start_spv: "chain",
+  sync_wait: "chain",
+  answer_wifi: "chain",
+  wifi_import_ended: "chain",
   stop_spv: "chain",
   payment_sync: "chain",
   spv_running: "chain",
@@ -7266,6 +7394,7 @@ export const COMMANDS: Record<CommandName, string> = {
   draft_estimate: "send",
   draft_prepare: "send",
   draft_broadcast: "send",
+  draft_waits: "send",
   draft_abandon: "send",
   prepared_summary: "send",
   draft_create_unsigned: "send",
@@ -7406,9 +7535,12 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_sync_info: "identity",
   shielded_sync: "identity",
   shielded_receive_address: "identity",
+  shielded_new_address: "identity",
   shield_quote: "identity",
   shield_payment_quote: "identity",
   shield_payment: "identity",
+  earlier_payments: "identity",
+  answer_earlier_payment: "identity",
   shield_from_core: "identity",
   shield_mixed_quote: "identity",
   stuck_shield_fundings: "identity",
@@ -7519,6 +7651,7 @@ export const COMMANDS: Record<CommandName, string> = {
   device_open_location_settings: "device",
   device_set_screen_bright: "device",
   device_locate: "device",
+  device_metered: "device",
   device_uncover: "device",
   device_page_loaded: "device",
   device_set_texts: "device",
@@ -7615,6 +7748,7 @@ export const COMMANDS: Record<CommandName, string> = {
   gift_card_accounts: "gift_cards",
   gift_card_signup: "gift_cards",
   gift_card_open_terms: "gift_cards",
+  gift_card_open_link: "gift_cards",
   gift_card_verify_email: "gift_cards",
   gift_card_sign_in: "gift_cards",
   gift_card_sign_out: "gift_cards",
@@ -7856,6 +7990,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "vault.wallet_secret_exists",
   "vault.os_store_unavailable",
   "vault.corrupt",
+  "vault.change_unclear",
   "signer.locked",
   "signer.path_not_allowed",
   "signer.key_mismatch",
@@ -7901,6 +8036,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "compat.passphrase_required",
   "compat.wrong_passphrase",
   "compat.no_hd_chain",
+  "compat.no_private_keys",
+  "compat.unsupported_hd_material",
   "compat.network_mismatch",
   "compat.invalid_key_material",
   "compat.watch_only",
@@ -8083,6 +8220,10 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.too_many_notes",
   "shielded.unrecorded_spend",
   "shielded.tip_pending",
+  "shielded.earlier_open",
+  "shielded.earlier_unconfirmed",
+  "shielded.earlier_arrived",
+  "shielded.earlier_unchecked",
   "shielded.spend_pending",
   "shielded.spend_refused",
   "shielded.mixing_active",
@@ -8204,6 +8345,9 @@ export const LOCKED_COMMANDS: readonly CommandName[] = [
   "trezor_cancel",
   "bitrefill_gift_card_cancel_sign_in",
   "start_spv",
+  "sync_wait",
+  "answer_wifi",
+  "wifi_import_ended",
   "take_links",
   "route_link",
   "shell_sync",
@@ -8213,6 +8357,7 @@ export const LOCKED_COMMANDS: readonly CommandName[] = [
   "scan_qr_image",
   "classify_address",
   "device_info",
+  "device_metered",
   "device_haptic",
   "device_share",
   "device_set_status_bar",

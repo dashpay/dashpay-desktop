@@ -333,9 +333,10 @@ impl From<engine::IncomingTransfer> for IncomingTransfer {
     }
 }
 
-/// The gift card payment a move from Shielded to the Dash wallet is made
-/// for: the order `order` of the seller `provider`, and what its invoice
-/// asks for.
+/// The payment a move from Shielded to the Dash wallet is made for: the
+/// order `order` of the gift card seller `provider`, and what its invoice
+/// asks for. A payment with no order of its own (a swap's deposit, a
+/// merchant's request) goes by one name for all of the wallet's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseIntent {
@@ -359,29 +360,47 @@ impl From<PurchaseIntent> for engine::PurchaseIntent {
     }
 }
 
-/// A move made for a gift card order that went, or still may.
+/// A move made for a payment that went, or still may.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseMove {
+    /// Its shielded history row's id.
+    pub id: String,
+    /// The wallet's own address it pays, which no other move does; a move of
+    /// several transitions pays one with all of them.
+    pub address: String,
+    /// UNIX seconds it was recorded.
+    pub at: u64,
     /// The payment it was made for (`PurchaseIntent.duffs`).
     pub duffs: u64,
     /// What it brings to the Dash wallet at least, in duffs.
     pub brings: u64,
     /// The Dash wallet can't spend it yet.
     pub arriving: bool,
+    /// The wallet sent as much as the payment to someone else since, or may
+    /// have: it can't be said that the payment was not sent.
+    pub maybe_paid: bool,
 }
 
 impl From<engine::PurchaseMove> for PurchaseMove {
     fn from(m: engine::PurchaseMove) -> Self {
         let engine::PurchaseMove {
+            id,
+            address,
+            at,
             duffs,
             brings,
             arriving,
+            maybe_paid,
         } = m;
         PurchaseMove {
+            id,
+            address,
+            at,
             duffs,
             brings,
             arriving,
+            maybe_paid,
         }
     }
 }

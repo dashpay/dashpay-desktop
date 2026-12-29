@@ -6,7 +6,7 @@
 import { useEffect } from "react";
 import type { Backend } from "../api/backend";
 import { hasCode } from "../api/backend";
-import type { UiSettings, UpdateAvailability, UpdatePhase, UpdateStatus } from "../api/generated/types";
+import type { UiSettings, UpdateAvailability, UpdateChannel, UpdatePhase, UpdateStatus } from "../api/generated/types";
 import { ui } from "../app/ui";
 import { showToast } from "../components/toast";
 import { t } from "../i18n";
@@ -14,9 +14,10 @@ import { failureText, Model } from "../onboarding/model";
 
 export type UpdatesApi = Pick<Backend, "updateStatus" | "checkForUpdate" | "installUpdate" | "restartToUpdate" | "openUpdateNotes" | "openReleasesPage">;
 
-/** The first automatic check waits this long after launch, then one runs a day. */
-export const AUTO_CHECK_DELAY_MS = 60_000;
-export const AUTO_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How often the app looks whether an automatic check is due, from a minute after launch. */
+export const AUTO_CHECK_TICK_MS = 60_000;
+/** The time between automatic checks. Release candidates come out more often than stable releases. */
+export const AUTO_CHECK_EVERY_MS: Record<UpdateChannel, number> = { stable: 24 * 60 * 60 * 1000, candidate: 6 * 60 * 60 * 1000 };
 
 /** What the Updates card shows: the phase, once this copy can update itself. */
 export type UpdatesView = { kind: "loading" } | { kind: "unavailable"; reason: Exclude<UpdateAvailability, "available"> } | UpdatePhase;
@@ -57,6 +58,8 @@ export class UpdatesModel extends Model {
   status: UpdateStatus | null = null;
   problem: string | null = null;
   busy = false;
+  /** When this run last asked the feed, by itself or for the user; `null` before that. */
+  checkedAt: number | null = null;
   #statusRequest = 0;
 
   constructor(
@@ -105,6 +108,7 @@ export class UpdatesModel extends Model {
     if (this.busy) return null;
     const before = this.view;
     this.#statusRequest++;
+    this.checkedAt = Date.now();
     this.busy = true;
     await this.attempt(async () => (this.status = await this.api.checkForUpdate()));
     this.busy = false;
@@ -170,28 +174,29 @@ export function updatesModel(api: UpdatesApi): UpdatesModel {
   return model;
 }
 
-/** One automatic check: only when the user turned it on and this copy can update itself. Returns
- * the version it found, when that is news. */
+/** One automatic check: only when the user turned it on, this copy can update itself and the track's
+ * time since the last check is over. Returns the version it found, when that is news. */
 export async function automaticCheck(model: UpdatesModel, prefs: Pick<UiSettings, "checkUpdatesAutomatically">): Promise<string | null> {
   if (!prefs.checkUpdatesAutomatically) return null;
   if (!model.status) await model.load();
   if (model.status?.availability !== "available") return null;
+  const since = model.checkedAt === null ? null : Date.now() - model.checkedAt;
+  // A clock set back makes `since` negative: check, rather than wait for the old time to come round.
+  if (since !== null && since >= 0 && since < AUTO_CHECK_EVERY_MS[model.status.channel]) return null;
   return model.check();
 }
 
-/** The automatic check: a minute after launch, then once a day, each one only when the user has it
- * on. A newly found version says so in a toast. */
+/** The automatic check: a minute after launch, then every 6 hours on the release-candidate track and
+ * once a day on the stable one, each one only when the user has it on. It looks at the clock each
+ * minute, so a changed track or a computer that slept needs no new timer. A newly found version says
+ * so in a toast. */
 export function useAutomaticUpdateCheck(api: UpdatesApi) {
   useEffect(() => {
     const tick = () =>
       void automaticCheck(updatesModel(api), ui.get().prefs).then((version) => {
         if (version) showToast(t("settings.updates.foundToast", { version }), 8);
       });
-    const first = setTimeout(tick, AUTO_CHECK_DELAY_MS);
-    const every = setInterval(tick, AUTO_CHECK_EVERY_MS);
-    return () => {
-      clearTimeout(first);
-      clearInterval(every);
-    };
+    const timer = setInterval(tick, AUTO_CHECK_TICK_MS);
+    return () => clearInterval(timer);
   }, [api]);
 }

@@ -4,7 +4,13 @@ import { describe, expect, it } from "vitest";
 import { DASH_MARK } from "./dashMark";
 
 const root = resolve(__dirname, "../../..");
-const DRAWINGS = ["src/components/icons/vector/dash-glyph.svg", "src/dex/icons/dash.svg", "../../rust/crates/dw-app/icons/ios-app-icon.svg"];
+const DRAWINGS = [
+  "src/components/icons/vector/dash-glyph.svg",
+  "src/dex/icons/dash.svg",
+  "../../rust/crates/dw-app/icons/ios-app-icon.svg",
+  "../../rust/crates/dw-app/icons/ios-app-icon-dark.svg",
+  "../../rust/crates/dw-app/icons/ios-app-icon-tinted.svg",
+];
 const APPROXIMATION = "M12.6 9.5h7.6";
 
 describe("the Dash mark", () => {

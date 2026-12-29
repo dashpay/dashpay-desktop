@@ -53,8 +53,7 @@ goes without the list). Follow [`1.0.1-notes.md`](1.0.1-notes.md):
       system (in a "stable" block: a candidate's file names differ). Everything else is in `<details>` sections by area,
       with a blank line after `<summary>` and before `</details>`.
 - [ ] **One line per paragraph and list item.** GitHub shows every line break in a release body, so don't wrap the text.
-- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is, and the bold warning while there is no
-      completed security review ("No third-party security audit has been done. Use small amounts only.").
+- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is.
 - [ ] **What is in X.Y**: by area, as the user sees it.
 - [ ] **Known limitations**: what does not work or behaves surprisingly, in the user's words; signing and
       notarization state (section 6).
@@ -190,12 +189,13 @@ reaches signing secrets, CI's Apple credentials):
      when an unsigned pre-1.0 stable tag is explicitly intended.
 3. A tag does not touch `continuous` or the per-build releases of `main`.
 4. **Signed stable release publishing ([`SIGNING.md`](SIGNING.md)):** no Windows or PGP private key lives in GitHub
-   Actions; CI's Apple Developer ID (`release-signing`) signs the macOS app. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
+   Actions; CI's Apple Developer ID (`release-signing`) signs the macOS app and Azure Artifact Signing signs the Windows
+   installer through OIDC in the approved `stable-signing` job. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
    `docs/release/release-backup-key.asc`) live in this repository at the tag and fail closed until populated. On
    stable `vX.Y.Z` tags, CI embeds only the stable update manifest URL (`DW_ENABLE_UPDATER=1`; the two OpenPGP keys
    are pinned from `docs/release/`). The release signer takes CI's macOS signature (`ci/release/fetch-ci-macos.sh`;
    with `DW_STABLE_MACOS_LOCAL=1`, Dash Core Developer ID + `notarytool`/`stapler` on the Mac), signs locally on macOS
-   (YubiKey Authenticode via `osslsigncode`, and the release PGP key), stores the detached
+   (the release PGP key, and the YubiKey Authenticode fallback when Azure is unavailable), stores the detached
    signatures on this repository's branch `detached-sigs/<tag>`, and runs `.github/workflows/release-publish-signed.yml` (on
    `--ref vX.Y.Z` in the secret-less `release` environment). That attaches and verifies every signature against
    the exact attested unsigned build and publishes all **12** final assets (all attested):
@@ -215,7 +215,7 @@ reaches signing secrets, CI's Apple credentials):
 
 | Location | Kind | Used by | Purpose | Without it |
 |---|---|---|---|---|
-| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex `pgp_fingerprint` and `pgp_backup_fingerprint`, 10-char `apple_team_id`, and `windows_leaf_sha256` (`sha256:<64-hex>`) via reviewed PR | Fails closed (placeholders rejected) |
+| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex PGP fingerprints, 10-char `apple_team_id`, and either Azure `windows_signer` (organization and EKU) or the YubiKey `windows_leaf_sha256` via reviewed PR | Fails closed (placeholders rejected) |
 | `docs/release/release-backup-key.asc` | repo file (at tag) | stable builds, `sign-stable-release.sh` | The backup key, which stable apps also accept on an update manifest; never verifies `SHA256SUMS.asc` | Only the release key signs manifests |
 | `docs/release/release-key.asc` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml` | Pinned armored PGP release public key (never loaded from `detached-sigs/<tag>`). A candidate signed in CI is checked against `ci_pgp_fingerprint` and `docs/release/ci-release-key.asc` instead, a separate key that never verifies a stable release ([`CI-SIGNING.md`](CI-SIGNING.md)) | Fails closed |
 | `environment: release` | GitHub environment (0 secrets) | `release-publish-signed.yml` | Restricts signed-publish runs to `v*` tags | Manual workflow protection only |
@@ -287,6 +287,55 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       `curl -sL https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json | jq .version`.
 - [ ] The previous stable release (1.0 or later), installed as an AppImage, finds the update in Settings ▸ About ▸
       Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows, by hand).
+### Before a stable release becomes Latest
+
+The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
+wallet. `ci/release/promotion-gate.sh` asks for its result when a stored format of the wallet changed, and names the
+versions to start from: Latest, and versions that were taken back after it, because copies of those stay installed.
+Go through the plan once for each of them. If no format changed, or no version is out yet, the gate doesn't ask.
+
+Run it on testnet with the final files. It ends when every step has passed, not after a set time. It can start as soon
+as the tag's build is done, because the Linux and macOS files don't change afterwards, and the Windows installer only
+gets its signature. `ci/release/ship.sh` says so and prints the line for the result.
+
+- [ ] 1. In the old version, make a wallet with a payment received and one sent, a DashPay username, a contact and a
+      Shielded balance, and a second wallet with a payment. Lock a coin, label an address, make a payment request and
+      change a setting. Note all of it with the balances and the Activity rows, and make a backup. Keep a copy of the
+      data folder.
+- [ ] 2. Open the same data with the new version. It unlocks with the same passphrase, says it is up to date, and shows
+      the same balances (Dash, Platform and Shielded), Activity rows, username, contact, locked coin, label, payment
+      request and setting.
+- [ ] 3. Quit and start again during the first start after the update, while it syncs and right after it has caught up,
+      and once more after ending it with `kill -9` during the sync. Balances and Activity stay the same each time.
+- [ ] 4. Close the second wallet and open it again. Its balance and Activity stay the same.
+- [ ] 5. Send a payment and receive one. Both show in Activity and are confirmed.
+- [ ] 6. Send a payment in the old version, quit before it is in a block, and update. It shows once and is confirmed.
+- [ ] 7. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
+- [ ] 8. Copy a data folder that the new version has used, and open the copy with the old version. Write down what
+      happens. It doesn't have to work, but the release notes say so if it doesn't.
+- [ ] 9. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
+      show.
+
+A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
+one.
+
+When every step has passed, write the result, before or after the signing. Check first that the files you tested are the
+ones the line names: `ci/release/build-files.sh` downloads and checks the files of a build and prints the checksum over
+them, and the published ones are in `SHA256SUMS`. Write the result in an issue or a comment of this repository, with an account that can write to it:
+the systems, the date, what step 8 showed, and which steps did not run on which system. It is public, so leave out
+addresses and anything about your own wallets. Add one of these lines for each version you started from. `ship.sh`
+prints the first, for the files of the build, and the gate prints the second, for the published ones:
+
+```text
+Test plan passed: vOLD to vX.Y.Z, build files <checksum that build-files.sh prints>
+Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <SHA-256 of SHA256SUMS>
+```
+
+Give its address to `ci/release/ship.sh` or `ci/release/promote.sh` as `--plan-result URL`. The gate checks the line, the
+checksum and the author's access, and the release page links the result.
+
+### Once it is Latest
+
 - [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
 
 ## 8. Rollback

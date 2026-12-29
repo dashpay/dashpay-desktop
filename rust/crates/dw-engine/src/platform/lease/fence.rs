@@ -1513,6 +1513,25 @@ impl FenceState {
         })
     }
 
+    pub(super) fn shield_payments(
+        &self,
+        wallet: WalletId,
+    ) -> Vec<super::mode_b::ShieldPaymentLock> {
+        let mut out: Vec<_> = (self.signed_locks.iter())
+            .filter(|((owner, step), _)| *owner == wallet && step.starts_with("shield/pay-"))
+            .flat_map(|((_, step), locks)| {
+                locks.iter().map(|lock| super::mode_b::ShieldPaymentLock {
+                    step: step.clone(),
+                    txid: lock.txid,
+                    seq: lock.seq,
+                    at: lock.at,
+                })
+            })
+            .collect();
+        out.sort_by_key(|p| p.seq);
+        out
+    }
+
     /// The asset locks the calls of funding `step` signed (§2a.6).
     pub(super) fn signed_locks(&self, wallet: &WalletId, step: &str) -> &[SignedLock] {
         self.signed_locks
@@ -2420,6 +2439,8 @@ impl LeaseTable {
                             .map(|o| OutPoint::new(Txid::from_byte_array(o.txid), o.vout))
                             .collect(),
                         durable: true,
+                        seq: l.seq,
+                        at: l.at,
                     });
             }
             for t in calls.tombstones {
@@ -4219,6 +4240,19 @@ impl LeaseTable {
                     if !i.fence.call_marked(&wallet, &step) {
                         return Err("a signing funding call's marker no longer stands");
                     }
+                    let seq = 1
+                        + (i.fence.signed_locks.values().flatten())
+                            .map(|l| l.seq)
+                            .max()
+                            .unwrap_or_default();
+                    let at = crate::events::unix_now();
+                    let signed = SignedLock {
+                        txid: lock.txid,
+                        inputs: lock.inputs.clone(),
+                        durable: false,
+                        seq,
+                        at,
+                    };
                     let known = i
                         .fence
                         .signed_locks
@@ -4227,19 +4261,10 @@ impl LeaseTable {
                     match known.iter().find(|l| l.txid == lock.txid) {
                         Some(l) if l.durable => continue,
                         Some(_) => {}
-                        None => known.push(SignedLock {
-                            txid: lock.txid,
-                            inputs: lock.inputs.clone(),
-                            durable: false,
-                        }),
+                        None => known.push(signed.clone()),
                     }
                     if !found.iter().any(|(s, l)| *s == step && l.txid == lock.txid) {
-                        let pending = SignedLock {
-                            txid: lock.txid,
-                            inputs: lock.inputs.clone(),
-                            durable: false,
-                        };
-                        found.push((step, pending));
+                        found.push((step, signed));
                     }
                 }
                 // Its call ended before its store: the library call outlived

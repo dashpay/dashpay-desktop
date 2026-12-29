@@ -5814,6 +5814,7 @@ fn a_stale_release_after_unload_and_reload_keeps_the_new_same_txid_claim() {
     drop(first);
     assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
 
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     engine.block_on(session.load_wallet(id)).unwrap();
     let second = prepare_payment();
@@ -8736,10 +8737,12 @@ fn a_chainlock_applied_while_both_wallets_were_closed_beats_a_locked_payment() {
     let (_dir, engine, session, id, paid, winner) = locked_payment_with_a_plain_winner();
     let a = OutPoint::new(paid.txid(), 0);
     let other = second_wallet(&engine, &session);
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     let winner_block = block_hash(std::slice::from_ref(&winner));
     header_chain(&session, &[(TIP + 1, winner_block)]);
     chain_lock(&engine, &session, other, TIP + 1, winner_block);
+    engine.block_on(session.store_scanned_block(other));
     engine.block_on(session.unload_wallet(other)).unwrap();
     engine.block_on(session.load_wallet(id)).unwrap();
     mined(&engine, &session, id, TIP, vec![paid]);
@@ -8846,6 +8849,7 @@ pub(super) fn reload_with_headers(
     id: WalletId,
     chain: &[(u32, dashcore::BlockHash)],
 ) {
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     header_chain(session, chain);
     engine.block_on(session.load_wallet(id)).unwrap();

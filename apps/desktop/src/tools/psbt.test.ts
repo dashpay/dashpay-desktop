@@ -61,6 +61,22 @@ function psbt(lock: Partial<LockStatus> = { encrypted: false }, walletId: string
 }
 
 describe("PSBT (QT-076…079)", () => {
+  it("says that the wallet is catching up when signing is refused during a rescan", async () => {
+    for (const [code, text] of [
+      ["rescan_in_progress", "The wallet is catching up with the network. Try again once it has finished."],
+      ["rescan_interrupted", "A rescan was interrupted. Run it again first."],
+    ] as const) {
+      const { m, api } = psbt();
+      api.signPsbt.mockRejectedValueOnce(appError(code));
+      await m.loadText(UNSIGNED);
+      await m.sign();
+      expect(m.error).toBe(text);
+      await m.sign();
+      expect(m.error).toBeNull();
+      expect(m.psbt).toBe(SIGNED);
+    }
+  });
+
   it("rechecks Trezor coins before authorization when a loaded payment goes stale", async () => {
     const { m, byPsbt, api, vault } = psbt();
     byPsbt[UNSIGNED] = analysis({ signability: "trezor" });
@@ -315,6 +331,14 @@ describe("PSBT (QT-076…079)", () => {
       ),
     );
     expect(held.m.earlier).not.toEqual({ kind: "unknown" });
+
+    // A coin the wallet no longer has, or holds for another payment: not sent.
+    const gone = psbt();
+    gone.api.broadcastPsbt.mockRejectedValueOnce(appError("send.outpoint_unavailable"));
+    await gone.m.loadText(SIGNED);
+    await gone.m.broadcast();
+    expect(gone.m.error).toBe(PsbtText.broadcastFailed("A selected coin is no longer available. Choose the coins again."));
+    expect(gone.m.earlier).not.toEqual({ kind: "unknown" });
 
     const unknown = psbt();
     unknown.api.broadcastPsbt.mockRejectedValueOnce(appError("psbt.broadcast_unknown"));

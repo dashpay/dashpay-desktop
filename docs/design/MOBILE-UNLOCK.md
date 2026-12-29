@@ -310,13 +310,20 @@ shared `open_slot_b`, so there is one implementation.
   a recovery from a passphrase wallet that stops midway leaves that wallet a
   passphrase wallet.
 - A pending slot is deleted only when the vault write certainly did not
-  happen. A write that failed with a storage or I/O error may have renamed the
-  new vault into place before failing (the directory sync), so its slot stays
-  pending and the vault opens with it at the next launch. Until the network
+  happen. A create or a recovery that failed with a storage or I/O error may have
+  renamed the new vault into place before failing (the directory sync), so its slot
+  stays pending and the vault opens with it at the next launch. A change of the
+  passphrase tells the two apart (`Vault::persist_or_undo`): `storage` means that the
+  old file is on disk for certain, so the new slot goes and the old way opens the
+  wallet at once; `vault.change_unclear` means that either may be, so no slot goes and
+  the user is told to keep both. An old file that is back under its name without any
+  folder sync that held counts as unclear: a power cut can still bring the new one. Until the network
   is opened again, which reads the vault from disk, another create or
-  recovery with the device lock is refused (`app.device_unlock_restart`, "close
+  recovery with the device lock, and any change of the passphrase or the first
+  one, is refused (`app.device_unlock_restart`, "close
   and reopen the app"), as its new pending entry would replace the one the
-  vault may now use. An
+  vault may now use. No refused slot is dropped until then either: the session goes
+  by the vault it holds, not by the file. An
   orphan secret costs nothing; a deleted one would brick the vault.
 - The store authenticates what it returns (AES-GCM), so a secret the vault
   refuses is the one stored, and either the vault's passphrase changed since
@@ -325,8 +332,8 @@ shared `open_slot_b`, so there is one implementation.
   change is refused without a write. Only the index's own slot can be marked
   (a recovery's previous slot is refused), and a device unlock, which holds
   the change lock from its read to its unlock, clears a mark the vault has
-  just disproved, but not in a session whose "Add a passphrase" failed in a
-  way that may have written the file: that session still holds the old
+  just disproved, but not in a session whose "Add a passphrase" may have
+  written the file (`vault.change_unclear`): that session still holds the old
   passphrase in memory, so the mark waits for the next one, and "Add a
   passphrase" and the device create and recovery are refused
   (`app.device_unlock_restart`) until then. A refused secret whose slot is marked
@@ -918,7 +925,7 @@ computer keeps its copies, which open with their old passphrase.
 | `reveal_lost_phrase(wallet, prompt)` | the phrase of a wallet that is not backed up, while a new PIN is due: the phone's own lock (one prompt each time, where it has one), then the phrase read with the key in memory, with the check `confirm_phrase_backup` takes. Nothing is written |
 | `start_over_with_pin(pin, prompt)` | an empty vault in place of one whose PIN's key the phone lost ("No recovery phrase" above) |
 | `pin_to_passphrase(pin, new)` | attempt; forget any device slot (a PIN wallet keeps none; one a "Set a PIN" left holds S, and the PIN still opens the vault), aborting if that fails; mark the PIN slot superseding (keeping where its mark came from); change the vault passphrase hex(S) → new; forget every PIN and biometric item (and slot B). A change refused without a write leaves the mark as it was |
-| `passphrase_to_pin(passphrase, pin)` | the typed passphrase checked first (one vault attempt; a wrong one writes nothing), then a new S in a PIN slot written already marked superseding, then the vault passphrase typed → hex(S), slot B off, commit. Cut short before its seal: a marked slot without a seal is no PIN slot, and the wallet takes its passphrase. Cut short after the seal, before the change: an unlock with the PIN finds the vault refusing S, removes the marked slot and answers `app.device_unlock_not_protected` (the wallet asks for its passphrase) |
+| `passphrase_to_pin(passphrase, pin)` | the typed passphrase checked first (one vault attempt; a wrong one writes nothing), then a new S in a PIN slot written already marked superseding, then the vault passphrase typed → hex(S), slot B off, commit. Cut short before its seal: a marked slot without a seal is no PIN slot, and the wallet takes its passphrase. Cut short after the seal, before the change: an unlock with the PIN finds the vault refusing S, removes the marked slot and answers `app.device_unlock_not_protected` (the wallet asks for its passphrase). A change that failed: `storage`, the slot goes and the passphrase still opens the wallet; `vault.change_unclear`, the slot stays and is not tried on the vault until a restart, after which the wallet asks for the PIN first |
 | `device_to_pin(pin, prompt)` | the device secret (one prompt), checked to open the vault (a stale one is handled as on unlock and nothing is written), sealed under the PIN in a new PIN slot written marked as coming from the device lock (`superseding`, `fromDevice`), then committed (which clears the mark), then the device slot goes; the vault does not change. Stopped before its seal, the marked slot reads as no PIN (its seal is missing) and the device slot still opens the wallet. With the seal written but not committed (stopped, or a commit that failed, which keeps the device slot), the PIN wins: any unlock the PIN's secret opens (the PIN or its biometric item) clears the mark, and only once that clear is written does the device slot go. The attempt that may destroy the seal (the tenth on a backed-up wallet) runs only once that mark is cleared, under the same one-at-a-time lock as the attempt (a clear that fails tries nothing and counts nothing), and the device slot goes after the destroy: the wallet reads as a destroyed PIN wallet (restore with the phrase), never as the device lock it replaced. A device slot left by a failed forget after that is refused while the wallet reads as a PIN wallet. Change PIN and turning the PIN's biometric item on prove the PIN alone, not that the vault opens with its secret, so they leave the mark. A PIN slot wins over a leftover device slot, and the next PIN unlock removes it |
 | `set_pin_biometric(pin, on)` | attempt; on: the biometric item (one biometric prompt); off: it goes |
 | `remove_biometric_unlock` | on a PIN wallet, also removes the biometric item (no credential: it only removes a way in) |

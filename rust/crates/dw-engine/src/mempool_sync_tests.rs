@@ -42,6 +42,8 @@ mod islock_spendable_tests;
 #[cfg(unix)]
 #[path = "kill9_abandon_tests.rs"]
 mod kill9_abandon_tests;
+#[path = "mined_records_tests.rs"]
+mod mined_records_tests;
 #[path = "own_spend_balance_tests.rs"]
 mod own_spend_balance_tests;
 #[path = "own_spend_disk_tests.rs"]
@@ -52,6 +54,8 @@ mod psbt_sent_mark_tests;
 mod removed_payment_way_out_tests;
 #[path = "restore_holds_tests.rs"]
 mod restore_holds_tests;
+#[path = "scanned_block_tests.rs"]
+mod scanned_block_tests;
 #[path = "signed_coin_pin_tests.rs"]
 mod signed_coin_pin_tests;
 #[path = "spend_unconfirmed_tests.rs"]
@@ -66,6 +70,8 @@ mod store_repair_tests;
 mod stored_verdict_tests;
 #[path = "stuck_lock_repair_tests.rs"]
 mod stuck_lock_repair_tests;
+#[path = "stuck_sync_event_tests.rs"]
+mod stuck_sync_event_tests;
 #[path = "withheld_coin_tests.rs"]
 mod withheld_coin_tests;
 

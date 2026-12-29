@@ -8,8 +8,8 @@ publish = false
 [workspace]
 
 [dependencies]
-drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "ee2ffd000b300522d1b6712082c8fbb361135add" }
-dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "ee2ffd000b300522d1b6712082c8fbb361135add", features = ["random-identities"] }
+drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc" }
+dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", features = ["random-identities"] }
 
 [profile.dev]
 opt-level = 1

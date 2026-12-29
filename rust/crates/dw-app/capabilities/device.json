@@ -22,6 +22,7 @@
     "allow-device-open-location-settings",
     "allow-device-set-screen-bright",
     "allow-device-locate",
+    "allow-device-metered",
     "allow-device-uncover",
     "allow-device-page-loaded",
     "allow-device-copy-secret",

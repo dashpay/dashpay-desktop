@@ -1,21 +1,41 @@
 import { useSyncExternalStore } from "react";
-import { currentLanguage, systemRegionLocale, useT } from "../../i18n";
+import { currentLanguage, regionLocale, useT } from "../../i18n";
 import { ANYWHERE, SUPPORTED_COUNTRIES } from "./model";
 
-/** The country whose gift cards Stores lists: the system's region when supported, else the US;
- * chosen in the Stores filters, kept for the run. */
-let country: string = (() => {
+const COUNTRY_KEY = "dw.giftCards.country";
+const supported = (code: string | null | undefined): string | null => SUPPORTED_COUNTRIES.find((c) => c.code === code)?.code ?? null;
+
+function keptCountry(): string | null {
   try {
-    const region = new Intl.Locale(systemRegionLocale() ?? "en-US").region;
-    return SUPPORTED_COUNTRIES.some((c) => c.code === region) ? region! : "US";
+    return supported(localStorage.getItem(COUNTRY_KEY));
   } catch {
-    return "US";
+    return null;
   }
-})();
+}
+
+function regionCountry(): string | null {
+  try {
+    return supported(new Intl.Locale(regionLocale() ?? "en-US").region);
+  } catch {
+    return null;
+  }
+}
+
+let country: string | null = null;
 const countryWatchers = new Set<() => void>();
 
+/** The country whose gift cards Stores lists: the one last chosen in the Stores filters, else the
+ * system's region where a seller sells there, else the US. */
+export const giftCountry = (): string => (country ??= keptCountry() ?? regionCountry() ?? "US");
+
 export function setGiftCountry(code: string) {
+  if (code === giftCountry()) return;
   country = code;
+  try {
+    localStorage.setItem(COUNTRY_KEY, code);
+  } catch {
+    // Without storage the choice holds for the run.
+  }
   for (const w of countryWatchers) w();
 }
 
@@ -25,8 +45,8 @@ export function useGiftCountry(): string {
       countryWatchers.add(w);
       return () => void countryWatchers.delete(w);
     },
-    () => country,
-    () => country,
+    giftCountry,
+    giftCountry,
   );
 }
 

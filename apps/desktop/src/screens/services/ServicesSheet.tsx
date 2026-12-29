@@ -66,6 +66,11 @@ export function SwapServicesSheet({ onAgreed, onClose }: { onAgreed: () => void;
   );
 }
 
+function ipText(sellers: readonly ProviderId[]) {
+  if (!sellers.includes("cardsrelay")) return sellers.includes("bitrefill") ? "services.giftCards.ipBitrefill" : "services.giftCards.ip";
+  return sellers.includes("bitrefill") ? "services.giftCards.ipBitrefillCardsRelay" : "services.giftCards.ipCardsRelay";
+}
+
 export function GiftServicesSheet({ sellers, onAgreed, onClose }: { sellers: readonly ProviderId[]; onAgreed: () => void; onClose: () => void }) {
   const t = useT();
   const name = useProviderName();
@@ -76,7 +81,7 @@ export function GiftServicesSheet({ sellers, onAgreed, onClose }: { sellers: rea
       points={[
         { icon: "mail", title: t("services.giftCards.emailTitle"), text: t("services.giftCards.email") },
         { icon: "giftCard", title: t("services.giftCards.orderTitle"), text: t("services.giftCards.order") },
-        { icon: "globe", title: t("services.giftCards.ipTitle"), text: t(sellers.includes("bitrefill") ? "services.giftCards.ipBitrefill" : "services.giftCards.ip") },
+        { icon: "globe", title: t("services.giftCards.ipTitle"), text: t(ipText(sellers)) },
       ]}
       testId="gift-services"
       onContinue={() => {

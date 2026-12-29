@@ -302,6 +302,7 @@ export const errors = {
     unavailable: "{provider} isn't available right now. Try again later.",
     declined: "{provider} declined the request. Check the details and try again.",
     /** `said`: the company's own words, in the language it wrote them in, such as "Out of stock". */
+    // In every language the marks around {said} are “ and ” (in Arabic, from the right, ” and “), as around an app's name in `dashpay.connect.app.claim`.
     declinedSaying: "{provider} declined the request. The company says: “{said}”",
     unreadable: "{provider} gave an answer DashPay Desktop can't read. Try again later.",
     signIn: "Sign in to {provider} again.",
@@ -333,7 +334,7 @@ export const errors = {
     email: "Enter a valid email address.",
     minimum: "The amount is below this card's minimum.",
     maximum: "The amount is above this card's maximum.",
-    /** `amount` is in US dollars: "$25.00". */
+    /** `amount` is in the card's currency: "$25.00", "£25.00" or "€25.00". */
     minimumOf: "The amount is below this card's minimum of {amount}.",
     maximumOf: "The amount is above this card's maximum of {amount}.",
     otherAmount: "The shop doesn't sell that amount. Choose another amount.",
@@ -349,6 +350,8 @@ export const errors = {
     invoiceExpired: "The invoice is not available, or has expired.",
     invoiceChanged: "The order's payment request changed. Open the order again.",
     priceChanged: "The order's price changed.",
+    /** A gift card the user was about to buy, shown in pounds, euros or US dollars, is sold in another currency by now. */
+    currencyChanged: "The card's currency changed. Close the card and open it again.",
     notSaved: "The gift card orders could not be read or saved.",
     /** The invoice or its price is not the one shown before. The order may have been paid already: a retry says this too. */
     invoiceReplaced: "This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.",

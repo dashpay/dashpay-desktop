@@ -3,7 +3,6 @@ import type { Tree } from "../core";
 export const tokens = {
   title: "Tokens",
   pay: "Send tokens",
-  manage: "Manage tokens",
   identityOnly: "Identity only",
   loading: "Checking token balances…",
   error: "Couldn't load tokens.",

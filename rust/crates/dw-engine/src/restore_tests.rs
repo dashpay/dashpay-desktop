@@ -1562,6 +1562,15 @@ fn store_synced_only(session: &NetworkSession, id: WalletId, height: u32) {
     live.store.flush(id.0).unwrap();
 }
 
+/// `id` was scanned to a block at `height`.
+fn store_block(engine: &Engine, session: &NetworkSession, id: WalletId, height: u32) {
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let block = format!("1:{height}:{}", "ff".repeat(32));
+    let write =
+        session.appdb_op(move |db| db.set_setting(&scope, crate::scanned_block::KEY, Some(&block)));
+    engine.block_on(write).unwrap();
+}
+
 fn replay_record(engine: &Engine, session: &NetworkSession, id: WalletId) -> Option<(u32, u32)> {
     let live = session.live().unwrap();
     (engine.block_on(live.replay.get(id)).unwrap()).map(|r| (r.reached, r.target))
@@ -1621,30 +1630,43 @@ fn a_quit_mid_import_replays_from_the_birth_at_the_next_open() {
 /// checkpoint, before the load rewound: the next open replays from it.
 #[test]
 fn a_quit_mid_load_replays_from_the_checkpoint_the_wallet_was_closed_at() {
-    let (_dir, engine, session, id) = engine_wallet();
-    store_checkpoint(&engine, &session, id, HEIGHT);
-    engine.block_on(session.unload_wallet(id)).unwrap();
-    assert_eq!(
-        wide_scan(&engine, &session, id),
-        Some(crate::keys::WideScan::From(HEIGHT))
-    );
-    let live = session.live().unwrap();
-    live.store.set_unloaded(id.0, false);
-    engine.block_on(live.manager.load_from_persistor()).unwrap();
-    store_checkpoint(&engine, &session, id, HEIGHT + 50);
-    drop(live);
+    // Cut short before the load has stored that it looked through its last 100
+    // blocks, the next open does that as well.
+    for (looked_through, from) in [(true, HEIGHT), (false, HEIGHT - 100)] {
+        let (_dir, engine, session, id) = engine_wallet();
+        store_checkpoint(&engine, &session, id, HEIGHT);
+        engine.block_on(session.unload_wallet(id)).unwrap();
+        if looked_through {
+            engine.block_on(session.unmark_closed(id, None)).unwrap();
+        }
+        assert_eq!(
+            wide_scan(&engine, &session, id),
+            Some(crate::keys::WideScan::From(HEIGHT))
+        );
+        let live = session.live().unwrap();
+        live.store.set_unloaded(id.0, false);
+        engine.block_on(live.manager.load_from_persistor()).unwrap();
+        store_checkpoint(&engine, &session, id, HEIGHT + 50);
+        drop(live);
 
-    let session = reopen(&engine, session);
+        let session = reopen(&engine, session);
 
-    assert_eq!(synced_height(&engine, &session, id), HEIGHT);
-    assert_eq!(
-        replay_record(&engine, &session, id),
-        Some((HEIGHT, HEIGHT + 50))
-    );
-    assert_eq!(
-        wide_scan(&engine, &session, id),
-        Some(crate::keys::WideScan::Done)
-    );
+        assert_eq!(
+            synced_height(&engine, &session, id),
+            from,
+            "{looked_through}"
+        );
+        assert_eq!(
+            replay_record(&engine, &session, id),
+            Some((from, HEIGHT + 50)),
+            "{looked_through}"
+        );
+        assert_eq!(
+            wide_scan(&engine, &session, id),
+            Some(crate::keys::WideScan::Done),
+            "{looked_through}"
+        );
+    }
 }
 
 /// A wallet an older build restored and scanned has no marker. Its CoinJoin
@@ -1743,6 +1765,7 @@ fn load_wallet_rescans_a_batch_spv_committed_before_it_widened_the_pools() {
     let filters = filters_past_99();
     let (_dir, engine, session, id) = engine_wallet();
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     let matched_when_published = Arc::new(AtomicBool::new(true));
     {
@@ -1940,6 +1963,7 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         .unwrap()
         .wallet_id;
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     let loaded = failing_in(&crate::keys::FAIL_WIDEN, session.data_dir(), id, || {
         engine.block_on(session.load_wallet(id))
@@ -1949,6 +1973,7 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         wide_scan(&engine, &session, id),
         Some(crate::keys::WideScan::From(HEIGHT))
     );
+    engine.block_on(session.store_scanned_block(id));
     engine.block_on(session.unload_wallet(id)).unwrap();
     engine.block_on(session.load_wallet(id)).unwrap();
     assert_eq!(
@@ -1959,6 +1984,36 @@ fn a_failed_widening_keeps_the_marker_for_the_next_load() {
         gap(&engine, &session, id, cj()),
         crate::keys::COINJOIN_SCAN_GAP
     );
+}
+
+/// Nothing is stored of the block a wallet was scanned to: opened later, it has all
+/// its addresses watched and its last blocks scanned again, and stands at its old
+/// height once that is done.
+#[test]
+fn a_wallet_without_a_scanned_block_is_opened_and_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, session) = open_engine(dir.path().join("data"));
+    create_vault(&engine, &session);
+    let id = import_from_genesis(&engine, &session);
+    store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    engine.block_on(session.load_wallet(id)).unwrap();
+    assert_eq!(synced_height(&engine, &session, id), HEIGHT - 100);
+    assert_eq!(
+        replay_record(&engine, &session, id),
+        Some((HEIGHT - 100, HEIGHT))
+    );
+    assert_eq!(
+        wide_scan(&engine, &session, id),
+        Some(crate::keys::WideScan::Done)
+    );
+    assert_eq!(
+        gap(&engine, &session, id, cj()),
+        crate::keys::COINJOIN_SCAN_GAP
+    );
+    store_checkpoint(&engine, &session, id, HEIGHT + 1);
+    assert_eq!(synced_height(&engine, &session, id), HEIGHT + 1);
+    assert_eq!(replay_record(&engine, &session, id), None);
 }
 
 /// One wallet whose pools fail to widen does not stop the rescan of the
@@ -2035,6 +2090,7 @@ fn a_wallet_opened_unloaded_and_quit_mid_load_is_replayed_at_the_next_load() {
         .unwrap()
         .wallet_id;
     store_checkpoint(&engine, &session, id, HEIGHT);
+    engine.block_on(session.store_scanned_block(id));
     engine
         .block_on(session.set_load_on_startup(id, false))
         .unwrap();
@@ -2071,6 +2127,8 @@ fn a_wallet_opened_unloaded_and_quit_mid_load_is_replayed_at_the_next_load() {
     assert!(engine.block_on(session.load_wallet(id)).is_err());
 
     let session = reopen(&engine, session);
+    // Nothing but the marker leads back.
+    store_block(&engine, &session, id, HEIGHT + 50);
     engine.block_on(session.load_wallet(id)).unwrap();
 
     assert_eq!(synced_height(&engine, &session, id), HEIGHT);
@@ -5505,9 +5563,12 @@ fn onboarding_sync_waits_for_backfill_before_recommending_a_reset() {
     start_offline_spv(&engine, &session);
     create_vault(&engine, &session);
     let id = import_from_genesis(&engine, &session);
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     engine.block_on(session.stop_spv()).unwrap();
-    let gap = engine.block_on(session.history_gap()).unwrap().unwrap();
+    let gap = engine
+        .block_on(session.history_gap(false))
+        .unwrap()
+        .unwrap();
     assert_eq!(gap.wallets, [id]);
     assert_eq!(gap.start_height, HEIGHT);
 }
@@ -5528,7 +5589,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
     let to = bip44_address(&engine, &session, id, 3);
     let tx = pays(1, &to);
 
-    let gap = engine.block_on(session.history_gap()).unwrap();
+    let gap = engine.block_on(session.history_gap(false)).unwrap();
 
     assert_eq!(
         gap,
@@ -5538,7 +5599,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
         })
     );
     engine.block_on(session.reset_chain_data()).unwrap();
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     let birth = birth_height(&engine, &session, id);
     assert_eq!(
         synced_height(&engine, &session, id),
@@ -5560,7 +5621,7 @@ fn a_wallet_born_below_the_stored_headers_is_reported_until_the_chain_data_is_re
     engine.block_on(session.stop_spv()).unwrap();
     let start = header_start().unwrap();
     assert!(start.is_some_and(|h| h <= birth), "{start:?}");
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
     replay_at(
         &engine,
         &session,
@@ -5711,6 +5772,8 @@ fn a_wallet_scanned_past_missing_chain_data_goes_back_to_it() {
             damage();
             let left: &[u32] = if headers { &[] } else { &[0, 1] };
             if closed {
+                // The hash every saved header has here.
+                store_block(&engine, &session, id, synced);
                 engine.block_on(session.unload_wallet(id)).unwrap();
             }
             let repair = |session: &Arc<NetworkSession>| {
@@ -6045,7 +6108,13 @@ fn missing_filters_among_those_of_an_older_release_are_found() {
         let to = spv.join(format!("filters/segment_{number:06}.dat"));
         std::fs::copy(of_release("v0.3.0", "filters"), to).unwrap();
     }
+    use crate::{chain_files::opening, sync::Opening};
+    assert_eq!(opening(&data), Opening::Rewrite);
     start_offline_spv(&engine, &session);
+    assert_eq!(opening(&data), Opening::Read, "dash-spv's own form");
+    std::fs::write(spv.join("migration_in_progress"), []).unwrap();
+    assert_eq!(opening(&data), Opening::Rewrite, "one was cut short");
+    std::fs::remove_file(spv.join("migration_in_progress")).unwrap();
     let record = replay_record(&engine, &session, id);
     assert_eq!(record, Some((105, 4_050)));
     assert_eq!(numbers(&data), [0; 0]);
@@ -6059,7 +6128,8 @@ fn missing_filters_among_those_of_an_older_release_are_found() {
 #[test]
 fn a_filter_file_missing_at_a_later_start_is_found() {
     use crate::chain_gaps::tests::{numbers, write_unchecked};
-    for start in ["reopened", "restarted", "peers", "rebuilt"] {
+    use std::sync::atomic::Ordering::SeqCst;
+    for start in ["reopened", "restarted", "peers", "rebuilt", "revived"] {
         let dir = tempfile::tempdir().unwrap();
         let told = Arc::new(Told::default());
         let (engine, mut session) =
@@ -6076,7 +6146,7 @@ fn a_filter_file_missing_at_a_later_start_is_found() {
             engine.block_on(session.stop_spv()).unwrap();
         }
 
-        let running = matches!(start, "peers" | "rebuilt");
+        let running = matches!(start, "peers" | "rebuilt" | "revived");
         if running {
             start_offline_spv(&engine, &session);
         }
@@ -6092,6 +6162,8 @@ fn a_filter_file_missing_at_a_later_start_is_found() {
                 .expect("the restart ends")
                 .unwrap(),
             "rebuilt" => session.request_rebroadcast_rebuild(),
+            // The sync's own loop ended, and it starts again by itself.
+            "revived" => session.spv_ended.store(true, SeqCst),
             _ => {}
         }
         if !running {
@@ -6102,6 +6174,7 @@ fn a_filter_file_missing_at_a_later_start_is_found() {
             assert!(std::time::Instant::now() < deadline, "{start}: not told");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        session.spv_ended.store(false, SeqCst);
         let back = Some((1_999, 7_000));
         assert_eq!(replay_record(&engine, &session, id), back, "{start}");
         engine.block_on(session.stop_spv()).unwrap();
@@ -6111,6 +6184,126 @@ fn a_filter_file_missing_at_a_later_start_is_found() {
         engine.block_on(session.stop_spv()).unwrap();
         assert_eq!(replay_record(&engine, &session, id), back, "{start}");
         assert_eq!(told.times(), 1, "{start}");
+    }
+}
+
+/// A start raises a wallet's processed height to its scan's place, and no
+/// further: not above where a replay stands, and not to a block above the scan,
+/// which a run that was ended had processed. Nothing else changes, with no peer
+/// to sync from.
+#[test]
+fn a_start_raises_the_processed_height_to_the_scans_place() {
+    use platform_wallet::changeset::{
+        CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
+    };
+    for (processed, replay, raised) in [
+        (2_000, None, 7_000),
+        (2_000, Some(3_000), 3_000),
+        (7_100, None, 7_100),
+        (7_000, Some(3_000), 7_000),
+        (7_000, None, 7_000),
+    ] {
+        let case = format!("{processed}, {replay:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let told = Arc::new(Told::default());
+        let (engine, session) = open_engine_heard(dir.path().join("data"), offline(), told.clone());
+        create_vault(&engine, &session);
+        let id = import_from_genesis(&engine, &session);
+        let live = session.live().unwrap();
+        let changeset = PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                last_processed_height: Some(processed),
+                synced_height: Some(7_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        live.store.store(id.0, changeset).unwrap();
+        live.store.flush(id.0).unwrap();
+        if let Some(reached) = replay {
+            engine
+                .block_on(live.replay.note_rewind(id, reached, 7_000, 0))
+                .unwrap();
+        }
+        engine.block_on(live.replay.settled());
+        drop(live);
+        let session = reopen(&engine, session);
+        let heights = || {
+            let manager = session.manager().unwrap();
+            let wm = manager.wallet_manager_arc();
+            let wm = engine.block_on(wm.read());
+            let core = &wm.get_wallet_info(&id.0).unwrap().core_wallet;
+            (core.last_processed_height(), core.synced_height())
+        };
+        let hub_height = || session.hub.wallet_state(&id).unwrap().processed_height;
+        let seen = || {
+            let state = session.wallet_scan_height(&id);
+            let record = replay_record(&engine, &session, id);
+            (state, record, session.balances(&id).unwrap(), told.times())
+        };
+        let scanned = replay.unwrap_or(7_000);
+        assert_eq!(heights(), (processed, scanned), "{case}");
+        let before = seen();
+        assert_eq!(before.1, replay.map(|reached| (reached, 7_000)), "{case}");
+        for _ in 0..2 {
+            start_offline_spv(&engine, &session);
+            assert_eq!(heights(), (raised, scanned), "{case}");
+            assert_eq!(hub_height(), raised, "{case}");
+            engine.block_on(session.stop_spv()).unwrap();
+            assert_eq!(seen(), before, "{case}");
+        }
+        if replay.is_none() {
+            start_offline_spv(&engine, &session);
+            engine.block_on(session.store_scanned_block(id));
+            engine.block_on(session.unload_wallet(id)).unwrap();
+            engine.block_on(session.load_wallet(id)).unwrap();
+            assert_eq!(
+                heights(),
+                (raised, scanned),
+                "{case}, opened while SPV runs"
+            );
+            assert_eq!(hub_height(), raised, "{case}, opened while SPV runs");
+            engine.block_on(session.stop_spv()).unwrap();
+        }
+    }
+}
+
+/// A deletion that ended after the headers can leave filters without a file
+/// missing among them, where no headers are stored. The next start deletes all
+/// of it. The wallet, scanned long before, goes back over its last blocks as
+/// after any deletion of the headers, and hears of nothing.
+#[test]
+fn filters_left_without_headers_go_at_the_next_start() {
+    use crate::chain_gaps::tests::{numbers, write_unchecked};
+    for left in [&[0u32, 1][..], &[2, 3], &[0, 1, 2, 3], &[0, 3]] {
+        let dir = tempfile::tempdir().unwrap();
+        let told = Arc::new(Told::default());
+        let (engine, session) = open_engine_heard(dir.path().join("data"), offline(), told.clone());
+        create_vault(&engine, &session);
+        let id = import_from_genesis(&engine, &session);
+        store_checkpoint(&engine, &session, id, 7_000);
+        let data = session.data_dir().to_path_buf();
+        write_unchecked(&data, 4);
+        start_offline_spv(&engine, &session);
+        engine.block_on(session.stop_spv()).unwrap();
+        assert_eq!(numbers(&data), [0, 1, 2, 3]);
+        assert_eq!(replay_record(&engine, &session, id), None);
+
+        std::fs::remove_dir_all(data.join("spv/block_headers")).unwrap();
+        for number in (0..4).filter(|number| !left.contains(number)) {
+            let file = format!("spv/filters/segment_{number:06}.dat");
+            std::fs::remove_file(data.join(file)).unwrap();
+        }
+        let session = reopen(&engine, session);
+        for _ in 0..2 {
+            start_offline_spv(&engine, &session);
+            engine.block_on(session.stop_spv()).unwrap();
+            assert!(numbers(&data).is_empty(), "{left:?}");
+            let back = Some((6_900, 7_000));
+            assert_eq!(replay_record(&engine, &session, id), back, "{left:?}");
+            assert!(data.join("spv/block_headers/segment_000000.dat").exists());
+        }
+        assert_eq!(told.times(), 0, "{left:?}");
     }
 }
 
@@ -6190,9 +6383,11 @@ fn cut_deletion_child() {
 
 /// The app is killed while dash-spv itself deletes damaged chain data. The
 /// next start finds the filters missing among those left, though the look is
-/// done, and the wallet goes back to them. A kill before the first or after
-/// the last file leaves none missing: then another child is killed. On a file
-/// system that lists its files in order (tmpfs) none ever is.
+/// done, and the wallet goes back to them. The file system decides what goes
+/// first: with the headers gone the wallet goes back over its last blocks
+/// only. A kill before the first or after the last file leaves none missing:
+/// then another child is killed. On a file system that lists its files in
+/// order (tmpfs) none ever is.
 #[test]
 #[ignore = "kills a child process (nightly)"]
 fn kill9_chain_data_deleted_in_part_is_looked_through_again() {
@@ -6236,10 +6431,22 @@ fn kill9_chain_data_deleted_in_part_is_looked_through_again() {
     let (engine, session) = open_spv_engine(dir.path().join("data"));
     let id = WalletId(session.manager().unwrap().list_wallet_ids_blocking()[0]);
     let first = missing * 2_000;
+    let headers = std::fs::read_dir(session.data_dir().join("spv/block_headers"));
+    let headers_left = headers.is_ok_and(|mut files| files.next().is_some());
     start_offline_spv(&engine, &session);
     engine.block_on(session.stop_spv()).unwrap();
-    let back = Some((first - 1, DELETION_FILES * 2_000 - 1));
-    assert_eq!(replay_record(&engine, &session, id), back);
+    let scanned = DELETION_FILES * 2_000 - 1;
+    let back = if headers_left {
+        first - 1
+    } else {
+        scanned - 100
+    };
+    let record = replay_record(&engine, &session, id);
+    assert_eq!(
+        record,
+        Some((back, scanned)),
+        "headers left: {headers_left}"
+    );
     let left = numbers(session.data_dir());
     assert_eq!(hole(&left), None);
     assert!(left.last().is_none_or(|last| last * 2_000 < first));
@@ -6395,6 +6602,62 @@ fn hold_the_look(engine: &Engine, session: &Arc<NetworkSession>) -> crate::chain
     hold
 }
 
+/// The watch that starts SPV again when it is down (`spv_watch`) leaves a
+/// start alone that looks through the stored blocks, however long it stays at
+/// one file, and hosts see for how long. A stop and a quit wait for no file:
+/// a system that never answers would hold them up.
+#[test]
+fn a_look_that_hangs_is_not_started_again_and_holds_up_no_stop_or_quit() {
+    use crate::chain_gaps::{LOOKED, tests::numbers};
+    let limit = std::time::Duration::from_secs(20);
+    let (_dir, engine, session, id) = engine_wallet();
+    store_checkpoint(&engine, &session, id, 9_000);
+    let hold = hold_the_look(&engine, &session);
+    let cancelled = session.platform.stopping().unwrap();
+    let at = session.sync_snapshot().unwrap().checking;
+    // Several times what the watch waits before it starts SPV again.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let revived = &session.spv_revived;
+    assert_eq!(revived.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!*cancelled.borrow());
+    assert_eq!(session.spv_state().unwrap(), crate::SpvState::Starting);
+    let snapshot = session.sync_snapshot().unwrap();
+    assert_eq!(snapshot.checking, at);
+    assert!(snapshot.seconds_since_progress.unwrap() >= 3);
+    assert!(!session.start_hangs());
+
+    let stop = async { tokio::time::timeout(limit, session.stop_spv()).await };
+    engine.block_on(stop).expect("the stop waits").unwrap();
+    assert_eq!(session.spv_state().unwrap(), crate::SpvState::Stopped);
+    // What that look still reads is no check any more, and what it finds says
+    // nothing of any file: the gap is still there, and still to be found.
+    drop(hold);
+    std::thread::sleep(crate::sync::CHECK_QUIET);
+    let untouched = |engine: &Engine, session: &Arc<NetworkSession>| {
+        assert_eq!(session.sync_snapshot().unwrap().checking, None);
+        assert_eq!(synced_height(engine, session, id), 9_000);
+        assert_eq!(replay_record(engine, session, id), None);
+        assert_eq!(numbers(session.data_dir()), [0, 1, 2, 3]);
+        assert_eq!(set_aside(session.data_dir()), [""; 0]);
+        let looked = session.appdb_op(|db| db.setting(dw_appdb::GLOBAL_SCOPE, LOOKED));
+        assert_eq!(engine.block_on(looked).unwrap(), None);
+    };
+    untouched(&engine, &session);
+
+    let hold = hold_the_look(&engine, &session);
+    let quit = async { tokio::time::timeout(limit, engine.shutdown()).await };
+    engine.block_on(quit).expect("the quit waits").unwrap();
+    // The next start meets the files while that read still goes on.
+    drop(session);
+    let session = engine
+        .block_on(engine.open_network(DashNetwork::Regtest, offline()))
+        .unwrap();
+    untouched(&engine, &session);
+    drop(hold);
+    start_offline_spv(&engine, &session);
+    assert_eq!(replay_record(&engine, &session, id), Some((99, 9_000)));
+}
+
 /// A file that cannot be read ends the start: hosts no longer see the check,
 /// nothing has changed, and the look is not done.
 #[test]
@@ -6478,7 +6741,7 @@ fn a_wallet_born_at_the_first_stored_header_is_not_reported() {
     let (_dir, engine, session, _) = engine_wallet();
     store_header_anchor(&engine, &session, 0);
 
-    assert_eq!(engine.block_on(session.history_gap()).unwrap(), None);
+    assert_eq!(engine.block_on(session.history_gap(false)).unwrap(), None);
 }
 
 #[test]

@@ -11,6 +11,7 @@ const FREE = [
   "ctxGiftCardPostDue", // reports a CTX payment already made; with none, it contacts nothing
   "dexOpenExplorer", // the browser, on a press, for a swap already made
   "dexOrders", // this wallet's saved swaps
+  "giftCardOpenLink", // the browser, on a press, for a page a seller already read names
 ];
 
 const backend = new (IpcBackend as unknown as new () => Record<string, unknown>)();

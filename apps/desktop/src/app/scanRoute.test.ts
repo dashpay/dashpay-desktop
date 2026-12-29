@@ -44,6 +44,16 @@ describe("routeScanned", () => {
     expect(applyLink).toHaveBeenCalledWith(contact);
   });
 
+  it("opens another chain's link whole, its swap's review to follow when it names an amount", async () => {
+    const doge = "dogecoin:DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L";
+    for (const [code, payReview] of [[`${doge}?amount=12.5`, true], [doge, false]] as const) {
+      const a = api(null);
+      expect(await routeScanned(a, "mainnet", [code])).toBeNull();
+      expect(a.routeLink).not.toHaveBeenCalled();
+      expect(ui.get()).toMatchObject({ route: "pay", payReview, payPrefill: { address: code } });
+    }
+  });
+
   it("says a swap cannot send the tag of a scanned code, and opens nothing", async () => {
     const a = api(null);
     expect(await routeScanned(a, "mainnet", ["ripple:rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH?amount=100&dt=104398712"])).toBe(

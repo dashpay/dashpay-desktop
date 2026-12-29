@@ -390,6 +390,7 @@ impl Masternodes {
                 .map_err(PlatformError::from)?;
             let result = async {
                 let fence = s.coin_fence(wallet).await?;
+                s.refuse_until_taken_back(wallet)?;
                 let w = s.wallet(&wallet).await?;
                 let coins = s.input_coins(&fence, &w, &tx, true).await?;
                 let (charge, signer) = charge_fee(&lease, row.fee)?;

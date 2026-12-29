@@ -360,6 +360,85 @@ fn a_backup_of_a_non_utf8_key_restores_byte_identical() {
     assert_eq!(damaged_rows(&session_b, id), expected_damaged_row());
 }
 
+/// What is stored of the blocks a wallet was scanned to belongs to this
+/// installation. No backup has it, a restore does not change it, and it goes with
+/// the wallet.
+#[test]
+fn a_backup_has_nothing_of_the_blocks_a_wallet_was_scanned_to() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
+    let id = import(&engine, &session, PHRASE);
+    let keys = [
+        crate::scanned_block::KEY,
+        crate::off_chain::KEY,
+        crate::scanned_before::KEY,
+    ];
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let stored = |session: &NetworkSession| {
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        keys.map(|key| appdb.setting(&scope, key).unwrap())
+    };
+    let [block, other] = ["07", "09"].map(|byte| byte.repeat(32));
+    let note = serde_json::json!([1, {
+        "replaced": [{
+            "thing": "Held", "height": 5, "stored": block, "chain": other, "followed": false,
+        }],
+        "done": [], "compared": null, "awaited": [], "closed": 5,
+    }]);
+    let own = [format!("1:5:{block}"), note.to_string(), "1:5".into()];
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    for (key, value) in keys.iter().zip(&own) {
+        appdb.set_setting(&scope, key, Some(value)).unwrap();
+    }
+    drop(appdb);
+    let own = own.map(Some);
+    let last = engine.block_on(session.scanned_block(id)).unwrap();
+    assert_eq!(
+        last.map(|last| last.block.height),
+        Some(5),
+        "it is read there"
+    );
+    let noted = engine.block_on(session.replaced_blocks(id)).unwrap();
+    assert_eq!(noted.len(), 1, "it is read there");
+    let file = dir.path().join("w.dwbackup");
+    backup(&engine, &session, id, &file);
+    let (_, payload) = open_backup(&session, &file);
+    for key in keys {
+        assert!(!payload.to_string().contains(key), "{key}");
+    }
+
+    let passphrase = || Some(Zeroizing::new(b"bk".to_vec()));
+    let (engine_b, session_b) = open(dir.path().join("b"), Arc::new(Notices::default()));
+    let restored = engine_b.block_on(session_b.restore_backup(file.clone(), passphrase()));
+    assert_eq!(restored.unwrap(), [id]);
+    assert_eq!(stored(&session_b), [None, None, None], "a new device");
+
+    let again = engine.block_on(session.restore_backup(file.clone(), passphrase()));
+    assert!(
+        matches!(again, Err(EngineError::Backup(BackupFailure::AlreadyExists(there))) if there == id),
+        "{again:?}"
+    );
+    assert_eq!(stored(&session), own, "the wallet is there");
+    assert!(session.vault().delete_wallet_secret(&id.0).unwrap());
+    let keys_back = engine.block_on(session.restore_backup(file, passphrase()));
+    assert_eq!(keys_back.unwrap(), [id]);
+    assert_eq!(stored(&session), own, "there without its keys");
+
+    let wipe = session
+        .vault()
+        .authorize(
+            dw_vault::GrantPurpose::Wipe,
+            Some(&id.0),
+            dw_vault::Credential::None,
+        )
+        .unwrap()
+        .id;
+    engine.block_on(session.remove_wallet(id, wipe)).unwrap();
+    assert_eq!(stored(&session), [None, None, None], "removed");
+    assert_eq!(import(&engine, &session, PHRASE), id);
+    assert_eq!(stored(&session), [None, None, None], "added again");
+}
+
 /// A backup whose TEXT values are all UTF-8 is still version 1, which
 /// older apps read, and carries no `tb` value.
 #[test]

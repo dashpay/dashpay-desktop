@@ -66,6 +66,17 @@ describe("the details of a refused argument", () => {
     expect(says({ ...declined("Out of stock"), message: "Could not reach Bitrefill." })).toBe(t("errors.provider.unreachable", { provider: "Bitrefill" }));
   });
 
+  it("quote a gift card company in the same marks in every language", () => {
+    const dir = join(import.meta.dirname, "../i18n/locales");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "sources.json" && f !== "same.json");
+    expect(files).toHaveLength(13);
+    for (const f of files) {
+      const said = (JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, string>)["errors.provider.declinedSaying"];
+      expect(said, f).toContain(f === "ar.json" ? "”{said}“" : "“{said}”");
+      expect(said.match(/["“”„«»「」『』]/g), f).toHaveLength(2);
+    }
+  });
+
   it("know how many coins a payment needs, counted or not", () => {
     for (const needs of ["72", "more than 50"]) expect(detailText(`this payment would use ${needs} coins and at most 50 can be used: send Dash to your own wallet first to combine them, then try again`)).toBe(t("errors.detail.combineFirst"));
   });

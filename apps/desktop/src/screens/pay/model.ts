@@ -598,12 +598,20 @@ export interface DirectPayment {
 }
 
 /** A funding that did not end with the Dash wallet able to pay: `text` says what happened, and where the Dash is.
- * `moved`: Dash moved for the payment, or may have. */
+ * `moved`: Dash moved for the payment, or may have. `behind`: the code of the engine's refusal behind it, for the
+ * result's details; not `code`, which would make this an engine error (`isAppError`). */
 export class PayFundingRefused extends Said {
-  constructor(readonly text: string, readonly moved = false) {
+  constructor(readonly text: string, readonly moved = false, readonly behind?: string) {
     super(text);
   }
 }
+
+/** What an earlier payment of the same order moved can't be read, so this one moves and pays nothing. The form asks
+ * again by itself (`useEstimate`). */
+export class PayFundingUnread extends PayFundingRefused {}
+
+/** How long after the `failures`th read in a row that failed the form asks again: 2 s, doubling up to a minute. */
+export const askAgainMs = (failures: number): number => Math.min(60_000, 2_000 * 2 ** Math.max(0, failures - 1));
 
 /** What a refusal after a funding's `run` adds of where the Dash is (`PayFunding.moved`): nothing where another
  * payment already took it, or may have, since "nothing was paid" and "review again" would then be wrong; `said`, the

@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
 import { keys, settledBalance, useBackend, useBalance, useIncomingTransfers, usePoolBalances, useQrMatrix, useRestored, useStayingBackups, useWallets } from "../../api/queries";
+import { downloadFailureText, importAfterQuestion } from "../../app/downloadAnswer";
 import { phraseNotBackedUp, usePhraseBackups } from "../../app/phraseBackup";
 import { ui, useUi } from "../../app/ui";
 import { usePhraseOnly } from "../../app/useDeviceUnlock";
@@ -494,7 +495,12 @@ function WatchOnlySheet({ onClose }: { onClose: (message?: string) => void }) {
         className="secret-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void model.add(xpub, name);
+          // Refused before anything is asked.
+          if (xpub.trim() === "") return void model.add(xpub, name);
+          void importAfterQuestion(backend, async () => {
+            await model.add(xpub, name);
+            return model.added !== null;
+          }).catch((e: unknown) => model.refuse(downloadFailureText(e)));
         }}
       >
         <div className="form-field">

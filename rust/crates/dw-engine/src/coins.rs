@@ -1311,6 +1311,25 @@ impl NetworkSession {
         }));
     }
 
+    /// Hands the hub what claims the coins of payments a fork took out of their
+    /// block ([`Self::claim_replaced`]), as [`Self::attach_balance_reread`] does.
+    pub(crate) fn attach_replaced_claims(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let rt = self.rt.clone();
+        self.hub.attach_replaced_claims(Box::new(move |id| {
+            let weak = weak.clone();
+            #[cfg(test)]
+            let running = weak.upgrade().map(|s| s.hub.reread_started());
+            rt.spawn(async move {
+                if let Some(session) = weak.upgrade() {
+                    session.claim_replaced(id).await;
+                }
+                #[cfg(test)]
+                drop(running);
+            });
+        }));
+    }
+
     /// Hands the hub what sweeps a redelivered ChainLock defeat again
     /// ([`NetworkSession::resweep_chainlock_defeat`]), on the runtime, and
     /// counted as a balance reread so a test that delivers the record waits
@@ -1439,16 +1458,18 @@ impl NetworkSession {
         fence: &CoinFence,
         wallet: &PlatformWallet,
     ) -> Result<CoinSnapshot, EngineError> {
-        self.coin_snapshot_exempt(fence, wallet, None).await
+        self.coin_snapshot_exempt(fence, wallet, None, None).await
     }
 
     /// [`Self::coin_snapshot`] with `exempt`'s own spend claims left out: a
-    /// coin only it holds reads as unclaimed.
+    /// coin only it holds reads as unclaimed. So does one only the payment `again` holds,
+    /// which is sent again ([`crate::withhold::SentAgain`]).
     pub(crate) async fn coin_snapshot_exempt(
         &self,
         fence: &CoinFence,
         wallet: &PlatformWallet,
         exempt: Option<crate::send::SpendOwner>,
+        again: Option<&dashcore::Transaction>,
     ) -> Result<CoinSnapshot, EngineError> {
         let wallet_id = fence.wallet;
         debug_assert_eq!(
@@ -1459,8 +1480,9 @@ impl NetworkSession {
         if !self.gate.is_paused() {
             self.spends.releases_settled(&wallet_id).await;
         }
-        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates)) = {
+        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates, own)) = {
             let state = crate::wallet_read::info_of(wallet).await?;
+            let again = again.map(|tx| crate::withhold::SentAgain { tx, origins: false });
             let snapshot = read_coins(&state.core_wallet);
             let unseen = unseen_collateral_sized(&self.hub.history, wallet_id, &snapshot.coins);
             (
@@ -1473,7 +1495,7 @@ impl NetworkSession {
                     .last_applied_chain_lock
                     .as_ref()
                     .map(|c| (c.block_height, c.block_hash)),
-                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet)?,
+                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet, again)?,
             )
         };
         // Coins before the history: a ProRegTx that lands between the two
@@ -1593,7 +1615,15 @@ impl NetworkSession {
         let swept = crate::coinjoin::held_inputs(&pending);
         let unspent: HashSet<OutPoint> = snapshot.coins.iter().map(|c| c.utxo.outpoint).collect();
         self.spends.retain_unspent(&wallet_id, &unspent);
-        let (reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id, exempt);
+        let (mut reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id, exempt);
+        // The payment sent again, where it holds a coin.
+        let again = again.map(|tx| tx.txid()).filter(|_| !own.is_empty());
+        if let Some(txid) = again {
+            let mut its = vec![crate::send::SpendOwner::Tx(txid)];
+            its.extend(exempt);
+            let others = self.spends.held_besides(&wallet_id, &its);
+            reserved.retain(|coin| !own.contains(coin) || others.contains(coin));
+        }
         let unresolved = self.leases.unresolved_lock_inputs(wallet_id);
         // A replay re-credits a coin whose spender is still unconfirmed at
         // close until a block spends it (0.1.x-bal §1): held as Core holds it.
@@ -1616,8 +1646,12 @@ impl NetworkSession {
         };
         let (spent, (restore_outputs, restore_inputs)) =
             (self.hub.history).read_wallet(&wallet_id, |h| {
+                let mut txs = std::borrow::Cow::Borrowed(&h.txs);
+                if let Some(txid) = &again {
+                    txs.to_mut().remove(txid);
+                }
                 (
-                    crate::history::spent_outpoints(&h.txs, |txid, entry, locked| {
+                    crate::history::spent_outpoints(&txs, |txid, entry, locked| {
                         let Some(block) = entry.context.block_info() else {
                             return false;
                         };

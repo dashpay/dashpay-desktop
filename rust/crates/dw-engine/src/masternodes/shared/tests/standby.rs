@@ -1173,14 +1173,7 @@ fn ep_r1_standby_penalty_distinguishes_missing_history_from_zero() {
             serde_json::json!(COIN),
             "mempool registration, full_only={full_only}"
         );
-        restored.session.hub.history.truncate(
-            restored.wallets[0],
-            49,
-            &[txid],
-            &[],
-            &[],
-            crate::history::ForkRestorations::Reported(&[]),
-        );
+        (restored.session.hub.history).with_wallet(restored.wallets[0], |h| h.forget(&txid));
         assert!(
             penalty().is_null(),
             "unknown penalty, full_only={full_only}"

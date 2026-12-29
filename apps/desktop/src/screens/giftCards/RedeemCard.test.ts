@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { code128Bars } from "../../explore/barcode";
 import { giftQrMatrix } from "./Barcode";
-import { expiryText, extraLabel, preferredPick, RedeemCard, scannable } from "./RedeemCard";
+import { expiryText, extraLabel, linkParts, preferredPick, RedeemCard, scannable } from "./RedeemCard";
 
 /** Reads drawn Code 128 bars back the way a scanner does: module runs, six per symbol, against
  * the standard table (from widths, not from our own encoder's values). */
@@ -35,6 +35,14 @@ describe("a bought card at the till", () => {
     expect(scannable(null, { format: "pdf417", content: "6006491234" })).toEqual({ value: "6006491234", code128: true });
     expect(scannable(null, null)).toBeNull();
     expect(scannable("café", null)).toEqual({ value: "café", code128: false });
+  });
+
+  it("splits a seller's text at its web addresses", () => {
+    const parts = (text: string, links: string[]) => linkParts(text, links).map((p) => (p.link ? `[${p.text}]` : p.text));
+    expect(parts("https://example.com/terms", ["https://example.com/terms"])).toEqual(["[https://example.com/terms]"]);
+    expect(parts("Visit www.a.com, or www.a.com/help.", ["www.a.com", "www.a.com/help"])).toEqual(["Visit ", "[www.a.com]", ", or ", "[www.a.com/help]", "."]);
+    expect(parts("Visit www.a.com or mail help@www.a.com.", ["www.a.com"])).toEqual(["Visit ", "[www.a.com]", " or mail help@www.a.com."]);
+    expect(parts("Show the code.", [])).toEqual(["Show the code."]);
   });
 
   it("starts on the QR when the instructions ask for one", () => {

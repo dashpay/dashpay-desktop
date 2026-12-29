@@ -17,6 +17,7 @@ import { ResultSheet, SendingSheet } from "../pay/ResultSheet";
 import { confirmSheetVisible, paymentSent, showExpiredNotice } from "./model";
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity } from "./ProviderIdentity";
+import { EstimateNote } from "./EstimateNote";
 import { useShieldedFunding } from "./funding";
 import { OrderNextStep } from "./RedeemCard";
 
@@ -123,9 +124,9 @@ export function CtxRequestCheckout({
   }, [phase.kind, payable, inFlight, cancel]);
   const review = useRef<HTMLButtonElement>(null);
   const spec = payable && request ? requestSpec(request) : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || !payable, shown, `ctxRequest:${request?.id ?? ""}`);
-  const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
   const requestExpired = request !== null && request.expiresAt !== null && now >= request.expiresAt * 1000;
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || !payable || requestExpired, shown, `ctxRequest:${request?.id ?? ""}`);
+  const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
   const failed = opened.data?.kind === "failed" ? opened.data.reason : requestExpired ? ({ kind: "expired" } as const) : null;
   const openFailure = opened.isError
     ? orderMessage(opened.error, t("giftCards.ctx.providerError"))
@@ -150,9 +151,8 @@ export function CtxRequestCheckout({
             <p className="field-hint">{t("giftCards.ctx.beforeFee")}</p>
             <CardMarketPrice duffs={quoted.duffs} worth={order.cents === null ? null : BigInt(order.cents)} />
             {openFailure && <p className="form-problem" role="alert" data-testid="ctx-request-failed">{openFailure}</p>}
-            {!openFailure && issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!openFailure && !issue && (!request || !ready) && !sheets.held && (
-              <p className="field-hint" role="status">{t(request ? "giftCards.ctx.preparing" : "giftCards.ctx.requestLoading")}</p>
+            {!openFailure && (
+              <EstimateNote issue={issue} cleared={cleared} preparing={(!request || !ready) && !sheets.held ? t(request ? "giftCards.ctx.preparing" : "giftCards.ctx.requestLoading") : null} />
             )}
           </div>
           {exit === "retry" ? (

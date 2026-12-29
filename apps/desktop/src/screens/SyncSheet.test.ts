@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { SyncStatus } from "../api/generated/types";
 import { NOT_SETTLED, settleSync } from "../format/sync";
 import { t } from "../i18n";
-import { phaseText, processingBlock, scanNotes, stalledMinutes } from "./SyncSheet";
+import { checkStuck, phaseText, processingBlock, scanNotes, stalledMinutes } from "./SyncSheet";
 
 const phase = (over: object) => ({ phase: "filters" as const, currentHeight: 600, targetHeight: 1000, done: false, ...over });
 
@@ -31,6 +31,25 @@ describe("the new-block hold", () => {
     expect(processingBlock(raw)).toBe(false);
     expect(processingBlock(settleSync({ synced: true, heldSince: null }, raw, 0).status)).toBe(true);
     expect(processingBlock(settleSync(NOT_SETTLED, raw, 0).status)).toBe(false);
+  });
+});
+
+describe("checkStuck", () => {
+  const checking = (over: Partial<SyncStatus> = {}) => ({ running: false, caughtUp: false, checking: { percent: 42 }, secondsSinceProgress: 300, ...over }) as SyncStatus;
+
+  it("holds once the check of the stored blocks has not moved for five minutes, and for good", () => {
+    expect(checkStuck(checking())).toBe(true);
+    expect(checkStuck(checking({ secondsSinceProgress: 90_000 }))).toBe(true);
+    expect(checkStuck(checking({ checking: { percent: null } }))).toBe(true);
+    expect(checkStuck(checking({ secondsSinceProgress: 299 }))).toBe(false);
+    expect(checkStuck(checking({ secondsSinceProgress: 270 }), 30)).toBe(true);
+  });
+
+  it("is nothing of a sync, nor of one that is off", () => {
+    expect(checkStuck(checking({ running: true }))).toBe(false);
+    expect(checkStuck(checking({ checking: null }))).toBe(false);
+    expect(checkStuck(checking({ secondsSinceProgress: null }))).toBe(false);
+    expect(stalledMinutes(checking())).toBeNull();
   });
 });
 

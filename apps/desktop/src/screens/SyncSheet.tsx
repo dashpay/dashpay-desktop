@@ -7,16 +7,20 @@ import { useEffect, useState } from "react";
 import { device } from "../app/device";
 import { useScreenAwake } from "../app/screenAwake";
 import { useCompact } from "../app/layout";
-import { ENGINE_STALL_SECS } from "../api/generated/commands";
+import { CHECK_STUCK_SECS, ENGINE_STALL_SECS } from "../api/generated/commands";
 import type { ScanStatus, SyncPhaseStatus, SyncStatus } from "../api/generated/types";
 import { useBackend, useSyncStatus } from "../api/queries";
 import { useSyncItems } from "../api/syncItems";
+import { DashButton } from "../components/basics";
 import { DetailRow } from "../components/detail";
 import { Sheet } from "../components/sheet";
 import { detailDate } from "../format/tx";
 import { isSyncing, wholePercent, wholePercentText } from "../format/sync";
 import { barSync, itemText } from "../format/syncItems";
 import { useT } from "../i18n";
+import { useModel } from "../onboarding/model";
+import { historyGapModel, HistoryGapText, STUCK_SHEET, type HistoryGapModel } from "../tools/historyGap";
+import { ResetConfirm, useSyncedEnds } from "./HistoryGapNotice";
 
 /** A stall the sheet calls out: no progress for this long while not caught up. */
 export const STALL_SECS = 60;
@@ -54,6 +58,12 @@ export function stalledMinutes(s: SyncStatus, sinceReading = 0): number | null {
   return secs < STALL_SECS ? null : Math.floor(secs / 60);
 }
 
+/** The check of the stored blocks before a sync comes further with every file, and has not for long: it hangs.
+ * `sinceReading` as in `stalledMinutes`. */
+export function checkStuck(s: SyncStatus, sinceReading = 0): boolean {
+  return !s.running && !!s.checking && s.secondsSinceProgress !== null && s.secondsSinceProgress + sinceReading >= CHECK_STUCK_SECS;
+}
+
 /** The status bar holds a synced wallet at "Up to date" while a new block is processed, but the
  * phase rows are the engine's own: say why one is still short of done. */
 export function processingBlock(s: SyncStatus): boolean {
@@ -80,6 +90,31 @@ function useSecondsSince(reading: unknown): number {
   return since.reading === reading ? Math.floor((Date.now() - since.at) / 1000) : 0;
 }
 
+/** What Home's notice says and offers, also after its "Not now". */
+function StuckSync({ model }: { model: HistoryGapModel }) {
+  const t = useT();
+  const { state } = model;
+  useEffect(() => () => model.leave(STUCK_SHEET), [model]);
+  return (
+    <>
+      <p className="sheet-warning" role="note" data-testid="sync-sheet-stuck">
+        {t("home.syncStuck.text")}
+      </p>
+      {state.kind === "failed" && model.asks(STUCK_SHEET) && (
+        <p className="field-error" role="alert" data-testid="sync-sheet-stuck-error">
+          {state.text}
+        </p>
+      )}
+      <div className="sheet-actions">
+        <DashButton variant="tintedBlue" size="large" data-testid="sync-sheet-stuck-reset" disabled={state.kind === "working"} onClick={() => model.ask(STUCK_SHEET)}>
+          {HistoryGapText.reset}
+        </DashButton>
+      </div>
+      {state.kind === "confirming" && model.asks(STUCK_SHEET) && <ResetConfirm model={model} testId="sync-sheet-stuck" />}
+    </>
+  );
+}
+
 /** Sync progress for the open wallet (`walletId`): the syncs it waits on, then the network's phases. */
 export function SyncSheet({ walletId, onClose }: { walletId: string | null; onClose: () => void }) {
   const t = useT();
@@ -89,11 +124,14 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
   const n = new Intl.NumberFormat(locale);
   const since = useSecondsSince(sync);
   const stalled = sync ? stalledMinutes(sync, since) : null;
+  const stuck = !!sync && checkStuck(sync, since);
   const notes = sync ? scanNotes(sync, since) : null;
   const compact = useCompact();
   // A phone (not a narrow window): Tools ▸ Information there carries the phases.
   const phone = device.info.mobile;
   const awake = useScreenAwake();
+  const model = useModel(historyGapModel(useBackend()));
+  useSyncedEnds(model, sync?.caughtUp ?? false);
   return (
     <Sheet title={t("shell.status.syncProgress")} width="small" testId="sync-sheet" slideOut onClose={onClose}>
       <p className="sheet-text" data-testid="sync-sheet-state">
@@ -105,7 +143,7 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
         </p>
       )}
       {/* The long look's own text asks for the same. */}
-      {awake && stalled === null && !notes?.long && (
+      {awake && !notes?.long && (
         <p className="sheet-text mg-muted" data-testid="sync-sheet-keep-open">
           {t("shell.sync.keepOpen")}
         </p>
@@ -139,9 +177,18 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
           {t("shell.sync.processingBlock")}
         </p>
       )}
-      {stalled !== null && (
-        <p className="sheet-warning" role="note" data-testid="sync-sheet-stalled">
-          {t("shell.sync.stalled", { count: stalled })}
+      {sync?.stuck || model.asks(STUCK_SHEET) ? (
+        <StuckSync model={model} />
+      ) : (
+        stalled !== null && (
+          <p className="sheet-warning" role="note" data-testid="sync-sheet-stalled">
+            {t("shell.sync.stalled", { count: stalled })}
+          </p>
+        )
+      )}
+      {stuck && (
+        <p className="sheet-warning" role="note" data-testid="sync-sheet-check-stuck">
+          {t("shell.sync.checkStuck")}
         </p>
       )}
       {sync && phone && sync.tipHeight !== null && (

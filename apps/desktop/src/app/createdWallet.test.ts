@@ -143,9 +143,9 @@ describe("created wallet through the DashPay hooks", () => {
   it("an identity or a registration drops the mark: a later snapshot read looks the identity up", async () => {
     for (const known of [
       { kind: "registering", draft: "d" },
-      { kind: "contestPending", identity: "i", label: "alice", endsAt: null, votePollMs: null },
+      { kind: "contestPending", identity: "i", label: "alice", endsAt: null, votePollMs: null, others: [] },
       { kind: "ready", main: "i" },
-    ] as const) {
+    ] satisfies DashPayStatus[]) {
       noteCreatedWallet("new-1");
       await read(known);
       expect(isCreatedWallet("new-1")).toBe(false);

@@ -13,12 +13,12 @@ import { Sheet } from "../components/sheet";
 import { useDisplay } from "../format/display";
 import { useT } from "../i18n";
 
-/** Lines `title` takes at `width` px, and whether something in it that never wraps (an amount and its
- * unit) is wider than that: a copy laid out off screen, so the row's own layout never moves. */
+/** Lines `title` takes at `width` px, and whether something in it is wider than that and would be broken or cut (an
+ * amount and its unit, a long word): a copy laid out off screen, so the row's own layout never moves. */
 function fitAt(title: HTMLElement, width: number): { lines: number; overflows: boolean } {
   const copy = title.cloneNode(true) as HTMLElement;
   copy.dataset.measure = "";
-  copy.style.cssText = `position:absolute;visibility:hidden;left:-9999px;top:0;display:block;width:${width}px;-webkit-line-clamp:none;line-clamp:none;overflow:visible`;
+  copy.style.cssText = `position:absolute;visibility:hidden;left:-9999px;top:0;display:block;width:${width}px;-webkit-line-clamp:none;line-clamp:none;overflow:visible;overflow-wrap:normal;word-break:normal`;
   title.parentElement!.appendChild(copy);
   const lines = Math.round(copy.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(copy).lineHeight));
   const overflows = copy.scrollWidth > width + 0.5;

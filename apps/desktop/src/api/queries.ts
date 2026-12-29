@@ -5,9 +5,9 @@ import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, hashKey } from "@tanstack/react-query";
-import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
-import type { GrantPurposeSpec, OutPoint } from "./generated/types";
+import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
 import { creditsToDuffs, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
@@ -65,6 +65,8 @@ export const keys = {
   wallets: ["wallets"] as const,
   walletLoadStates: ["wallets", "loadStates"] as const,
   balance: (walletId: string) => ["balance", walletId] as const,
+  /** What Dash moved from Shielded for a payment that was not sent (pay/paymentMoves.ts). */
+  paymentMoves: (walletId: string) => ["balance", walletId, "payment-moves"] as const,
   // Under "dashpay" like the Platform keys: `platform{domain:"shielded"}` re-reads them all.
   shieldedStatus: (walletId: string) => ["dashpay", "shielded", "status", walletId] as const,
   shieldedSyncInfo: (walletId: string) => ["dashpay", "shielded", "syncInfo", walletId] as const,
@@ -74,6 +76,9 @@ export const keys = {
   shieldedAddress: (walletId: string) => ["dashpay", "shielded", "address", walletId] as const,
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
+  // Not under "dashpay": a look may ask the network, which not every signal must repeat.
+  earlierPaymentsOf: (walletId: string) => ["earlierPayments", walletId] as const,
+  earlierPayments: (walletId: string, to: string, identity: string | null, open: string) => ["earlierPayments", walletId, to, identity, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
   unfinishedTransfersAll: ["dashpay", "unfinished"] as const,
   shieldedQuote: (walletId: string, request: string) => ["shieldedQuote", walletId, request] as const,
@@ -87,7 +92,7 @@ export const keys = {
   platformFundQuote: (walletId: string, amount: FundAmount) => ["platformFundQuote", walletId, amount] as const,
   // Under "dashpay" so the settle invalidation (events.ts) re-reads the unfinished locks.
   pendingPlatformFunds: (walletId: string) => ["dashpay", "pendingPlatformFunds", walletId] as const,
-  paymentSync: ["paymentSync"] as const,
+  paymentSync: (walletId: string) => ["paymentSync", walletId] as const,
   // Under "dashpay": a Platform or Shielded event re-reads the routes, whose step 1 they settle.
   sendRoutes: (walletId: string) => ["dashpay", "sendRoutes", walletId] as const,
   sendRoutesAll: ["dashpay", "sendRoutes"] as const,
@@ -99,6 +104,7 @@ export const keys = {
   sync: ["sync"] as const,
   rescanProgress: ["rescanProgress"] as const,
   historyGap: ["historyGap"] as const,
+  syncWait: ["syncWait"] as const,
   scanHeightAll: ["scanHeight"] as const,
   scanHeight: (walletId: string) => ["scanHeight", walletId] as const,
   historyAll: (walletId: string) => ["history", walletId] as const,
@@ -476,13 +482,14 @@ export function useSendRoutes(walletId: string, watchMs?: number) {
 /** How often a view that waits for the sync asks whether a payment can start. */
 export const PAYMENT_SYNC_POLL_MS = 1_000;
 
-/** Whether a payment that waits for Dash on its way can start, read while `active`: its changes come with no event. */
-export function usePaymentSync(active: boolean) {
+/** Whether a payment of `walletId` that waits for Dash on its way can start, read while `active`: its changes come with
+ * no event. */
+export function usePaymentSync(walletId: string, active: boolean) {
   const b = useBackend();
   return useQuery({
-    queryKey: keys.paymentSync,
+    queryKey: keys.paymentSync(walletId),
     enabled: active && b.paymentSync !== undefined,
-    queryFn: () => b.paymentSync!(),
+    queryFn: () => b.paymentSync!(walletId),
     retry: false,
     staleTime: 0,
     gcTime: 0,
@@ -515,6 +522,28 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
     queryFn: () => takenRead(`status:${walletId}`, () => b.shieldedStatus(walletId)),
     retry: false,
     refetchInterval: pollWhileSyncing ? (q) => (q.state.status === "error" ? SHIELDED_SCAN_POLL_MS : shieldedStatusRefetchMs(q.state.data)) : false,
+  });
+}
+
+/** The wallet's open payments, as what is known of an earlier one hangs on them. */
+export const openPayments = (status: ShieldedStatus | null | undefined): string =>
+  (status?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
+
+/** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one; none
+ * while `to` is `null`. Looked at again when one of the wallet's open payments comes, goes or changes. */
+export function useEarlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null) {
+  const b = useBackend();
+  const status = useShieldedStatus(walletId, false, to !== null);
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, openPayments(status.data));
+  return useQuery({
+    queryKey: key,
+    // What the same person's look said before, while the next one runs.
+    placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
+    queryFn: () => b.earlierPayments(walletId, to!, payee),
+    enabled: to !== null && status.data?.active === true,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
   });
 }
 
@@ -684,7 +713,8 @@ export function useShieldedMoves(walletId: string) {
 export function useShieldedQuote(walletId: string, request: ShieldedRequest | null) {
   const b = useBackend();
   return useQuery({
-    queryKey: keys.shieldedQuote(walletId, JSON.stringify(request)),
+    // The earlier payments a send was warned of change nothing it costs: its review shares the form's quote.
+    queryKey: keys.shieldedQuote(walletId, JSON.stringify(request?.kind === "send" ? { ...request, acceptEarlier: undefined } : request)),
     queryFn: async (): Promise<ShieldedQuoteView> => {
       switch (request?.kind) {
         case "add": {
@@ -804,6 +834,20 @@ export function usePoolBalances(walletId: string) {
 export function useNetworkChoice() {
   const b = useBackend();
   return useQuery({ queryKey: keys.networkChoice, queryFn: () => b.networkChoice(), retry: false });
+}
+
+const syncWaitQuery = (b: Backend, enabled: boolean) => queryOptions({ queryKey: keys.syncWait, queryFn: () => b.syncWait(), enabled: device.info.mobile && enabled });
+
+/** Whether a phone's sync waits for Wi-Fi: read again on the shell's `syncWait` (app/vaultLockGuard.ts). */
+export function useSyncWait(): SyncWait | undefined {
+  return useQuery(syncWaitQuery(useBackend(), true)).data;
+}
+
+/** Whether the sync runs without a wait for Wi-Fi, asked while `needed`: an answer that a change since has
+ * outdated is none, and no answer is a wait. */
+export function useSyncGoesOn(needed: boolean): boolean {
+  const { data, isStale } = useQuery(syncWaitQuery(useBackend(), needed));
+  return !device.info.mobile || (data !== undefined && !isStale && !data.waits && !data.waitsLater);
 }
 
 /** The sync as the status bar and the screens show it: the engine's reading, with a new block's

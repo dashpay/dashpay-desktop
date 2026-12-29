@@ -221,6 +221,23 @@ pub enum Shared {
     Cancelled,
 }
 
+/// Whether the screen is kept on ([`DwDevice::set_keep_awake`]). Said by an
+/// answer and by an event: the higher `change` is the newer word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ScreenKept {
+    pub on: bool,
+    pub change: u64,
+}
+
+/// What the network costs ([`DwDevice::connection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Connection {
+    /// It may charge for data, or there is none.
+    pub metered: bool,
+    /// There is none, or none for this app now.
+    pub none: bool,
+}
+
 /// Whether the user is in the app (the plugin's `presence` event).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,19 +638,28 @@ impl<R: Runtime> DwDevice<R> {
     }
 
     /// Keeps the screen on while the app is in front and the phone does not
-    /// save battery (Battery Saver, Low Power Mode).
-    pub fn set_keep_awake(&self, on: bool) -> Result<()> {
-        self.call::<serde_json::Value>("setKeepAwake", serde_json::json!({ "on": on }))
-            .map(drop)
+    /// save battery (Battery Saver, Low Power Mode); what the screen does now.
+    pub fn set_keep_awake(&self, on: bool) -> Result<ScreenKept> {
+        self.call("setKeepAwake", serde_json::json!({ "on": on }))
+    }
+
+    /// Calls `changed` each time the screen is kept on or no longer, also by
+    /// Battery Saver or Low Power Mode.
+    #[cfg(mobile)]
+    pub fn on_screen_kept(
+        &self,
+        changed: impl Fn(ScreenKept) + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.listen("screenKept", changed)
     }
 
     /// Whether the connection may charge for data; `true` without one.
     pub fn metered(&self) -> Result<bool> {
-        #[derive(Deserialize)]
-        struct Reply {
-            metered: bool,
-        }
-        self.call::<Reply>("metered", ()).map(|r| r.metered)
+        self.connection().map(|c| c.metered)
+    }
+
+    pub fn connection(&self) -> Result<Connection> {
+        self.call("metered", ())
     }
 
     /// Where the device is, asked of the OS on every call (its permission

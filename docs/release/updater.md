@@ -23,7 +23,9 @@ these allow it:
    macOS app in a writable folder update themselves.
 3. **The user.** Settings ▸ About ▸ Updates has "Check for updates automatically", off by default, and a "Check for
    updates" button. Nothing is fetched until the user turns the setting on (which checks once then) or presses the
-   button. On a release candidate it also has "Get release candidates", off by default.
+   button. On a release candidate it also has "Get release candidates", off by default. While the app runs, the
+   automatic check comes a minute after launch, then once a day, or every 6 hours with "Get release candidates" on. The
+   time counts from the last check, whoever asked for it.
 
 When a check finds a new version, **Update available** appears above Settings in the sidebar. It opens the
 Updates card without starting the download. After installation the shortcut changes to **Restart to update**
@@ -161,9 +163,12 @@ stable key is reachable only from `main`, after an approval.
   kept. Candidates with a feed publish one at a time (one concurrency group; GitHub cancels a pending one when a third
   arrives, and that tag's run is then re-run by hand). The write names the file version it replaces, so a feed that changed meanwhile is refused. A candidate signed on the detached path (`DW_SIGN_RC=1`), a signed dispatch and a rehearsal publish
   no feed; a rehearsal still signs with the candidate key, and no copy is ever offered a `-signcheck.N` version.
-- **Candidates up to 1.0.1-rc.2** have no stable manifest URL. They are never offered a stable release: with "Get
-  release candidates" off the card says so and links to the releases page, and with it on they are offered candidates
-  only. They take a stable release by hand, or through a later candidate.
+- **Candidates up to 1.0.1-rc.2** have no stable manifest URL and never offer a stable release. On a copy with
+  the candidate feed, with "Get release candidates" off, the Updates card explains this and links to the
+  [releases page](https://github.com/dashpay/dashpay-desktop/releases/latest). With it on, "up to date" only means
+  the candidate feed has no newer candidate. You can install a stable release by hand once one newer than your
+  candidate is out. You can also update to 1.0.1-rc.3 or later first. Those candidates can offer a newer stable
+  release with "Get release candidates" on or off.
 
 ## Trying it locally
 

@@ -1093,6 +1093,7 @@ fn parse_product_details(v: &Value, fallback_id: &str) -> Result<BitrefillMercha
         max_minor,
         step_minor,
         instructions,
+        links: Vec::new(),
     })
 }
 

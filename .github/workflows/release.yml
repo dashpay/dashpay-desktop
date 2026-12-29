@@ -131,6 +131,8 @@ on:
       - .github/workflows/release-publish-signed.yml
       - .github/workflows/release-sign.yml
       - .github/workflows/release-sign-stable.yml
+      - .github/workflows/windows-artifact-signing-dry-run.yml
+      - .github/workflows/ios-testflight*.yml
       - ci/**
       - docs/release/*-notes.md
       - scripts/sign-stable-release*.sh
@@ -199,6 +201,7 @@ jobs:
       - run: ci/github/android-sign-test.sh
       - run: scripts/sign-stable-release-test.sh
       - run: ci/github/workflow-lint-test.sh
+      - run: ci/github/windows-artifact-signing-test.sh
       - run: ci/github/linux-host-deps-test.sh
       - run: ci/github/linux-glibc-floor-test.sh
       - run: ci/github/webkitgtk-build-test.sh
@@ -212,6 +215,7 @@ jobs:
       - run: python3 -I ci/github/android-registrar-check-test.py
       - run: python3 -I ci/github/ios-release-build-test.py
       - run: python3 -I ci/github/ios-swift-pins-test.py
+      - run: python3 -I ci/github/ios-testflight-test.py
       - run: python3 -I ci/github/release-checksums-test.py
       - run: ci/github/phone-candidate-issue-test.sh
       - run: ci/release/cut-candidate-test.sh
@@ -897,9 +901,19 @@ jobs:
           export XDG_CACHE_HOME="$RUNNER_TEMP/tauri-release-cache"
           ci/github/tauri-appimage-tools.sh >> "$GITHUB_ENV"
           echo "XDG_CACHE_HOME=$XDG_CACHE_HOME" >> "$GITHUB_ENV"
+      # Compiling dw-app is the job's memory peak: over 15 GiB with four jobs, and runners of 16 GiB died in it. With
+      # two, as in the Android job, it takes 14; the swap is the margin.
+      - name: 16 GiB of swap, a margin for compiling dw-app
+        run: |
+          sudo fallocate -l 16G /dw-swap
+          sudo chmod 600 /dw-swap
+          sudo mkswap /dw-swap
+          sudo swapon /dw-swap
+          free -h
       - name: pnpm tauri build (appimage, deb)
         working-directory: apps/desktop
         env:
+          CARGO_BUILD_JOBS: "2"
           DW_BUILD_VERSION: ${{ env.VERSION }}
           DW_ENABLE_UPDATER: ${{ needs.decide.outputs.signed_stable == 'true' && '1' || '0' }}
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}

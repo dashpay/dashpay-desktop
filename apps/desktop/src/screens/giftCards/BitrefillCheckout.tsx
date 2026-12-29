@@ -15,6 +15,7 @@ import { confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice }
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
+import { EstimateNote } from "./EstimateNote";
 import { useShieldedFunding } from "./funding";
 
 function formatRemaining(ms: number): string {
@@ -92,7 +93,7 @@ export function BitrefillCheckout({
   const spec = payable
     ? draftSpec(invoiceRecipient(invoice, providerName("bitrefill"), t("giftCards.bitrefill.orderNote", { id: order.id })), DEFAULT_ADVANCED)
     : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
 
   const currency = order.currency || "USD";
@@ -114,10 +115,7 @@ export function BitrefillCheckout({
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t("giftCards.bitrefill.beforeFee")}</p>
             <CardMarketPrice duffs={invoice.duffs} worth={expectedMinor > 0n ? expectedMinor : null} currency={currency} />
-            {issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!ready && !issue && !sheets.held && (
-              <p className="field-hint" role="status">{t("giftCards.bitrefill.preparing")}</p>
-            )}
+            <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t("giftCards.bitrefill.preparing") : null} />
           </div>
           <DashButton
             ref={review}

@@ -1,15 +1,15 @@
 # The formats in which a wallet is stored, for ci/release/stored-formats.sh. When one of them changes between two
-# releases, users who opened the new version may not be able to go back, so the new one waits 24 hours as a pre-release
-# (docs/release/STABLE-SIGNING.md).
+# releases, users who opened the new version may not be able to go back, so the update is tested with existing wallets first
+# (docs/release/CHECKLIST.md, section 7), and the release page's record names the format.
 #
 #   PATH             a file, or a directory with everything in it
 #   PATH NAME        the constant NAME in that file
-#   phone PATH NAME  one that only the phone apps read and write: a release without phone apps does not wait for it
+#   phone PATH NAME  one that only the phone apps read and write: a release without phone apps does not count it
 #   PATH type:NAME   a struct or enum that is stored as it is, without a version: every change of it counts
-#   - PATH NAME      a constant with a version in its name that nobody has to wait for
+#   - PATH NAME      a constant with a version in its name that is not a stored format
 #
 # A new constant called SCHEMA, FORMAT, VERSION, VER or ..._V must be added here, or the Rust lint job fails. If in doubt, list
-# it as stored: that costs a day, the other mistake can cost a wallet.
+# it as stored: that costs a line in the record, the other mistake can cost a wallet.
 
 # app.sqlite
 rust/crates/dw-appdb/migrations
@@ -36,6 +36,9 @@ rust/crates/dw-engine/src/backup.rs FORMAT_VERSION
 rust/crates/dw-engine/src/backup.rs UTF8_TEXT_VERSION
 rust/crates/dw-engine/src/keys.rs MARKER_VERSION
 rust/crates/dw-engine/src/keys.rs NARROW_MARKER_VERSION
+rust/crates/dw-engine/src/off_chain.rs VERSION
+rust/crates/dw-engine/src/scanned_before.rs VERSION
+rust/crates/dw-engine/src/scanned_block.rs VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs FUNDING_VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs PROFILE_VERSION
 rust/crates/dw-engine/src/masternodes/aggregate.rs SHARED_PAYLOAD_VERSION

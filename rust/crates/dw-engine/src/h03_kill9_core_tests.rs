@@ -21,6 +21,7 @@ use dw_vault::{Credential, GrantPurpose, KdfParams, KdfPolicy, MemoryOsStore, Va
 use super::own_spend_disk_tests::{
     COIN, COINS, FOREIGN, FUNDED_AT, coins, fresh_address, funding, wait_stored,
 };
+use super::spend_unconfirmed_tests::{keep_payments_move, payments_moves};
 use super::{BIRTH, PHRASE, Recorder, balances, mempool, mined, open, rows};
 use crate::send::{CoinSource, Recipient};
 use crate::{Engine, EngineConfig, NetworkSession, WalletId};
@@ -50,6 +51,11 @@ enum Point {
     /// Handed, and the wallet stored it as dash-spv's relay delivers it;
     /// the hand-off's outcome not stored.
     Stored,
+    /// The broadcast returned, the wallet has not stored it. Then dash-spv
+    /// hangs in a start as it opens the stored blocks, and a quit waits for
+    /// that alone.
+    #[cfg(unix)]
+    Hung,
 }
 
 impl Point {
@@ -59,12 +65,21 @@ impl Point {
             Point::Marked => "marked",
             Point::Handed => "handed",
             Point::Stored => "stored",
+            #[cfg(unix)]
+            Point::Hung => "hung",
         }
     }
 
     fn parse(s: &str) -> Self {
-        [Point::Signed, Point::Marked, Point::Handed, Point::Stored]
-            .into_iter()
+        let points = [
+            Point::Signed,
+            Point::Marked,
+            Point::Handed,
+            Point::Stored,
+            #[cfg(unix)]
+            Point::Hung,
+        ];
+        (points.into_iter())
             .find(|p| p.name() == s)
             .unwrap_or_else(|| panic!("no kill point {s:?}"))
     }
@@ -115,6 +130,10 @@ impl crate::send::TestBroadcaster for Hang {
     {
         *self.handed.lock().unwrap() = Some(tx.clone());
         self.reached.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if self.point == Point::Hung {
+            return Box::pin(std::future::ready(Ok(tx.txid())));
+        }
         Box::pin(std::future::pending())
     }
 }
@@ -213,7 +232,8 @@ fn core_send_child() {
         .collect();
     if point != Point::Signed {
         let (draft, prepared) = (Arc::clone(&draft), Arc::clone(&prepared));
-        session.rt.spawn(async move {
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let broadcast = session.rt.spawn(async move {
             let _ = draft.broadcast(prepared).await;
         });
         let start = Instant::now();
@@ -221,11 +241,24 @@ fn core_send_child() {
             assert!(start.elapsed() < REACH, "never reached {point:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
+        #[cfg(unix)]
+        if point == Point::Hung {
+            engine.block_on(broadcast).unwrap();
+        }
     }
     if point == Point::Stored {
         let tx = hang.handed.lock().unwrap().clone().unwrap();
         mempool(&engine, &session, id, &tx);
         wait_stored(&session, id, &[tx.txid()]);
+    }
+    #[cfg(unix)]
+    if point == Point::Hung {
+        hang_in_dash_spv(&engine, &session);
+        let quit = async { tokio::time::timeout(QUIT, engine.shutdown()).await };
+        assert!(
+            engine.block_on(quit).is_err(),
+            "the quit waits for no start"
+        );
     }
     let report = format!("{id}\n{txid}\n{}\n{}\n", joined(&inputs), joined(&funded));
     let tmp = root.join("reached.tmp");
@@ -234,6 +267,42 @@ fn core_send_child() {
     loop {
         std::thread::park();
     }
+}
+
+/// How long the app gives a quit while dash-spv hangs (`HUNG_QUIT_LIMIT`).
+#[cfg(unix)]
+const QUIT: Duration = Duration::from_secs(2);
+
+/// What dash-spv reads as it opens its files, here a pipe nobody writes to.
+#[cfg(unix)]
+fn unanswered(data_dir: &Path) -> PathBuf {
+    data_dir.join("spv/metadata/last_target_height.dat")
+}
+
+/// Starts SPV, and returns once dash-spv hangs in its opening of the files:
+/// no longer Platform's bring-up, nor the engine's own look.
+#[cfg(unix)]
+fn hang_in_dash_spv(engine: &Engine, session: &Arc<NetworkSession>) {
+    let file = unanswered(session.data_dir());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let form = format!(r#"{{"version": {}}}"#, crate::chain_files::FORM);
+    std::fs::write(session.data_dir().join("spv/version.json"), form).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    engine.block_on(session.start_spv()).unwrap();
+    let hangs = || {
+        let mut tracker = session.hub.tracker();
+        tracker.checking_since(crate::sync::CHECK_STUCK);
+        tracker.opening_hangs()
+    };
+    let start = Instant::now();
+    while !hangs() {
+        assert!(start.elapsed() < REACH, "dash-spv opens nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(session.start_hangs(), "the start went on");
+    assert_eq!(session.spv_state().unwrap(), crate::SpvState::Starting);
 }
 
 /// Runs [`core_send_child`] to `point` in a child process, kills it with
@@ -324,6 +393,16 @@ fn sent_marks(session: &NetworkSession, id: WalletId) -> Vec<(String, String)> {
         .unwrap()
 }
 
+/// Whether the payment, had Dash moved from Shielded for it, is one that may
+/// have been sent ([`crate::platform::PurchaseMove::maybe_paid`]).
+fn may_be_sent(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> bool {
+    let to = fresh_address(engine, session, id);
+    keep_payments_move(session, id, &to, AMOUNT);
+    let made = payments_moves(engine, session, id);
+    assert_eq!(made.len(), 1);
+    made[0].maybe_paid
+}
+
 /// A kill before anything of the payment was handed off leaves the
 /// wallet as it was before the payment: every coin free, nothing in the
 /// history, the balance whole and, once the load ran, no sent mark.
@@ -347,6 +426,7 @@ fn nothing_left(point: Point) {
         },
     );
     let seen = format!("{found:?}");
+    assert!(!may_be_sent(&engine, &session, r.wallet), "{point:?}");
     let ((free, txids, total), marks) = found;
     assert_eq!(
         free, r.funded,
@@ -389,7 +469,10 @@ fn h03_core_send_killed_before_the_hand_off_keeps_its_coins_spent() {
 /// it frees the coins once the scan passes their block again, and a launch
 /// after that loads them.
 fn the_payment_holds_its_coins(point: Point) {
-    let (dir, r) = killed_at(point);
+    the_reported_payment_holds_its_coins(point, killed_at(point));
+}
+
+fn the_reported_payment_holds_its_coins(point: Point, (dir, r): (tempfile::TempDir, Report)) {
     let txid = r.txid.to_string();
     let whole = COINS as u64 * COIN;
     for launch in ["relaunched", "relaunched again"] {
@@ -411,6 +494,10 @@ fn the_payment_holds_its_coins(point: Point) {
         let pending = (session.hub.history.get(&r.wallet, &r.txid))
             .is_some_and(|e| e.context.block_info().is_none() && !e.is_abandoned());
         assert!(pending, "{point:?}, {launch}: not pending");
+        assert!(
+            may_be_sent(&engine, &session, r.wallet),
+            "{point:?}, {launch}: said not to be sent"
+        );
         let extras = engine
             .block_on(session.tx_detail_extras(r.wallet, r.txid))
             .unwrap();
@@ -476,4 +563,24 @@ fn h03_core_send_killed_after_the_wallet_stored_it_keeps_its_coins_spent() {
 #[test]
 fn h03_core_send_killed_after_the_hand_off_keeps_its_coins_spent() {
     the_payment_holds_its_coins(Point::Handed);
+}
+
+/// Sent, then SPV starts again and dash-spv hangs in it: the quit gives
+/// up on its close, which has not begun, and the process ends. The next start
+/// opens the same files, and the payment is as after any other kill.
+#[cfg(unix)]
+#[test]
+fn h03_core_send_cut_by_a_quit_while_dash_spv_hangs_keeps_its_coins_spent() {
+    let (dir, r) = killed_at(Point::Hung);
+    let (engine, session) = relaunch(dir.path());
+    std::fs::remove_file(unanswered(session.data_dir())).unwrap();
+    engine.block_on(session.start_spv()).unwrap();
+    let running = within(
+        || session.spv_state().unwrap(),
+        |state| *state == crate::SpvState::Running,
+    );
+    assert_eq!(running, crate::SpvState::Running);
+    drop(session);
+    engine.block_on(engine.shutdown()).unwrap();
+    the_reported_payment_holds_its_coins(Point::Hung, (dir, r));
 }
