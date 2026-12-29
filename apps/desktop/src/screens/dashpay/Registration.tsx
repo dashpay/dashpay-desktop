@@ -218,7 +218,7 @@ function Recheck({ busy, field, onPress }: { busy: boolean; field: RefObject<HTM
     };
   }, [field]);
   return (
-    <DashButton ref={button} variant="tintedBlue" size="small" className="registration-recheck registration-asks" data-testid="registration-recheck" busy={busy} onClick={onPress}>
+    <DashButton ref={button} variant="tintedBlue" size="small" className="registration-recheck asks-network" data-testid="registration-recheck" busy={busy} onClick={onPress}>
       <span>{INSTANT_COPY.retry}</span>
     </DashButton>
   );
@@ -384,7 +384,7 @@ function NameStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWizard;
             ref={next}
             variant="filledBlue"
             type="submit"
-            className="registration-asks"
+            className="asks-network"
             data-testid="registration-next"
             aria-describedby={waitingForSync ? `${id}-sync-wait` : undefined}
             disabled={!mayGo || waitingForSync}

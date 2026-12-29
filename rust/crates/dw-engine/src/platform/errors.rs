@@ -1047,6 +1047,15 @@ pub enum ShieldedError {
     /// empty where the wallet's own records did not even say which one it is.
     #[error("the earlier payment {txid} to them could not be checked")]
     EarlierUnchecked { txid: String },
+    /// What was paid to the recipient of the payment by lock `txid` after it,
+    /// or may have been, is not what the review its approval is of showed.
+    /// Nothing was sent.
+    #[error("what was paid after {} has changed since its review", .0.txid)]
+    PaidSince(Box<super::shielded::FinishReview>),
+    /// What was paid to the recipient of the payment by lock `txid` after it
+    /// could not be read. Nothing was sent.
+    #[error("what was paid after {txid} could not be read")]
+    PaidSinceUnread { txid: String },
     /// A Shielded token send while an earlier Shielded spend of the wallet
     /// has not settled (its notes held, its signed transition kept to send
     /// again, or its dispatch journaled and not proved): it may still go
@@ -1118,6 +1127,8 @@ impl ShieldedError {
             Self::EarlierUnconfirmed { .. } => "shielded.earlier_unconfirmed",
             Self::EarlierArrived { .. } => "shielded.earlier_arrived",
             Self::EarlierUnchecked { .. } => "shielded.earlier_unchecked",
+            Self::PaidSince(_) => "shielded.paid_since",
+            Self::PaidSinceUnread { .. } => "shielded.paid_since_unread",
             Self::SpendPending => "shielded.spend_pending",
             Self::SpendRefused => "shielded.spend_refused",
             Self::MixingActive => "shielded.mixing_active",

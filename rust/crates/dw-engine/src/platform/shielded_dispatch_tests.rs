@@ -5360,9 +5360,20 @@ fn a_send_to_a_username_is_named_in_history() {
     assert_eq!(h.dispatch(h.staged(1, &[1])), Ok(()));
     drop(slot);
     assert_eq!(h.dispatch(h.staged(2, &[2])), Ok(()));
-    let stored = h
-        .setting(format!("shielded_payee/{}", hex::encode([1u8; 32])))
+    let key = format!("shielded_payee/{}", hex::encode([1u8; 32]));
+    let prefix = key.clone();
+    let stored = (h.f.engine)
+        .block_on(session.appdb_op(move |db| {
+            let marks = db.settings_with_prefix(&format!("shield-dispatch:{wallet}"), &prefix)?;
+            assert_eq!(
+                db.setting(&dw_appdb::local_scope(&wallet.to_string()), &prefix)?,
+                None
+            );
+            Ok(marks)
+        }))
         .unwrap();
+    assert_eq!(stored.len(), 1);
+    let stored = &stored[0].1;
     assert!(!stored.contains("alice") && !stored.contains(&payee.identity));
     let row = |n: u8| {
         let entry = ShieldedActivityEntry {
@@ -5378,11 +5389,26 @@ fn a_send_to_a_username_is_named_in_history() {
     let mut rows = vec![row(1), row(2)];
     h.f.engine
         .block_on(pool::name_sends(session, wallet, &mut rows));
-    assert_eq!(rows[0].contact, Some(payee.counterparty()));
+    assert_eq!(rows[0].contact, Some(payee.clone().counterparty()));
     assert_eq!(rows[1].contact, None);
+
+    // As versions up to 1.0.2 kept it.
+    let kept = stored.clone();
+    (h.f.engine)
+        .block_on(session.appdb_op(move |db| {
+            db.set_setting_durable(&format!("shield-dispatch:{wallet}"), &key, None)?;
+            let own = dw_appdb::local_scope(&wallet.to_string());
+            db.set_setting_durable(&own, &key, Some(&kept))
+        }))
+        .unwrap();
+    let mut rows = vec![row(1)];
+    h.f.engine
+        .block_on(pool::name_sends(session, wallet, &mut rows));
+    assert_eq!(rows[0].contact, Some(payee.counterparty()));
 
     let vault = session.vault();
     vault.lock();
+    assert!((h.f.engine.block_on(pool::kept_payees(session, wallet))).is_err());
     vault
         .unlock(PASS, dw_vault::UnlockScope::MixingOnly)
         .unwrap();

@@ -4,28 +4,36 @@
 
 use std::time::Instant;
 
+use dw_appdb::dispatch::ArtifactStatus;
+
 use super::super::earlier_payment::{self as earlier, LOOK};
 use super::super::shield_used::{self, Scan, Settled};
 use super::super::shielded::{EarlierState, PaymentArrival, ShieldPayee};
 use super::*;
 
-const AMOUNT: u64 = 1_000_000;
+pub(super) const AMOUNT: u64 = 1_000_000;
 
-type Paid = Result<(), &'static str>;
+pub(super) type Paid = Result<(), &'static str>;
 
 /// Who pays, by which name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+pub(super) enum By {
     Dash,
     Shielded,
 }
 
-const BOTH: [By; 2] = [By::Dash, By::Shielded];
+pub(super) const BOTH: [By; 2] = [By::Dash, By::Shielded];
 
 /// A payment of the stranger's address, `named` as alice's, once its approval
 /// is given; what the engine refused it with. Its approval is used exactly
 /// when it goes.
-fn pay(fx: &Fixture, lib: &Arc<FakeShielded>, by: By, named: bool, accepted: &[OutPoint]) -> Paid {
+pub(super) fn pay(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    by: By,
+    named: bool,
+    accepted: &[OutPoint],
+) -> Paid {
     let (wallet, payee) = (fx.wallet, named.then(alice));
     let accepted: Vec<Txid> = accepted.iter().map(|at| at.txid).collect();
     lib.hooks.store(true, Ordering::SeqCst);
@@ -72,9 +80,10 @@ fn pay(fx: &Fixture, lib: &Arc<FakeShielded>, by: By, named: bool, accepted: &[O
     });
     assert_eq!(sent() - before, usize::from(paid.is_ok()), "{by:?}");
     if by == By::Shielded && paid.is_ok() {
-        // As the library records a send.
+        // As the library records a send, by the id its hook gave the journal.
+        let sends = lib.spent.lock().unwrap().len() as u8;
         lib.rows.lock().unwrap().push(ShieldedActivityEntry {
-            id: [0xa1; 32],
+            id: [sends - 1; 32],
             created_at_ms: crate::events::unix_now() * 1_000,
             counterparty: Some(stranger().to_raw_bytes().to_vec()),
             ..entry(Kind::Sent, NOTE, Status::Pending)
@@ -85,7 +94,12 @@ fn pay(fx: &Fixture, lib: &Arc<FakeShielded>, by: By, named: bool, accepted: &[O
 
 /// A payment to the stranger's address, `named` as alice's, that went
 /// unanswered, Platform's proved answer about its lock being `now`.
-fn unanswered(fx: &Fixture, lib: &Arc<FakeShielded>, named: bool, now: SpentRead) -> OutPoint {
+pub(super) fn unanswered(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    named: bool,
+    now: SpentRead,
+) -> OutPoint {
     let (wallet, payee) = (fx.wallet, named.then(alice));
     *lib.applies.lock().unwrap() = Some(Ok(Applied::Unknown));
     let at = run(fx, lib, move |s, lib| async move {
@@ -118,7 +132,11 @@ fn unanswered(fx: &Fixture, lib: &Arc<FakeShielded>, named: bool, now: SpentRead
     at
 }
 
-fn standing(fx: &Fixture, lib: &Arc<FakeShielded>, named: bool) -> Vec<(Txid, EarlierState)> {
+pub(super) fn standing(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    named: bool,
+) -> Vec<(Txid, EarlierState)> {
     let (wallet, payee) = (fx.wallet, named.then(alice));
     let found = run(fx, lib, move |s, lib| async move {
         let to = stranger().to_bech32m_string(Network::Regtest);
@@ -129,7 +147,7 @@ fn standing(fx: &Fixture, lib: &Arc<FakeShielded>, named: bool) -> Vec<(Txid, Ea
         .collect()
 }
 
-fn answer(
+pub(super) fn answer(
     fx: &Fixture,
     lib: &Arc<FakeShielded>,
     at: OutPoint,
@@ -212,7 +230,9 @@ fn an_answer_frees_the_person_and_settles_nothing() {
         let wallet = fx.wallet;
         let status = run(&fx, &lib, move |s, lib| async move {
             let status = pool::status(&*lib).await.unwrap();
-            pool::marked_status(&s, wallet, status).await.unwrap()
+            pool::marked_status(&s, wallet, &*lib, status)
+                .await
+                .unwrap()
         });
         assert_eq!(status.pending_shields.len(), 1, "still open");
         assert_eq!(status.pending_shields[0].said.unwrap().arrived, arrived);
@@ -345,7 +365,9 @@ fn an_answered_payment_cannot_be_finished() {
         let wallet = fx.wallet;
         let state = run(&fx, &lib, move |s, lib| async move {
             let status = pool::status(&*lib).await.unwrap();
-            let status = pool::marked_status(&s, wallet, status).await.unwrap();
+            let status = pool::marked_status(&s, wallet, &*lib, status)
+                .await
+                .unwrap();
             let grant = payment_grant(&s, wallet, 1, status.pending_shields[0].payment_plan);
             let txid = at.txid.to_string();
             pool::resume(&s, wallet, &*lib, &txid, &grant)
@@ -527,6 +549,72 @@ fn an_answer_that_does_not_read_is_asked_again() {
     );
     assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Said));
     assert_eq!(standing(&fx, &lib, false), []);
+}
+
+/// Said that it did not arrive, and then its note is found: what is kept of
+/// the answers is replaced by `kept` where that is given.
+fn arrived_after_all(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    kept: Option<&'static str>,
+) -> OutPoint {
+    let at = unanswered(fx, lib, false, SpentRead::Consumed);
+    assert_eq!(answer(fx, lib, at, false), Ok(PaymentArrival::Said));
+    if let Some(kept) = kept {
+        let (s, scope) = (Arc::clone(&fx.s), format!("shield-dispatch:{}", fx.wallet));
+        fx.engine
+            .block_on(async move {
+                let key = format!("said:{}", at.txid);
+                s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(kept)))
+                    .await
+            })
+            .unwrap();
+    }
+    let note = delivered(lib, at, 1);
+    lib.sent.lock().unwrap().push(note);
+    at
+}
+
+/// That it arrived is proved, so it is told also where the answers do not
+/// read: it is kept over them first.
+#[test]
+fn an_arrival_is_kept_over_an_answer_that_does_not_read() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = arrived_after_all(&fx, &lib, Some("{"));
+    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+    assert!((kept(&fx, at).unwrap()).starts_with(r#"[{"arrived":true,"#));
+    for by in BOTH {
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// Nor does a write that fails keep it from being told. The next payment is
+/// stopped by it once more, and goes once that was seen.
+#[test]
+fn an_arrival_that_can_not_be_kept_is_told_and_stops_a_payment_once_more() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = arrived_after_all(&fx, &lib, None);
+        let sql = |sql: &str| {
+            let path = fx.s.data_dir().join(dw_appdb::APP_DB_FILE);
+            rusqlite::Connection::open(path)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        sql("CREATE TRIGGER no_answer BEFORE INSERT ON settings_kv
+             WHEN NEW.key LIKE 'said:%' BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        let said = kept(&fx, at);
+        assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+        assert_eq!(kept(&fx, at), said, "nothing was written");
+        sql("DROP TRIGGER no_answer");
+        let refused = Err("shielded.earlier_arrived");
+        assert_eq!(pay(&fx, &lib, by, false, &[]), refused, "{by:?}");
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
 }
 
 /// An answer takes no payment out of the count: one new note is not enough
@@ -850,7 +938,9 @@ fn a_refused_retry_leaves_the_mark() {
     let wallet = fx.wallet;
     let (state, left) = run(&fx, &lib, move |s, lib| async move {
         let status = pool::status(&*lib).await.unwrap();
-        let status = pool::marked_status(&s, wallet, status).await.unwrap();
+        let status = pool::marked_status(&s, wallet, &*lib, status)
+            .await
+            .unwrap();
         let grant = payment_grant(&s, wallet, 1, status.pending_shields[0].payment_plan);
         let txid = at.txid.to_string();
         let again = pool::resume(&s, wallet, &*lib, &txid, &grant).await;
@@ -1542,6 +1632,32 @@ fn a_payment_that_cannot_be_finished_warns_a_username() {
     reads(EarlierState::Warn);
 }
 
+/// The journal's record of a spend `id` of `kind` that took the note
+/// `[id; 32]`, `status` what became of it.
+pub(super) fn journaled(fx: &Fixture, id: u8, kind: ArtifactKind, status: ArtifactStatus) {
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let artifact = NewShieldedArtifact {
+        source_account: 0,
+        activity: [id; 32],
+        origin: ArtifactOrigin::Dispatched,
+        st_hash: Some([id; 32]),
+        kind: Some(kind),
+        anchor: Some([7; 32]),
+        identity_id: None,
+        selected: vec![[id; 32]],
+        published: vec![[id; 32]],
+    };
+    fx.engine.block_on(async move {
+        (s.leases.record_shielded_artifact(wallet, artifact).await).unwrap();
+        if status != ArtifactStatus::Registered {
+            (s.leases)
+                .settle_shielded_artifact(wallet, [id; 32], status, None, true)
+                .await
+                .unwrap();
+        }
+    });
+}
+
 /// A later send from the Shielded balance counts for the username it paid,
 /// wherever they receive now.
 #[test]
@@ -1549,6 +1665,12 @@ fn a_later_send_to_the_username_counts_at_any_address() {
     let fx = Fixture::new(0);
     let lib = real_rows(&fx);
     let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+    journaled(
+        &fx,
+        0xa3,
+        ArtifactKind::Transfer,
+        ArtifactStatus::Registered,
+    );
     let row = ShieldedActivityEntry {
         id: [0xa3; 32],
         created_at_ms: crate::events::unix_now() * 1_000,

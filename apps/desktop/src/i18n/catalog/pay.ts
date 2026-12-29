@@ -212,6 +212,8 @@ export const pay = {
     change: "Change answer",
     /** The answer was not needed: its arrival showed meanwhile. */
     shown: "Your earlier payment of {amount} arrived.",
+    /** The same where its amount is not known. */
+    shownNoAmount: "Your earlier payment arrived.",
     /** The user had said it didn't. */
     arrivedAfterAll: "Your earlier payment arrived after all, so this one wasn't sent.",
     unchecked: "Couldn't check the earlier payment just now. Try again.",
@@ -235,6 +237,38 @@ export const pay = {
     /** The engine refused the new payment, the approval not used: what it found of an earlier one to them. */
     reviewAgain: "An earlier payment may still go through. Review this payment again before sending.",
     unconfirmedAgain: "The app can't tell if an earlier payment arrived. Review this payment again before sending.",
+  },
+  /** Finishing a payment whose recipient was paid again after it. */
+  finish: {
+    title: "Finish this payment?",
+    again: "You paid {name} again after this payment. If you finish it, they can get both.",
+    againAddress: "You paid this address again after this payment. If you finish it, the recipient can get both.",
+    /** `count`: the later payments, two or more (`one` is never shown). */
+    several: {
+      one: "You paid {name} {count} more time after this payment. If you finish it, they can get all of them.",
+      other: "You paid {name} {count} more times after this payment. If you finish it, they can get all of them.",
+    },
+    severalAddress: {
+      one: "You paid this address {count} more time after this payment. If you finish it, the recipient can get all of them.",
+      other: "You paid this address {count} more times after this payment. If you finish it, the recipient can get all of them.",
+    },
+    /** Which address it went to is not known: never say that it was this one. */
+    unnamed: "The details of another payment are missing. It may have gone to this address too.",
+    /** The same where the payment is to a username: whom the other one went to is not known. */
+    unnamedUser: "The details of another payment are missing. It may have gone to {name} too.",
+    /** Above the whole address it goes to. `{name}` is a username. */
+    receives: {
+      another: "{name} receives at another address now. This payment still goes to the earlier one:",
+      nowhere: "{name} no longer receives in Shielded. This payment still goes to the earlier address:",
+      unread: "Couldn't check whether {name} still receives at this address.",
+    },
+    /** The payments' rows; `last`: the last of several. */
+    row: { first: "This payment", again: "Paid again", last: "Last payment" },
+    /** A row's value; `when`: a day with its time. */
+    amountWhen: "{amount}, {when}",
+    /** The engine refused it: another payment to them came after the review. */
+    changed: "You paid them again since you opened this payment. Check it before finishing.",
+    unread: "Couldn't check whether you paid them again. Try again.",
   },
   duplicate: {
     title: "Duplicate address",

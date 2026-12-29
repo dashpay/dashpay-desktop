@@ -44,6 +44,7 @@ use self::registration::{
     FaucetLockKey, FinishReport, RegistrationQuote, RegistrationRequest, RegistrationStatus,
 };
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
+pub(crate) use self::shielded::FinishReviewData;
 use self::shielded::{
     EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress,
@@ -1326,8 +1327,9 @@ commands! {
     /// The earlier payments of the Dash wallet to the person at the Shielded
     /// address `to` (`payee`: the username it belongs to) that stand between
     /// them and a new payment, oldest first; empty where none does. For one
-    /// whose result is not known it asks Platform and scans, 30 seconds at
-    /// most.
+    /// whose result is not known it asks Platform and scans. That takes 30
+    /// seconds at most, once another Shielded payment of the wallet that
+    /// runs has ended.
     #[facade("DashPay::earlier_payments")]
     fn earlier_payments(
         state,

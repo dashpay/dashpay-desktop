@@ -258,6 +258,10 @@ pub struct ShieldOutcome {
     /// Broadcast evidence while the transfer is pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_dispatch: Option<PendingDispatch>,
+    /// Nothing was sent, and no approval used: Platform had proved its Dash
+    /// used before, in whole or in part (`state` says what that showed).
+    #[serde(default)]
+    pub used_before: bool,
 }
 
 /// A shield's, a drain's or a Platform address fund's funding whose outcome
@@ -330,6 +334,52 @@ pub struct PendingShield {
     /// its recipient for a new payment and settles nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<PaymentAnswer>,
+    /// The recipient was paid again after it, or may have been. To finish it
+    /// takes an approval of its own, whose plan (`payment_plan`) covers those
+    /// payments too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_since: Option<PaidSince>,
+}
+
+/// What this install paid a payment's recipient after it, from either balance
+/// and whatever became of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaidSince {
+    /// When the first payment was made (UNIX seconds).
+    pub made_at: u64,
+    pub count: u64,
+    pub last: Option<LaterPayment>,
+    /// The details of another payment are missing. It may have gone to them
+    /// too.
+    pub unnamed: bool,
+}
+
+/// What the user is to approve before the payment by lock `txid` is finished,
+/// as a refused Finish read it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FinishReview {
+    pub txid: String,
+    /// What its recipient gets; `None` where that is not known.
+    pub delivers: Option<u64>,
+    /// `None`: they were not paid again, as far as the wallet knows now.
+    pub paid_since: Option<PaidSince>,
+    /// What the approval has to be of.
+    pub payment_plan: [u8; 32],
+}
+
+/// The payment alone: an error's text may reach a log.
+impl std::fmt::Debug for FinishReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FinishReview({})", self.txid)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaterPayment {
+    /// `None` where the wallet has no record of its amount.
+    pub duffs: Option<u64>,
+    /// UNIX seconds.
+    pub at: u64,
 }
 
 /// Who a payment to a Shielded address paid, as Send named them: the DashPay
@@ -806,7 +856,7 @@ impl DashPay {
             if status.pending_shields.iter().any(|p| p.proved) {
                 super::shield_used::start(&session, wallet);
             }
-            pool::marked_status(&session, wallet, status).await
+            pool::marked_status(&session, wallet, &lib, status).await
         })
         .await
     }
@@ -817,7 +867,7 @@ impl DashPay {
         let wallet = self.wallet_id;
         on_pool(&self.session, wallet, move |session, lib| async move {
             let status = pool::sync(&session, &lib).await?;
-            pool::marked_status(&session, wallet, status).await
+            pool::marked_status(&session, wallet, &lib, status).await
         })
         .await
     }
@@ -955,8 +1005,9 @@ impl DashPay {
     /// The earlier payments of the Dash wallet to the person `to` and `payee`
     /// name that stand between them and a new payment, oldest first; empty
     /// where nothing does. Only for one whose result is not known it asks
-    /// Platform and scans the pool, 30 seconds at most in all. One it finds
-    /// arrived is settled.
+    /// Platform and scans the pool. That takes 30 seconds at most, once
+    /// another Shielded payment of the wallet that runs has ended. One it
+    /// finds arrived is settled.
     pub async fn earlier_payments(
         &self,
         to: String,

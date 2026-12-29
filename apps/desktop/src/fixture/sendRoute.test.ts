@@ -197,6 +197,31 @@ describe("fixture coin control to a Shielded address", () => {
     expect((await backend.shieldPayment(W, TO, AMOUNT, await grant(), [first.outpoint], null)).state.kind).toBe("applied");
   });
 
+  it("offers a username the Finish of the last open payment to them alone, and warns of the ones before", async () => {
+    install("shielded-empty");
+    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };
+    const open = (txid: string) => ({ txid, duffs: AMOUNT, proved: true, consumptionUnknown: true, recipient: TO, paymentPlan: `resume:${txid}`, recipientUser: { ...alice, displayName: null, avatarUrl: null } });
+    fixture.world.pending.shielded!.pendingShields = [open("a1"), open("b2")];
+    const states = async () => (await backend.earlierPayments(W, TO, alice)).map((p) => [p.txid, p.state]);
+    expect(await states()).toEqual([["a1", "warn"], ["b2", "finish"]]);
+    fixture.world.pending.shielded!.pendingShields = [open("a1")];
+    expect(await states()).toEqual([["a1", "finish"]]);
+  });
+
+  it("says that they were paid since only of the payments before one that was recorded", async () => {
+    install("shielded-empty");
+    const pool = fixture.world.pending.shielded!;
+    pool.pendingShields = [{ txid: "a1", duffs: AMOUNT, proved: true, consumptionUnknown: true, recipient: TO, paymentPlan: "resume:a1" }];
+    pool.shield = "checking";
+    const since = () => pool.pendingShields.map((p) => p.paidSince?.count ?? 0);
+    const quote = await backend.shieldPaymentQuote(W, TO, AMOUNT, null);
+    const pay = async (plan: string) => backend.shieldPayment(W, TO, AMOUNT, (await backend.authorize({ kind: "shieldPayment", maxDuffs: quote.totalDuffs, plan }, W, passphrase)).id, null, null, ["a1"]);
+    await expect(pay("another")).rejects.toMatchObject({ code: "platform.grant_invalid" });
+    expect(since()).toEqual([0]);
+    await pay(quote.paymentPlan!);
+    expect(since()).toEqual([1, 0]);
+  });
+
   it("keeps the username a payment was sent to beside its pending lock and on its finished row, and refuses a malformed one", async () => {
     install("shielded-empty");
     const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };
@@ -217,6 +242,9 @@ describe("fixture coin control to a Shielded address", () => {
     await expect(pay({ ...alice, username: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_argument" });
     await expect(pay({ ...alice, identity: "not an identity" })).rejects.toMatchObject({ code: "invalid_argument" });
     pool.shield = "applied";
+    // A username waits for the Finish of the last one to them.
+    await expect(pay(alice)).rejects.toMatchObject({ code: "shielded.earlier_open" });
+    pool.pendingShields = [];
     expect((await pay(alice)).state.kind).toBe("applied");
     const row = (await backend.shieldedHistory(W, 0, 50))?.find((r) => r.paidFromCore && r.contact);
     expect(row).toMatchObject({ kind: "sent", paidFromCore: true, counterparty: TO, contact: named });

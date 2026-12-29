@@ -73,10 +73,11 @@ pub(super) enum CrError {
 }
 
 impl CrError {
-    /// CardsRelay takes no payment on the network the order asked for.
+    /// CardsRelay takes no payment on the network the order asked for, or none
+    /// right now.
     pub fn refuses_network(&self) -> bool {
         matches!(self, Self::Declined { code, fields, .. }
-            if code == "VALIDATION_ERROR" && fields.get("network").is_some())
+            if code == "CRYPTO_UNAVAILABLE" || (code == "VALIDATION_ERROR" && fields.get("network").is_some()))
     }
 
     /// The refusal of an order for a card in `currency`, whose limits

@@ -173,7 +173,7 @@ export type ProviderOffer =
       provider: "cardsrelay";
       merchantId: string;
       currency: string;
-      /** An order for it can ask to be paid from Shielded (off on mainnet for now). */
+      /** An order for it can ask to be paid from Shielded. */
       shielded: boolean;
       discountBps: number;
       paymentCents: number;
