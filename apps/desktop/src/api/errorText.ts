@@ -254,7 +254,7 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/The swap deposit differs from the reviewed quote|This swap quote changed/, "errors.swap.changed"],
   [/The minimum for this swap is (?<amount>[\d.]+) (?<symbol>\S+)\./, "errors.swap.minimum"],
   [/The maximum for this swap is (?<amount>[\d.]+ \S+)\./, "dex.sell.maxAboveMaximum"],
-  [/NEAR Intents could not quote this amount/, "errors.swap.noQuote"],
+  [/NEAR Intents (could not quote this amount|can't quote this swap right now)/, "errors.swap.noQuote"],
   [/No quote for this XRP address/, "errors.swap.xrpTag"],
   [/Swaps can't send to an exchange's Stellar address/, "errors.swap.exchange"],
   [/This Stellar address can't receive (?<symbol>\S+) yet/, "errors.swap.trustline"],

@@ -23,8 +23,8 @@ The minimum for this swap is {} {symbol}.
     The minimum for this swap is 12 12.
 The maximum for this swap is {} {symbol}.
     The swap maximum is 12 12.
-NEAR Intents could not quote this amount. Try a larger amount.
-    This amount can't be swapped. Try a larger amount.
+NEAR Intents can't quote this swap right now. Try another amount or coin.
+    NEAR Intents can't quote this swap right now. Try another amount or coin.
 No quote for this XRP address. It may need a destination tag, which swaps can't send.
     This XRP address may need a destination tag, which swaps can't send.
 Swaps can't send to an exchange's Stellar address.
