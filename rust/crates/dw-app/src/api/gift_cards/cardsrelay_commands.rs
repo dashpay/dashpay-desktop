@@ -122,9 +122,8 @@ struct StoredSession {
 
 const PRICE_CHANGED: &str = "CardsRelay changed this order's price.";
 /// Whether an order on mainnet may be paid from Shielded, as one on testnet
-/// may. Off until a first order was paid that way there with real money. The
-/// page asks each listing (`CardsRelayMerchant::shielded`).
-const SHIELDED_ON_MAINNET: bool = false;
+/// may. The page asks each listing (`CardsRelayMerchant::shielded`).
+const SHIELDED_ON_MAINNET: bool = true;
 
 fn takes_shielded(network: &DashNetwork) -> bool {
     SHIELDED_ON_MAINNET || !matches!(network, DashNetwork::Mainnet)
@@ -852,9 +851,9 @@ fn price_at(cents: u32, discount_bps: i32) -> u32 {
 /// the `discount_bps` the user was shown, or the order costs more than that or
 /// gives neither its price nor that saving. Every refund of the order goes to
 /// this wallet: to its current receiving address, or for a shielded order to
-/// [`shielded_refund_address`]. An order that has none, that is on mainnet
-/// ([`SHIELDED_ON_MAINNET`]), or that CardsRelay takes no shielded payment
-/// for, is placed as a Core one, and says so. A lost answer or a busy server is
+/// [`shielded_refund_address`]. An order that has none, that is on a network
+/// where this is off ([`takes_shielded`]), or that CardsRelay takes no shielded
+/// payment for, is placed as a Core one, and says so. A lost answer or a busy server is
 /// retried with the same idempotency key, so CardsRelay never creates a
 /// second order for it.
 pub(super) async fn cardsrelay_purchase(

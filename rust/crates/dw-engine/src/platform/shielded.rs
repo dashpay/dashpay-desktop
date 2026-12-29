@@ -1005,8 +1005,9 @@ impl DashPay {
     /// The earlier payments of the Dash wallet to the person `to` and `payee`
     /// name that stand between them and a new payment, oldest first; empty
     /// where nothing does. Only for one whose result is not known it asks
-    /// Platform and scans the pool, 30 seconds at most in all. One it finds
-    /// arrived is settled.
+    /// Platform and scans the pool. That takes 30 seconds at most, once
+    /// another Shielded payment of the wallet that runs has ended. One it
+    /// finds arrived is settled.
     pub async fn earlier_payments(
         &self,
         to: String,
