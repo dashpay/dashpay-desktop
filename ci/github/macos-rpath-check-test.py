@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Tests ci/github/macos-rpath-check.py on small Mach-O files made here."""
+
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+INTEL, ARM = 0x01000007, 0x0100000C
+LOAD, WEAK, RPATH, MIN_VERSION = 0xC, 0x80000018, 0x8000001C, 0x24
+SYSTEM = (LOAD, "/usr/lib/libSystem.B.dylib")
+CORE = (LOAD, "@rpath/libswiftCore.dylib")
+
+
+def half(cpu, *commands):
+    body = struct.pack("<4I", MIN_VERSION, 16, 0x000A0D00, 0)
+    for kind, name in commands:
+        start = 12 if kind == RPATH else 24
+        raw = name.encode() + b"\0"
+        size = (start + len(raw) + 7) // 8 * 8
+        body += (struct.pack("<3I", kind, size, start).ljust(start, b"\0") + raw).ljust(size, b"\0")
+    return struct.pack("<8I", 0xFEEDFACF, cpu, 3, 2, len(commands) + 1, len(body), 0, 0) + body
+
+
+def universal(*halves):
+    at, table, data = 4096, b"", b""
+    for part in halves:
+        table += struct.pack(">5I", struct.unpack("<I", part[4:8])[0], 3, at + len(data), len(part), 12)
+        data += part
+    return (struct.pack(">2I", 0xCAFEBABE, len(halves)) + table).ljust(at, b"\0") + data
+
+
+class Check(unittest.TestCase):
+    def run_check(self, *files):
+        with tempfile.TemporaryDirectory() as temp:
+            paths = []
+            for i, data in enumerate(files):
+                paths.append(pathlib.Path(temp) / f"app{i}")
+                paths[-1].write_bytes(data)
+            done = subprocess.run([sys.executable, "-I", str(ROOT / "ci/github/macos-rpath-check.py"), *map(str, paths)],
+                                  capture_output=True, text=True, timeout=60)
+            return done.returncode, done.stdout + done.stderr
+
+    def test_what_starts(self):
+        for name, data in {
+            "system libraries": half(ARM, SYSTEM, (LOAD, "/usr/lib/swift/libswiftCore.dylib")),
+            "Swift with its folder": half(INTEL, SYSTEM, CORE, (RPATH, "/usr/lib/swift")),
+            "both halves": universal(half(INTEL, SYSTEM), half(ARM, SYSTEM)),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_check(data)[0], 0)
+
+    def test_what_does_not(self):
+        for name, data in {
+            "Swift without a folder": half(INTEL, SYSTEM, CORE),
+            "an optional Swift library without a folder": half(INTEL, SYSTEM, (WEAK, "@rpath/libswiftDarwin.dylib")),
+            "Swift with another folder": half(INTEL, SYSTEM, CORE, (RPATH, "@executable_path/../Frameworks")),
+            "another library beside Swift's folder": half(ARM, SYSTEM, (LOAD, "@rpath/libother.dylib"), (RPATH, "/usr/lib/swift")),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_check(data)[0], 1)
+
+    def test_each_half_counts(self):
+        for halves, broken in (((half(INTEL, SYSTEM, CORE), half(ARM, SYSTEM)), "x86_64"), ((half(INTEL, SYSTEM), half(ARM, SYSTEM, CORE)), "arm64")):
+            code, said = self.run_check(universal(*halves))
+            self.assertEqual(code, 1)
+            self.assertIn(f"{broken}: @rpath/libswiftCore.dylib is in none of its folders (it has none)", said)
+        self.assertEqual(self.run_check(half(ARM, SYSTEM), half(INTEL, SYSTEM, CORE))[0], 1)
+
+    def test_no_answer_is_a_failure(self):
+        for name, data in {"empty": b"", "a script": b"#!/bin/sh\n" * 9, "no library": half(ARM), "cut off": half(INTEL, SYSTEM)[:60],
+                           "32-bit half": universal(half(ARM, SYSTEM), struct.pack("<8I", 0xFEEDFACE, 7, 3, 2, 0, 0, 0, 0))}.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_check(data)[0], 1)
+        self.assertEqual(self.run_check()[0], 2)
+
+    def test_the_app_is_built_for_a_system_that_has_swift(self):
+        conf = json.loads((ROOT / "rust/crates/dw-app/tauri.conf.json").read_text())
+        self.assertGreaterEqual(tuple(map(int, conf["bundle"]["macOS"]["minimumSystemVersion"].split("."))), (11, 0))
+
+    def test_an_intel_run_counts_for_no_release(self):
+        workflow = (ROOT / ".github/workflows/macos-qa.yml").read_text()
+        name = next(line for line in workflow.splitlines() if line.startswith("run-name:"))
+        self.assertEqual(name.count("format('macOS "), name.count("inputs.mac == 'intel' && ' on Intel'"))
+        for title in ("app test{0} of", "update test before release{0} from", "update test{0} from", "release QA{0} of"):
+            self.assertIn(f"format('macOS {title}", name)
+        self.assertIn("runs-on: ${{ inputs.mac == 'intel' && 'macos-15-intel' || 'macos-latest' }}", workflow)
+
+    def test_the_release_uses_it(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        build = workflow.split("\n  macos-build:\n")[1].split("\n  macos:\n")[0]
+        self.assertIn('python3 -I ci/github/macos-rpath-check.py "$bin"', build)
+        self.assertIn("ci/github/macos-rpath-check-test.py", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,7 @@
 import { hasCode, isAppError, type Backend } from "../api/backend";
 import type { OpenedFile, PsbtAnalysis } from "../api/generated/types";
 import { base64ToBytes, saveBase64 } from "../app/files";
+import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 import { exactWithUnit, type Chain, type Unit } from "../format/amount";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
@@ -87,6 +88,7 @@ export const PsbtText = {
 /** Copy for the `psbt.*` refusals (the Swift `L10n.M2Errors`). */
 export function psbtErrorText(e: unknown): string {
   if (!isAppError(e)) return failureText(e);
+  if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
   switch (e.code) {
     case "psbt.invalid":
       return PsbtText.invalid;

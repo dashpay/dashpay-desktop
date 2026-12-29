@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"one":"Clés ajoutées pour {count} masternode.","other":"Clés ajoutées pour {count} masternodes."},
   "masternodes.myMasternodes.importKeys.already": {"one":"{count} clé avait déjà été ajoutée.","other":"{count} clés avaient déjà été ajoutées."},
   "masternodes.myMasternodes.importKeys.busy": "Vérification de chaque clé…",
+  "masternodes.myMasternodes.importKeys.count": {"one":"{count} clé","other":"{count} clés"},
   "masternodes.myMasternodes.importKeys.done": "Terminé",
   "masternodes.myMasternodes.importKeys.empty": "Collez au moins une clé privée.",
   "masternodes.myMasternodes.importKeys.file": "Choisir un fichier",
