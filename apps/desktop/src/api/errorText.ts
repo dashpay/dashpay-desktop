@@ -9,7 +9,7 @@ import type { ErrorCode } from "./generated/types";
 /** An error the app raises itself, `message` its own words in the user's language: shown as it is. */
 export class Said extends Error {}
 
-type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | "pay.earlier.reviewAgain" | "pay.earlier.unconfirmedAgain" | "pay.earlier.arrivedAfterAll" | "pay.earlier.unchecked");
+type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | `pay.earlier.${string}` | `pay.finish.${string}`);
 
 /** Codes that say what another code says, and those with nothing for a person to act on (`null`: the general
  * sentence, with the code). Every other code has a text of its own; errorWords.test.ts holds the list whole. */
@@ -139,6 +139,8 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "shielded.earlier_unconfirmed": "pay.earlier.unconfirmedAgain",
   "shielded.earlier_arrived": "pay.earlier.arrivedAfterAll",
   "shielded.earlier_unchecked": "pay.earlier.unchecked",
+  "shielded.paid_since": "pay.finish.unread",
+  "shielded.paid_since_unread": "pay.finish.unread",
   "sign.fee_too_high": "dashpay.sign.err.feeTooHigh",
   "sign.network": "errors.connect.network",
   "sign.unsupported": "errors.connect.unsupported",

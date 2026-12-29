@@ -536,6 +536,8 @@ pub enum ErrorData {
     /// `contact.payment_locked`, `credits.top_up_pending` (the lock to
     /// resume), and a txid elsewhere.
     Txid { txid: String },
+    /// `shielded.paid_since`: the review to show, and to approve, instead.
+    FinishReview(Box<crate::api::identity::FinishReviewData>),
     /// `registration.recoverable`: the draft to resume;
     /// `registration.in_progress`: the draft that blocks (or
     /// `registration/<n>/funding` for a funding step whose row is gone).
