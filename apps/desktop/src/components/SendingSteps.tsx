@@ -18,7 +18,9 @@ export function SendingSteps({ progress, room }: { progress: SendProgress; room:
   const now = steps.indexOf(at);
   const block = useRef<HTMLDivElement>(null);
   const fill = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => block.current?.scrollIntoView({ block: "nearest" }), []);
+  useLayoutEffect(() => {
+    block.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   useLayoutEffect(() => {
     const bar = fill.current;
     if (!bar) return;
