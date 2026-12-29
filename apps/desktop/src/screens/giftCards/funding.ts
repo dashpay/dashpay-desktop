@@ -237,8 +237,8 @@ function comingPays(held: number[] | null, parts: number[], available: bigint, a
 }
 
 /** `reviewed`: the payment as it is reviewed and signed, where that is not the one asked for: the fee came out of an
- * amount, `feeFrom`'s (its place among the recipients), who is paid the rest. */
-export type FundedEstimate = TxEstimate & { fundedBy?: FundingPlan; reviewed?: DraftSpec; feeFrom?: number };
+ * amount, `feeFrom`'s (its place among the recipients), who is paid the rest, `lessBy` less. */
+export type FundedEstimate = TxEstimate & { fundedBy?: FundingPlan; reviewed?: DraftSpec; feeFrom?: number; lessBy?: number };
 
 export interface SizedMove {
   duffs: number;

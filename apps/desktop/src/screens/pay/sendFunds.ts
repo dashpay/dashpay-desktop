@@ -66,8 +66,9 @@ export async function shieldPaymentMax(api: Pick<Backend, "shieldPaymentQuote">,
   for (let amount = own, round = 1; ; round++) {
     try {
       const { totalDuffs } = await api.shieldPaymentQuote(walletId, to, amount, null);
-      if (totalDuffs <= own || round >= MAX_ROUNDS) return amount;
-      amount -= totalDuffs - own;
+      const excess = Math.max(0, totalDuffs - own);
+      if (excess === 0 || round >= MAX_ROUNDS) return Math.max(0, amount - excess);
+      amount -= excess;
     } catch (e) {
       const less = isCode(e, SHIELDED_CODES.fundingInsufficient) ? mostOf(e, amount) : null;
       if (less === null || less <= 0 || less >= amount || round >= MAX_ROUNDS) throw e;

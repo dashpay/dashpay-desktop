@@ -153,9 +153,10 @@ describe("a username's address the wallet chose, as the payment to it is authori
   const shielded = "tdash1z" + "p".repeat(76);
   const tip = { walletId: "w", identity: "mallory", username: "mallory", kind: "core" as const, address: "yDash", chosen: true };
   const status = { active: true, held: "0", unresolvedSpends: [], unrecordedSpends: [], pendingShields: [] };
-  const api = (over: { published?: string | null; status?: () => Promise<unknown>; earlier?: () => Promise<unknown> } = {}) => ({
+  const api = (over: { published?: string | null; routes?: () => Promise<unknown>; status?: () => Promise<unknown>; earlier?: () => Promise<unknown> } = {}) => ({
     dashpayTipAddresses: async () => ({ revision: "1", core: "yDash", platform: null, shielded: over.published === undefined ? shielded : over.published }) as never,
     shieldedStatus: (over.status ?? (async () => status)) as never,
+    sendRoutes: (over.routes ?? (async () => [])) as never,
     earlierPayments: (over.earlier ?? (async () => [])) as never,
   });
 
@@ -170,6 +171,17 @@ describe("a username's address the wallet chose, as the payment to it is authori
       { status: async () => ({ ...status, account: "binding" }) },
       { status: async () => ({ ...status, pendingShields: [open] }) },
     ]) await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+  });
+
+  it("is not paid while a two-step payment to it is under way, or that can't be read, whatever else they publish", async () => {
+    const route = (kind: string, recipient = "yDash") => async () => [{ recipient, state: { kind } }];
+    for (const published of [undefined, null]) {
+      for (const routes of [route("moving"), route("ready"), () => Promise.reject(new Error("offline"))]) {
+        await expect(verifyTip(api({ published, routes }), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+        await expect(verifyTip(api({ published, routes }), "w", { ...tip, chosen: false }, "yDash")).resolves.toBeUndefined();
+      }
+      for (const routes of [route("sent"), route("cancelled"), route("moving", "yOther")]) await expect(verifyTip(api({ published, routes }), "w", tip, "yDash")).resolves.toBeUndefined();
+    }
   });
 
   it("is not paid while that can't be read; one the user picked is not held", async () => {

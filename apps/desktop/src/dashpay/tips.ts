@@ -1,4 +1,5 @@
 import type { Backend } from "../api/backend";
+import { routeOpen } from "../api/pending";
 import type { ShieldedStatus, TipAddresses, TipKindName } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 
@@ -19,18 +20,21 @@ export class TipPending extends Error {}
 /** Who a payment to a username pays, as its review says it: the verified username. */
 export const tipName = (tip: Pick<TipRecipient, "identity" | "username">): string => (tip.username ? `@${tip.username}` : shortId(tip.identity));
 
-/** Rejects unless `tip` still receives at `address`; where the wallet chose that one though they publish a Shielded
- * address (`chosen`), also while an earlier payment to them is open or that can't be read (`TipPending`). */
-export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments">>, walletId: string, tip: TipRecipient, address: string) {
+/** Rejects unless `tip` still receives at `address`; where the wallet chose that one (`chosen`), also while an earlier
+ * payment to them is open, a two-step one to that address or one to the Shielded address they publish, or while that
+ * can't be read (`TipPending`). */
+export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, address: string) {
   if (!api.dashpayTipAddresses || tip.walletId !== walletId || address !== tip.address) throw new TipChanged();
   const fresh = await api.dashpayTipAddresses(walletId, tip.identity, tip.username).catch(() => null);
   if (fresh?.[tip.kind] !== address) throw new TipChanged();
-  if (tip.chosen && tip.kind !== "shielded" && fresh.shielded && !(await noneOpen(api, walletId, tip, fresh.shielded))) throw new TipPending();
+  if (tip.chosen && tip.kind !== "shielded" && !(await noneOpen(api, walletId, tip, fresh.shielded))) throw new TipPending();
 }
 
 /** No payment to them, from either balance, is open, by a read of its own. */
-async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments">>, walletId: string, tip: TipRecipient, shielded: string): Promise<boolean> {
+async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
   try {
+    if ((await api.sendRoutes?.(walletId))?.some((r) => routeOpen(r) && r.recipient === tip.address)) return false;
+    if (!shielded) return true;
     const status = await api.shieldedStatus?.(walletId);
     if (!status?.active) return true;
     if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;

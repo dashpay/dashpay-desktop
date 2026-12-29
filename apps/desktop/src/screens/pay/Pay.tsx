@@ -49,7 +49,7 @@ import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFu
 import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
 import { paymentShortfall, type FundedEstimate } from "../giftCards/funding";
 import { pendingShortfall } from "../../format/spendable";
-import { creditsToDuffs } from "../../api/pending";
+import { creditsToDuffs, routeOpen } from "../../api/pending";
 import { RecipientField } from "./RecipientField";
 import { ResultSheet, SendingSheet } from "./ResultSheet";
 import { UnsignedPsbt } from "./UnsignedPsbt";
@@ -68,7 +68,7 @@ import { PayScanModel, type Scanned } from "./scan";
 import { useDraft, type DraftApi } from "./useDraft";
 import { RouteConfirmSheet, useRouteSourceBalance } from "./SendRoute";
 import { RouteLines, RouteSheet } from "../RoutePending";
-import { paymentTotal, routeErrorText, routeOpen, type PaymentQuote } from "./sendRouteFlow";
+import { paymentTotal, routeErrorText, type PaymentQuote } from "./sendRouteFlow";
 import { pairRoute } from "./sendMatrix";
 import { transferFor } from "../../transfer/model";
 import { TransferSheet } from "../TransferSheet";
@@ -223,7 +223,8 @@ export function Pay({
   const [memo, setMemo] = useState(prefill?.memo ?? "");
   // The source the user picked, and the one the form started on (defaultSource.ts), each for one
   // recipient: the address form, or one contact. `before`: picked while nobody was entered yet, so for whoever comes.
-  const [explicitSource, setExplicitSource] = useState<{ key: string; source: "core" | "shielded" | "platform"; before?: boolean } | null>(null);
+  // `for`: the entry (its revision) that was the recipient as the user picked it, `null` where the form did.
+  const [explicitSource, setExplicitSource] = useState<{ key: string; source: "core" | "shielded" | "platform"; before?: boolean; for: number | null } | null>(null);
   const [startedOn, setStartedOn] = useState<{ key: string; choice: SourceChoice } | null>(null);
   // The amount Shielded could not pay a username at their Shielded address: they are paid at their Dash one.
   const [pastShielded, setPastShielded] = useState<{ identity: string; duffs: number; holds: number | null } | null>(null);
@@ -567,7 +568,7 @@ export function Pay({
     : started === null ? (autoStart === false ? recipientPool ?? dashSide : "auto")
     : started.source === "auto" ? (onlyOne ? recipientPool ?? dashSide : plainCoins ? "auto" : dashSide)
     : started.source === "mixed" || started.source === "core" ? dashSide : started.source;
-  const selectSource = (next: SendChoice) => {
+  const selectSource = (next: SendChoice, byUser = true) => {
     if (sheets.held) return;
     keepHeight();
     if (next === "auto") {
@@ -586,7 +587,7 @@ export function Pay({
     }
     const key = kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
     const nobody = contact === null && targetWalletId === null && found === null && address === null;
-    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: nobody && next !== "platform" });
+    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: nobody && next !== "platform", for: byUser ? entry.revision : null });
     if (next === "mixed") setAdvanced({ ...advanced, coins: "mixed" });
     if (next === "core" && advanced.coins === "mixed") setAdvanced({ ...advanced, coins: "any" });
   };
@@ -651,8 +652,9 @@ export function Pay({
   const openUnread = !!payable?.shielded && !openRead.isError && (openRead.isPending || openRead.isPlaceholderData || (shieldedRoute !== null && spendsUnread(shieldedRoute)));
   const someOpen = !!payable?.shielded && (mayStillPay || openRead.isError || (openRead.data?.length ?? 0) > 0
     || (found !== null && shieldedRoute !== null && mayStandInTheWay(shieldedRoute, payable.shielded, found)));
-  // The user chose where they are paid with the balance they picked for them.
-  const addressPicked = explicit !== null && !explicitSource!.before;
+  // The user chose where they are paid with the balance they picked for them. One picked before they were entered, or
+  // for someone else, pays them too, but says nothing of an earlier payment to them.
+  const addressPicked = explicit !== null && !explicitSource!.before && explicitSource!.for === entry.revision;
   /** The username whose Shielded address was kept for an open payment. */
   const keptFor = useRef<string | null>(null);
   const platformTip = useMemo(() => tip && { ...tip, chosen: !addressPicked }, [tip, addressPicked]);
@@ -789,7 +791,7 @@ export function Pay({
   // A two-step payment to the same address is still under way: no other balance or way pays them again by itself. Unread,
   // it may be; the two-step payment itself is refused then, no other way of paying is.
   const paidTwoStep = routes?.some((r) => routeOpen(r) && (r.recipient === address?.address || more.some((m) => m.recipient?.address === r.recipient)));
-  const openToThem = routeConfirm !== null || address?.route !== "core" || (!shared && explicit !== null) ? null
+  const openToThem = routeConfirm !== null || address?.route !== "core" || (!shared && addressPicked) ? null
     : paidTwoStep ? t("pay.route.refused.open")
     : routesRead.isError && payer !== "direct" ? t("pay.funds.unchecked") : null;
   // What decides whether the wallet's own choice may pay them is still being read.
@@ -815,6 +817,7 @@ export function Pay({
   const routeRowWhy = !routed ? null
     // A payment to a username waits while an earlier one from Shielded may still go through (`earlier` asks of the Dash wallet's).
     : tip && shieldedRoute && earlierPayment(shieldedRoute) ? t("dashpay.tips.spendPending")
+    : routeSource === "core" && !addressPicked && mayStillPay ? t("errors.shielded.spend_pending")
     : watchOnly ? t("pay.error.watchOnly")
     : multi && more.length > 0 ? t("pay.route.oneRecipient", { source: sourceLabel(routeSource) })
     : routeSource === "core" && spendsOff ? SHIELDED_SPENDS_COPY.unavailable
@@ -1077,14 +1080,14 @@ export function Pay({
   };
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
   const changeAdvanced = (next: Advanced) => {
-    if (shared && choice === "shielded" && !isPlain(next)) setExplicitSource({ key: pickKey, source: "core" });
+    if (shared && choice === "shielded" && !isPlain(next)) setExplicitSource({ key: pickKey, source: "core", for: null });
     setAdvanced(next);
   };
   /** An unsigned transaction is made of the Dash wallet's coins, whichever balance would pay. */
   const createUnsigned = () => {
     if (!shared) return review("psbt");
     if (!specKey) return;
-    selectSource("core");
+    selectSource("core", false);
     setReopen({ spec: specKey, at: Date.now(), from: "psbt" });
   };
   // A phone's amount row says a refusal of the amount in one line; its hint goes under Options. From a balance

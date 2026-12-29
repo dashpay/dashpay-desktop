@@ -28,6 +28,30 @@ test("nothing picked: Shielded pays, whatever the Dash wallet holds", async ({ p
   await expect.poll(() => made(page, ["unshield_to_core", "send_route_start", "draft_broadcast"])).toEqual(["send_route_start"]);
 });
 
+for (const balance of ["core", "shielded"] as const)
+  test(`a balance picked before the recipient waits for a two-step payment to them: ${balance}`, async ({ page }, info) => {
+    await openPhone(page, "two-step-moving", "light", "", os(info.project.name));
+    await page.getByTestId("hero").waitFor();
+    await page.getByTestId("shortcut-send").tap();
+    const from = page.getByTestId("pay-from-fold");
+    const take = async (source: string) => {
+      await from.tap();
+      await page.getByTestId(`pay-from-${source}`).tap();
+      await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
+    };
+    await take(balance);
+    await page.getByTestId("pay-address").fill(ADDRESS);
+    await expect(page.getByTestId("amount-keypad")).toBeVisible();
+    for (const k of ["0", "point", "5"]) await page.getByTestId(`amount-key-${k}`).tap();
+    await expect(from).toContainText(balance === "core" ? "Dash wallet" : "Shielded balance");
+    await expect(page.getByText("Another payment is pending. Wait for it to finish or cancel it first.")).toBeVisible();
+    await page.waitForTimeout(700);
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    if (balance === "core") await take("shielded");
+    await take("core");
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
 test("both pay: the review names each with its part, on lines of their own", async ({ page }, info) => {
   await open(page, info.project.name, "2", 100_000_000);
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();

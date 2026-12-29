@@ -860,6 +860,7 @@ export function ConfirmSheet({
     const lookAgain = () => {
       void client.invalidateQueries({ queryKey: keys.shieldedAll });
       void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+      void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
     };
     const paymentChanged = () => {
       const changed = `${t("pay.result.changed")}${movedNote(null, moved)}`;
@@ -1233,7 +1234,7 @@ export function ConfirmSheet({
           ? (subtracting || lessFee !== undefined) && (
               <p className="placeholder-note" data-testid="pay-confirm-subtract-many">
                 {t.rich("pay.confirm.subtractNoteMany", {
-                  amount: `${shown.exact(subtracting ? deducted : estimate.fee)} ${unit}`,
+                  amount: `${shown.exact(subtracting ? deducted : (estimate as FundedEstimate).lessBy ?? estimate.fee)} ${unit}`,
                   address: <span className="verbatim">{(subtracting ?? many[lessFee!]).address}</span>,
                 })}
               </p>

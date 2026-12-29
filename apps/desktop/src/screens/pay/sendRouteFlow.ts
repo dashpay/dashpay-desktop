@@ -14,7 +14,7 @@ import type { Chain, Unit } from "../../format/amount";
 import { failureText, Model } from "../../onboarding/model";
 import { moveErrorText } from "../../platform/move";
 import { withRestart, type SyncOff } from "./paymentSync";
-import { SHIELDED_CODES } from "../../api/pending";
+import { routeOpen, SHIELDED_CODES } from "../../api/pending";
 import { shieldedErrorText } from "../../shielded/flow";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT, type NamedRequest } from "../../tools/grant";
 import type { StepSummary } from "../../components/stepSummary";
@@ -56,9 +56,6 @@ const OF_FIGURES: ReadonlySet<string> = new Set<AppError["code"]>([
  * little in Platform or Shielded: only the Dash wallet's quote is asked for again when its balance changes. */
 export const refusesFigures = (e: unknown): boolean =>
   isAppError(e) && (OF_FIGURES.has(e.code) || (e.code === "send.route_refused" && e.data?.kind === "reason" && e.data.reason === "changed"));
-
-/** A route still to finish or cancel. */
-export const routeOpen = (v: SendRouteView): boolean => v.state.kind === "moving" || v.state.kind === "ready";
 
 /** The source's name as Pay's From says it. */
 const sourceName = (s: SendRouteSource) => (s === "shielded" ? t("pay.contact.from.shielded") : t("pay.contact.from.platform"));

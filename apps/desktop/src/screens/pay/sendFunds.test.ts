@@ -60,6 +60,13 @@ describe("the most that can go", () => {
     await expect(shieldPaymentMax({ shieldPaymentQuote: offline }, WALLET_A, "tdash1z", 10_000)).rejects.toThrow("offline");
   });
 
+  it("is never more than the last quote leaves room for, where the fee grows with each", async () => {
+    let fee = 0;
+    const quote = vi.fn(async (_wallet: string, _to: string, amount: number) => ({ totalDuffs: amount + (fee += 100) }) as never);
+    const most = await shieldPaymentMax({ shieldPaymentQuote: quote }, WALLET_A, "tdash1z", 10_000);
+    expect(most).toBe(10_000 - fee);
+  });
+
   it("is said with where the rest is, when it is known", () => {
     expect(mostText("1.00 DASH", [])).toBe("You can send up to 1.00 DASH now.");
     expect(mostText("1.00 DASH", ["0.20 DASH pending", "2.00 DASH in Platform balance"])).toBe("You can send up to 1.00 DASH now. The rest: 0.20 DASH pending · 2.00 DASH in Platform balance.");

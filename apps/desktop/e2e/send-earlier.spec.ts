@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { type EarlierWorld, seedEarlier } from "./earlierPayment";
 import { fixtureUrl, openPaySection } from "./helpers";
-import { dashWalletHolds, landed, made, pick, REACHED } from "./sendFunds";
+import { dashWalletHolds, landed, made, pick, REACHED, twoStepTo } from "./sendFunds";
 
 // Send with nothing picked under From, to someone an earlier payment may still reach: whatever the amount, the wallet
 // doesn't choose another address or balance of its own accord, so what that payment asks is asked before a new one
@@ -23,6 +23,8 @@ async function open(page: Page, duffs = 500_000_000, extra = "") {
   await page.getByTestId("hero").waitFor();
   await dashWalletHolds(page, duffs);
 }
+
+const dashAddressOf = (page: Page, identity: string = IDENTITY.mallory) => page.evaluate((id) => window.__dwFixture!.world.dashpay.tips![id].core!, identity);
 
 async function toMallory(page: Page) {
   await page.getByTestId("shortcut-send").click();
@@ -81,6 +83,9 @@ test("an earlier payment the wallet's status doesn't list is asked about all the
   await toMallory(page);
   await amount(page, "1.5");
   await expect(question(page)).toHaveText(/^Did @mallory get your earlier payment/);
+  await page.waitForTimeout(700);
+  await expect(question(page)).toBeVisible();
+  await expect(note(page)).toContainText(PRIVATE);
   await expect(review(page)).toBeDisabled();
 });
 
@@ -132,6 +137,19 @@ test("once the user said that it didn't arrive, the wallet chooses again", async
   await seedEarlier(page, { used: true });
   await toMallory(page);
   await amount(page, "1.5");
+  await page.getByTestId("earlier-not-arrived").click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(note(page)).toContainText(PUBLIC);
+  await expect(review(page)).toBeEnabled();
+});
+
+test("with nothing in Shielded, the wallet chooses their Dash address again once the user said that it didn't arrive", async ({ page }) => {
+  await open(page);
+  await poolNews(page, { balance: "0" });
+  await seedEarlier(page, { used: true });
+  await toMallory(page);
+  await amount(page, "0.5");
+  await expect(note(page)).toContainText(PRIVATE);
   await page.getByTestId("earlier-not-arrived").click();
   await expect(question(page)).toHaveCount(0);
   await expect(note(page)).toContainText(PUBLIC);
@@ -229,6 +247,106 @@ test("a two-step payment under way to the same address: no other balance pays it
   await expect(review(page)).toBeEnabled();
 });
 
+const WAITS = "Another payment is pending. Wait for it to finish or cancel it first.";
+const OTHER = "yTsGq4wV8WySdQTYgGqmiUKMxb8RBr6wc6";
+const held = async (page: Page) => {
+  await expect(page.getByTestId("pay-problem")).toHaveText(WAITS);
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("pay-problem")).toHaveText(WAITS);
+  await expect(review(page)).toBeDisabled();
+};
+async function twoStep(page: Page) {
+  await page.goto(fixtureUrl("two-step-moving", "light"));
+  await page.getByTestId("hero").waitFor();
+  await page.getByTestId("shortcut-send").click();
+}
+
+for (const balance of ["core", "shielded"] as const)
+  test(`a balance picked before the recipient waits for a two-step payment to them too: ${balance}`, async ({ page }) => {
+    await twoStep(page);
+    await pick(page, balance);
+    await page.getByTestId("pay-address").fill(PAYEE);
+    await amount(page, "0.5");
+    await expect(page.getByTestId(`pay-from-${balance}`).locator("input")).toBeChecked();
+    await held(page);
+    // Picked for them, it pays them.
+    if (balance === "core") await pick(page, "shielded");
+    await pick(page, "core");
+    await expect(review(page)).toBeEnabled();
+  });
+
+test("a balance picked for someone else waits for a two-step payment to the next recipient too", async ({ page }) => {
+  await twoStep(page);
+  await page.getByTestId("pay-address").fill(OTHER);
+  await amount(page, "0.5");
+  await pick(page, "core");
+  await expect(review(page)).toBeEnabled();
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
+  await held(page);
+});
+
+test("the Dash wallet the form took for an unsigned transaction is no pick of the user's", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("shortcut-send").click();
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await amount(page, "0.5");
+  await openPaySection(page, "pay-more-options");
+  await page.getByTestId("pay-advanced-psbt").locator("summary").click();
+  await page.getByTestId("pay-create-psbt").click();
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("pay-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
+  await twoStepTo(page, PAYEE, true);
+  await held(page);
+});
+
+const TO_SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
+test("the Dash wallet picked before a Shielded address waits for an earlier payment from Shielded", async ({ page }) => {
+  await open(page);
+  await poolNews(page, { unresolved: true });
+  await page.getByTestId("shortcut-send").click();
+  await pick(page, "core");
+  await page.getByTestId("pay-address").fill(TO_SHIELDED);
+  await amount(page, "0.5");
+  await expect(page.getByText("An earlier Shielded payment may still go through. Wait for it to settle before sending again.")).toBeVisible();
+  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
+  await expect(review(page)).toBeDisabled();
+  await pick(page, "shielded");
+  await pick(page, "core");
+  await expect(review(page)).toBeEnabled();
+});
+
+test("the Dash wallet picked before the username waits for a two-step payment to their Dash address", async ({ page }) => {
+  await open(page);
+  await twoStepTo(page, await dashAddressOf(page), true);
+  await page.getByTestId("shortcut-send").click();
+  await pick(page, "core");
+  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+  await expect(note(page)).toContainText(PUBLIC);
+  await amount(page, "0.5");
+  await held(page);
+});
+
+for (const before of [false, true])
+  test(`a two-step payment to their Dash address that turns up behind the review stops it before anything moves${before ? ", with the Dash wallet picked before the username" : ""}`, async ({ page }) => {
+    await open(page);
+    await page.getByTestId("shortcut-send").click();
+    if (before) await pick(page, "core");
+    await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+    await amount(page, "1.5");
+    await expect(note(page)).toContainText(PUBLIC);
+    await review(page).and(page.locator(":enabled")).click();
+    await page.getByTestId("pay-confirm-passphrase").fill("demo");
+    await twoStepTo(page, await dashAddressOf(page));
+    await page.getByTestId("pay-confirm-send").click();
+    await expect(page.getByTestId("pay-result")).toContainText("The payment changed. Review it again.");
+    expect(await made(page, PAID)).toEqual([]);
+    await page.getByTestId("pay-result").getByRole("button").last().click();
+    await held(page);
+  });
+
 test("while the two-step payments can't be read, the Dash wallet doesn't step in for Shielded", async ({ page }) => {
   test.slow();
   await page.goto(fixtureUrl("funded", "light", "&fail=send_routes:feature"));
@@ -243,13 +361,14 @@ test("while the two-step payments can't be read, the Dash wallet doesn't step in
 });
 
 /** News of the Shielded pool, once `change` was made to it. */
-const poolNews = (page: Page, change: { balance?: string; account?: "binding" | "bound"; ready?: boolean; own?: boolean }) =>
-  page.evaluate(({ balance, account, ready, own }) => {
+const poolNews = (page: Page, change: { balance?: string; account?: "binding" | "bound"; ready?: boolean; own?: boolean; unresolved?: boolean }) =>
+  page.evaluate(({ balance, account, ready, own, unresolved }) => {
     const f = window.__dwFixture!;
     const s = f.world.pending.shielded!;
     if (balance !== undefined) s.balance = balance;
     if (account !== undefined) s.account = account;
     if (ready !== undefined) s.ready = ready;
+    if (unresolved) s.unresolved = [{ activityId: "a0", transition: "ab".repeat(32), attempts: 1 }];
     // The wallet's own move into Shielded, to nobody.
     if (own) s.pendingShields.push({ txid: "0a".repeat(32), duffs: 1_000_000, proved: false, consumptionUnknown: true });
     f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });

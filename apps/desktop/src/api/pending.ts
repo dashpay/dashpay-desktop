@@ -5,12 +5,15 @@
 // m4-dashpay-engine §2.12, §8) and lane E1's shielded funds (§2.13), integrated at m4 v47.
 
 import { Said } from "./errorText";
-import type { ErrorData, FundAmount, ShieldedActivity, ShieldedCode } from "./generated/types";
+import type { ErrorData, FundAmount, SendRouteView, ShieldedActivity, ShieldedCode } from "./generated/types";
 import { t } from "../i18n";
 
 /** Platform's credits per duff (dpp's `CREDITS_PER_DUFF`): what `PlatformAddressBalance.duffs` and
  * the shielded pool's figures use. */
 export const CREDITS_PER_DUFF = 1000n;
+
+/** A two-step payment (`SendRouteView`) still to finish or cancel. */
+export const routeOpen = (v: Pick<SendRouteView, "state">): boolean => v.state.kind === "moving" || v.state.kind === "ready";
 
 /** A shield's or a fund's amount: `duffs` with the fee on top, or, for a Core Max (`all`), everything
  * in the Dash wallet's account 0 with the fee out of it. */

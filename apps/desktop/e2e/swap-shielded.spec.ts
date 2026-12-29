@@ -420,6 +420,7 @@ async function sendOutside(page: Page) {
   await dashWalletHolds(page, 0);
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(BTC);
+  await expect(page.getByTestId("pay-continue-dex")).toBeVisible();
   await expect(page.getByTestId("pay-from-auto-balance")).toHaveText("1.24 DASH");
 }
 

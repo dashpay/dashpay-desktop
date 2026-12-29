@@ -141,6 +141,14 @@ describe("a payment with its fee taken out of an amount", () => {
     expect(paid!.reviewed!.recipient).toEqual(to("a", 20_000));
   });
 
+  it("says what it took from that amount, where a later quote asks a lower fee too", async () => {
+    let quotes = 0;
+    const falls = async (s: DraftSpec) => ({ ...(await pays(DASH)(s))!, fee: quotes++ === 0 ? 1_000 : 700 });
+    const paid = await lessFee(spec(to("a", 20_000), to("b", 50_000, true)), falls, never);
+    expect(paid).toMatchObject({ fee: 700, lessBy: 1_000 });
+    expect(paid!.reviewed!.more).toEqual([to("b", 49_000)]);
+  });
+
   it("pays a contact the rest too", async () => {
     const contact = { recipient: { identity: "i", contact: "c", amount: 50_000, subtractFee: true, note: null }, more: [] } as unknown as DraftSpec;
     expect((await lessFee(contact, pays(DASH), never))!.reviewed!.recipient).toMatchObject({ contact: "c", amount: 49_000, subtractFee: false });

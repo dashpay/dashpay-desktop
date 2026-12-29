@@ -200,7 +200,7 @@ export async function lessFee(spec: DraftSpec, estimate: (spec: DraftSpec) => Pr
       bounded = true;
       total = Math.min(total - 1, await most());
     } else if (total + e.fee > asked) total = asked - e.fee;
-    else return asked - total - e.fee <= FEE_ROOM ? { ...e, reviewed: paid, feeFrom: at } : null;
+    else return asked - total - e.fee <= FEE_ROOM ? { ...e, reviewed: paid, feeFrom: at, lessBy: asked - total } : null;
   }
   return null;
 }

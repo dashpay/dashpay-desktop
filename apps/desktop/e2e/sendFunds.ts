@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { seededRoute } from "../src/fixture/sendRoute";
 import { fixtureUrl } from "./helpers";
 
 /** How long a payment may take once what moved for it has reached the Dash wallet. */
@@ -16,6 +17,20 @@ export async function dashWalletHolds(page: Page, duffs: number) {
 
 /** The balance the user picks under From; `auto` is the wallet's own choice. */
 export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform") => page.getByTestId(`pay-from-${source}`).click();
+
+/** A two-step payment from Platform to `address` is under way; `news`: the open form hears of it. */
+export async function twoStepTo(page: Page, address: string, news = false) {
+  const route = seededRoute("platform", { kind: "moving" }, "yTsGq4wV8WySdQTYgGqmiUKMxb8RBr6wc6");
+  await page.evaluate(
+    ({ route, news }) => {
+      const f = window.__dwFixture!;
+      const { walletId } = f.world.wallets[0].summary;
+      f.world.sendRoutes = { [walletId]: [route] };
+      if (news) f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId, change: { domain: "shielded" } });
+    },
+    { route: { ...route, recipient: address }, news },
+  );
+}
 
 export const made = (page: Page, of: string[]) => page.evaluate((of) => window.__dwFixture!.calls.filter((c) => of.includes(c)), of);
 
