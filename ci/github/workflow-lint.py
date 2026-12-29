@@ -25,7 +25,7 @@
    environment and, like a job in one, use no action but checkout and the artifact actions and run no build or package tool.
    `again` checks out `main`, so that only main's script gets the permission.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. These are the only forms for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or a choice between two of them, both literal, by an input or by another job's output. These are the only forms for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -81,7 +81,7 @@ BUILD_TOOLS = re.compile(
     re.MULTILINE,
 )
 HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d(?:-intel)?)|windows-(?:latest|\d{4}))$")
-HOSTED_CHOICE = re.compile(r"^\$\{\{ inputs\.\w+ == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
+HOSTED_CHOICE = re.compile(r"^\$\{\{ (?:inputs\.\w+|needs\.[\w-]+\.outputs\.\w+) == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
 HOSTED_MATRIX = re.compile(r"^\$\{\{ fromJSON\('(\{[^']*\})'\)\[matrix\.\w+\] \}\}$")
 RELEASE_WRITES = ("contents", "id-token", "attestations", "packages")
 HOSTED_DEFAULT = r"'ubuntu-\d\d\.\d\d'"

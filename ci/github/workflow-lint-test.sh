@@ -296,6 +296,11 @@ choice() { echo "    runs-on: \${{ inputs.mac == 'intel' && '$1' || '$2' }}"; }
 expect pass "a choice between two hosted Macs in a signing workflow" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-26)"
 expect fail "a choice with a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-studio macos-26)"
 expect fail "a choice that falls back to a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-studio)"
+by_output() { echo "    runs-on: \${{ needs.decide.outputs.detached == 'true' && '$1' || '$2' }}"; }
+expect pass "another job's choice between two hosted Macs in the release workflow" "$rel" "$(by_output macos-15 macos-15-intel)"
+expect fail "another job's choice with a self-hosted Mac" "$rel" "$(by_output macos-studio macos-15-intel)"
+expect fail "another job's choice that falls back to a self-hosted Mac" "$rel" "$(by_output macos-15 macos-studio)"
+expect fail "another job's output as the runner" "$rel" "    runs-on: \${{ needs.decide.outputs.detached }}"
 expect fail "an input as the runner" .github/workflows/ios-testflight.yml "    runs-on: \${{ inputs.mac }}"
 expect pass "a choice between two hosted Macs in another workflow" "$ci" "$(choice macos-15-intel macos-latest)"
 expect fail "a choice with a self-hosted Mac in another workflow" "$ci" "$(choice macos-studio macos-latest)"
