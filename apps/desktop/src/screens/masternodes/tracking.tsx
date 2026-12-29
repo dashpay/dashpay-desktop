@@ -33,6 +33,7 @@ import {
   untrackKeysText,
 } from "../../masternodes/model";
 import { useKeysChanged, useMasternodesRefresh } from "../../masternodes/queries";
+import { useEmptied } from "../../app/emptiedField";
 
 /** mn-engine's `MAX_MASTERNODE_LABEL`. */
 export const MAX_LABEL = 64;
@@ -204,6 +205,7 @@ export function AddKeySheet({ row, onClose, onUnlock, onWithdraw }: { row: Maste
   }, [row, selected]);
   const writable = lock.isSuccess && canAttach(lock.data.state);
   const [key, setKey] = useState("");
+  const keyField = useEmptied<HTMLInputElement>(key);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; unlock: boolean } | null>(null);
   const [result, setResult] = useState<{ check: KeyCheckName; role: KeyRoleView["role"] } | null>(null);
@@ -270,6 +272,7 @@ export function AddKeySheet({ row, onClose, onUnlock, onWithdraw }: { row: Maste
             {t("masternodes.myMasternodes.keys.input")}
             <CaptureGuard />
             <input
+              ref={keyField}
               className="mono"
               type="password"
               data-testid="mn-add-key-input"
