@@ -99,6 +99,9 @@ export const EARLIER_STATES: Record<string, (page: Page) => Promise<void>> = {
 
 /** In `shielded-payment-unconfirmed`: that payment's details, once the user said that it did not arrive. */
 export async function saidNotArrived(page: Page) {
+  await page.getByTestId("earlier-not-arrived").waitFor();
+  // Tapped while its sheet still slides in, the button is scrolled to, and what stands above it slips under the title.
+  await page.getByTestId("tx-detail").evaluate((sheet) => Promise.all(sheet.getAnimations().map((a) => a.finished.catch(() => undefined))));
   await press(page, "earlier-not-arrived");
   await page.getByTestId("tx-detail-said").waitFor();
 }
