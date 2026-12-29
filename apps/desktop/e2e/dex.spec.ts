@@ -793,8 +793,9 @@ const refusedBitcoin = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
 const bitcoinTypo = "That Bitcoin address has a typo. Check it and try again.";
 
 for (const side of ["sell", "buy"] as const) {
-  for (const submit of [true, false]) {
-    test(`A refused ${side} address is excluded after returning to amount ${submit ? "after" : "before"} submission`, async ({ page }) => {
+  const refusals = side === "sell" ? ["submission", "dry estimate", "Max"] : ["submission", "dry estimate"];
+  for (const refusal of refusals) {
+    test(`A refused ${side} address stays out of estimates after a refusal from ${refusal}`, async ({ page }) => {
       await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
       await page.getByTestId("sidebar-swap").click();
       await page.getByTestId(`dex-start-${side}`).click();
@@ -809,7 +810,7 @@ for (const side of ["sell", "buy"] as const) {
       await expect(estimate).toContainText("≈");
       await next.click();
       await address.fill(refusedBitcoin);
-      if (submit) {
+      if (refusal === "submission") {
         await submitAddress.click();
         await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
         if (sell) await back.click();
@@ -821,6 +822,10 @@ for (const side of ["sell", "buy"] as const) {
         const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dex_quote"));
         await back.click();
         await expect.poll(calls).toBe(before + 1);
+        if (refusal === "Max") {
+          await page.getByTestId("dex-sell-max").click();
+          await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+        }
         await release.evaluate((done) => done());
         await release.dispose();
       }

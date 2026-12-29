@@ -172,6 +172,7 @@ const MEMO_SCHEMES = new Set([
 const MEMO_PARAMS = new Set(["dt", "tag", "destinationtag", "invoiceid", "memo", "memoid", "text", "comment", "bin", "data", "reference", "nonce", "opreturn", "opreturnraw"]);
 /** A parameter's name in one spelling: any case, `memo_id`, Zcash's numbered `memo.1`. */
 const memoKey = (key: string) => key.toLowerCase().replace(/\.\d+$|[_-]/g, "");
+const XRP_COLON_TAG = /^(r[1-9A-HJ-NP-Za-km-z]{24,34}):\d+$/;
 /** An XRP X-address and a Stellar M-address hold the tag inside the address. */
 const TAGGED_ADDRESS = /^(?:X[1-9A-HJ-NP-Za-km-z]{46}|M[A-Z2-7]{68})$/;
 /** An account, or a contract's address. */
@@ -199,7 +200,7 @@ function stellarChecksumOk(address: string): boolean {
 export function carriesMemo(raw: string): boolean {
   const trimmed = raw.trim();
   if (isDashLike(trimmed)) return false;
-  if (/^r[1-9A-HJ-NP-Za-km-z]{24,34}:\d+$/.test(trimmed)) return true;
+  if (XRP_COLON_TAG.test(trimmed)) return true;
   const { scheme, address, params } = splitLink(raw);
   if (scheme ? !MEMO_SCHEMES.has(scheme) : !TAGGED_ADDRESS.test(address) && !STELLAR_ADDRESS.test(address) && matchBareAddress(address) === null) return false;
   if (TAGGED_ADDRESS.test(address)) return true;
@@ -539,8 +540,8 @@ const PAYEE_PARAMS = new Set(["address", "receiver", "recipient", "destination",
 
 /** The addresses a refused code names, or `null` when who it pays can't be told: it then stands for any. */
 function addressesIn(text: string): string[] | null {
-  const colonTag = /^r[1-9A-HJ-NP-Za-km-z]{24,34}:\d+$/.exec(text.trim());
-  if (colonTag) return [addressKey(colonTag[0].split(":", 1)[0])];
+  const colonTag = XRP_COLON_TAG.exec(text.trim());
+  if (colonTag) return [addressKey(colonTag[1])];
   const { scheme, address, params } = splitLink(text);
   // One Bitcoin Cash or Zcash account has addresses that share no letters.
   if (scheme === "bitcoincash" || scheme === "zcash") return null;
