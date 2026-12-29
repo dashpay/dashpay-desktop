@@ -30,7 +30,7 @@ use self::providers::{
 };
 use self::store::DexStore;
 use super::send::{self, BroadcastOutcome};
-use crate::error::{AppError, ErrorData};
+use crate::error::{AppError, DexAddressRole, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
 
@@ -380,7 +380,9 @@ fn explain_address_refusal(err: AppError, direction: DexDirection, chain: &str) 
     fail(format!(
         "That {role} address isn't a valid {} address. Check it and try again.",
         chain_display_name(chain)
-    ))
+    )).with(ErrorData::DexAddressRefused {
+        role: if role == "refund" { DexAddressRole::Refund } else { DexAddressRole::Destination },
+    })
 }
 
 fn now_secs() -> u64 {

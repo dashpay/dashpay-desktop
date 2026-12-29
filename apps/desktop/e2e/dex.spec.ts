@@ -801,6 +801,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("dex-sell-review").getByRole("alert")).toHaveText("That Bitcoin address has a typo. Check it and try again.");
     await page.getByTestId("dex-sell-review").getByRole("button", { name: "Back", exact: true }).click();
     await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByTestId("dex-sell-dry-quote")).toBeVisible();
     await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
   });
 
@@ -815,6 +816,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("dex-buy-create-order").click();
     await expect(page.getByText("That Bitcoin address has a typo. Check it and try again.").first()).toBeVisible();
     await page.getByTestId("dex-buy-flow").getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByTestId("dex-buy-dry-quote")).toBeVisible();
     await expect(page.getByTestId("dex-buy-next-refund")).toBeEnabled();
   });
 }

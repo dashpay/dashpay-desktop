@@ -44,8 +44,8 @@ it("keeps a provider-refused address out of the amount estimate", () => {
 it("recognizes the engine's address typo refusal", () => {
   vi.stubGlobal("window", globalThis);
   const error = { code: "invalid_argument", message: "That Bitcoin address has a typo. Check it and try again.", data: null };
-  expect(providerRefusedAddress(error, "destination")).toBe(true);
-  expect(providerRefusedAddress({ ...error, message: "That refund address isn't a valid Bitcoin address. Check it and try again." }, "refund")).toBe(true);
+  expect(providerRefusedAddress({ ...error, data: { kind: "dexAddressRefused", role: "destination" } }, "destination")).toBe(true);
+  expect(providerRefusedAddress({ ...error, data: { kind: "dexAddressRefused", role: "refund" } }, "refund")).toBe(true);
   expect(providerRefusedAddress({ ...error, message: "No liquidity available" }, "destination")).toBe(false);
 });
 

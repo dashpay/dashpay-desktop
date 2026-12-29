@@ -1764,6 +1764,8 @@ nearError: string | null, };
 
 export type DexDirection = "sell" | "buy";
 
+export type DexAddressRole = "destination" | "refund";
+
 export type DexOrder = { id: string, direction: DexDirection, provider: DexProvider, assetId: string, symbol: string, chain: string, fromAmount: string, expectedToAmount: string, actualToAmount: string | null, toAddress: string, refundAddress: string | null, depositAddress: string, depositMemo: string | null, dashTxid: string | null, outboundTxHash: string | null, explorerUrl: string | null, refundReason: string | null, status: DexOrderStatus, createdAt: number, expiresAt: number | null, updatedAt: number, };
 
 export type DexOrderStatus = "awaitingDeposit" | "incomplete" | "pending" | "swapping" | "completed" | "refunded" | "failed" | "expired";
@@ -1938,7 +1940,7 @@ export type ErrorCode = AppCode | EngineCode | VaultCode | SignerCode | SendCode
  * Fields some codes carry. Credit amounts are decimal strings (see
  * `dto::credits`); duff amounts are numbers.
  */
-export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
+export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "dexAddressRefused", role: DexAddressRole, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
 /**
  * The Platform flows holding a lease.
  */

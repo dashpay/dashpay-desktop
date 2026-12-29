@@ -76,14 +76,12 @@ export function dryDexAddress(address: string, localError: string | null, refuse
 
 export const providerRefusedAddress = (e: unknown, role: "destination" | "refund"): boolean => {
   if (!hasCode(e, "invalid_argument")) return false;
-  return new RegExp(`^That ${role} address isn't a valid `, "i").test(e.message)
-    || /^That .+ address has a typo\./i.test(e.message)
-    || /^That looks like .+ address\./i.test(e.message)
-    || /^That doesn't look like a valid .+ address/i.test(e.message)
-    || /^Enter a valid .+ address/i.test(e.message)
-    || /^No quote for this XRP address/i.test(e.message)
-    || /^Swaps can't send to an exchange's Stellar address/i.test(e.message)
-    || /^This Stellar address can't receive .+ yet/i.test(e.message);
+  if (typeof e !== "object" || e === null) return false;
+  const data = "data" in e && typeof e.data === "object" && e.data !== null ? e.data : null;
+  if (data && "kind" in data && data.kind === "dexAddressRefused" && "role" in data) {
+    return data.role === role;
+  }
+  return false;
 };
 
 function amountProblemText(t: Translate, text: string, symbol: string, decimals: number): string | null {
@@ -1211,6 +1209,12 @@ export function SellFlow({
   const dryAddress = dryDexAddress(destination, addrError, refusedDestination?.address ?? null);
 
   const dryQuote = useSellEstimate(walletId, asset?.id, step === "amount" ? dryAmount : null, dryAddress, exactOutput);
+  useEffect(() => {
+    if (step === "amount" && dryQuote.isError && destination && addrError === null
+      && refusedDestination?.address !== destination && providerRefusedAddress(dryQuote.error, "destination")) {
+      setRefusedDestination({ address: destination, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
+    }
+  }, [addrError, destination, dryQuote.error, dryQuote.isError, refusedDestination?.address, step, t]);
   const dryQuoting = canEstimate && (dryAmount === null || dryQuote.isFetching);
   const dryEstimate = dryQuote.isFetching || dryQuote.isError ? undefined : dryQuote.data;
   const estimatedDuffs = exactOutput ? dashStringToDuffs(dryEstimate?.fromAmount ?? "") : duffs;
@@ -1550,6 +1554,7 @@ export function SellFlow({
                 onChange={(e) => {
                   setDestAddress(e.target.value);
                   setRefusedDestination(null);
+                  resetMax();
                 }}
               />
             )}
@@ -1811,6 +1816,13 @@ export function BuyFlow({
     retry: false,
     staleTime: 15_000,
   });
+  useEffect(() => {
+    const address = refundAddress.trim();
+    if (step === "amount" && dryQuote.isError && address && refundError === null
+      && refusedRefund?.address !== address && providerRefusedAddress(dryQuote.error, "refund")) {
+      setRefusedRefund({ address, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
+    }
+  }, [dryQuote.error, dryQuote.isError, refundAddress, refundError, refusedRefund?.address, step, t]);
 
   // An emptied or unreadable amount shows no estimate, not one cached for an earlier amount.
   const buyEstimate = normalizedBuyAmount !== null ? dryQuote.data : undefined;
