@@ -1,11 +1,20 @@
 name: iOS TestFlight
 
-# TestFlight builds of the phone app (docs/release/MOBILE-CANDIDATES.md, "TestFlight"). Manual dispatch only.
+# TestFlight builds of the phone app (docs/release/MOBILE-CANDIDATES.md, "TestFlight"). Every release tag is uploaded and
+# goes to the internal group and to the testers behind the public link; a manual run is a dry run unless it says otherwise.
 #   build  no environment and no secret: the unsigned archive, built as release.yml's ios job builds it.
 #   sign   builds nothing: the only job that sees the credentials, through the `testflight` environment. It signs that
-#          archive, exports the .ipa, runs every gate and, unless dry_run, uploads it.
+#          archive, exports the .ipa, runs every gate and, unless it is a dry run, uploads it. A repeated run skips an
+#          upload that App Store Connect already has and does the rest.
+#   report opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails, and closes it.
+# ios-testflight-testers.yml finishes what has to wait for Apple's review.
 # An upload runs from a release tag (vX.Y.Z or vX.Y.Z-rc.N), whose number is the build number; main takes dry runs only.
 on:
+  push:
+    # Not every v* tag is a release: v0.0.0-rel<N> and -signcheck.<N> are rehearsals. The ref guard checks it again.
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -14,19 +23,24 @@ on:
         required: true
         default: true
       what_to_test:
-        description: TestFlight What to Test notes
+        description: What testers read under "What to Test" (empty = the highlights of the version's release notes)
         type: string
         required: false
-        default: New beta build.
+        default: ''
 
-run-name: iOS TestFlight${{ inputs.dry_run && ' (dry run)' || '' }}
+run-name: iOS TestFlight ${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && ' (dry run)' || '' }}
 
 permissions:
   contents: read
 
+# Per ref: in one shared group a third tag would cancel the second one while it waits.
 concurrency:
-  group: ios-testflight
+  group: ios-testflight-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  # A pushed tag has no inputs.
+  UPLOAD: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
 
 jobs:
   build:
@@ -43,13 +57,11 @@ jobs:
       code: ${{ steps.version.outputs.code }}
     steps:
       - name: Ref guard
-        env:
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] && exit 0
-          [[ "$GITHUB_REF" == refs/heads/main && "$DRY_RUN" == true ]] && exit 0
-          echo "::error::dispatch an upload from a release tag (vX.Y.Z or vX.Y.Z-rc.N); main takes dry runs only"
+          [[ "$GITHUB_REF" == refs/heads/main && "$UPLOAD" == false ]] && exit 0
+          echo "::error::an upload runs from a release tag (vX.Y.Z or vX.Y.Z-rc.N); main takes dry runs only"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,6 +123,7 @@ jobs:
       APPLE_EXPECTED_ORG_NAME: The Dash Foundation, Inc.
       BUNDLE_ID: org.dash.wallet.mobile
       BETA_GROUP: DashPay Desktop Internal
+      PUBLIC_LINK: https://testflight.apple.com/join/paJDbEfq
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
@@ -284,19 +297,32 @@ jobs:
           node ci/github/ios-testflight-asc.mjs preflight | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to TestFlight
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.UPLOAD == 'true' }}
         env:
-          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/private_keys/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
           IPA: ${{ steps.export.outputs.ipa }}
         run: |
           set -euo pipefail
-          API_PRIVATE_KEYS_DIR="$ASC_KEYS_DIR" xcrun altool --upload-app --type ios --file "$IPA" \
-            --apiKey "$API_KEY_ID" --apiIssuer "$API_ISSUER_ID" --output-format normal
-          echo '- Uploaded the signed IPA to App Store Connect.' >> "$GITHUB_STEP_SUMMARY"
+          export APP_VERSION="$SHORT_VERSION"
+          known="$(node ci/github/ios-testflight-asc.mjs uploaded)"
+          if [[ "$known" == true ]]; then
+            echo '- App Store Connect already has this build; nothing was uploaded.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! API_PRIVATE_KEYS_DIR="$ASC_KEYS_DIR" xcrun altool --upload-app --type ios --file "$IPA" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --output-format normal; then
+            # A build shows up minutes after its upload, so an earlier attempt's can be there by now.
+            echo '::warning::the upload failed; checking whether App Store Connect has the build anyway'
+            known="$(WAIT_MINUTES=10 node ci/github/ios-testflight-asc.mjs uploaded)"
+            [[ "$known" == true ]] || { echo '::error::the upload failed and App Store Connect does not have the build'; exit 1; }
+          fi
+          echo '- App Store Connect has the signed IPA.' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Process compliance and internal testing group
-        if: ${{ !inputs.dry_run }}
+      - name: Internal and public testers
+        if: ${{ env.UPLOAD == 'true' }}
         env:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
@@ -330,3 +356,24 @@ jobs:
             rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$IOS_PROFILE_UUID.mobileprovision"
           fi
           rm -rf "${SIGNING_DIR:-}" "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/export" "$RUNNER_TEMP/ExportOptions.plist"
+
+  report:
+    name: Report a tag's result
+    needs: [build, sign]
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.sign.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ci/github/ios-testflight-issue.sh "$RESULT" "TestFlight upload of a release tag" "$GITHUB_REF_NAME" "$RUN"

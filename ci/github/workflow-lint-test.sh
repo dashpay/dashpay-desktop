@@ -19,7 +19,7 @@ tree() {
     "      - uses: ./.github/actions/a" > "$work/t/.github/workflows/ci.yml"
   printf '%s\n' "on: push" "jobs:" "  b:" "    steps:" "      - uses: actions/checkout@$sha" \
     "      - uses: ./.github/actions/a" "        with:" "          cache: 'false'" > "$work/t/.github/workflows/release.yml"
-  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml; do
+  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
     printf '%s\n' "on: push" "jobs:" "  s:" "    steps:" "      - uses: actions/checkout@$sha" \
       > "$work/t/.github/workflows/$wf"
   done
@@ -63,7 +63,7 @@ expect pass "a cache outside the release workflows" "$ci" "      - uses: actions
   "        with: {cache: pnpm}" "      - uses: Swatinem/rust-cache@$sha"
 expect fail "not YAML" "$ci" "  - : ["
 
-for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml; do
+for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
   expect fail "$wf: rust-cache" ".github/workflows/$wf" "      - uses: Swatinem/rust-cache@$sha # v2.9.2"
   expect fail "$wf: setup-node cache" ".github/workflows/$wf" "      - uses: actions/setup-node@$sha" \
     "        with:" "          cache: pnpm"
