@@ -257,8 +257,9 @@ apksigner verify --print-certs dashpay-mobile-1.0.0-rc.12-android-arm64.apk | gr
 It prints `Signer #1 certificate SHA-256 digest: <64 hex>`, which must equal the release notes' value. A candidate
 that says "no APK" has none to check; it was not signed with another key instead.
 
-The IPA is not signed: the re-signing tool signs it with your own Apple ID, so only the attestation and `SHA256SUMS`
-say where it came from. Check them before you re-sign it.
+On an iPhone or iPad, install the app with TestFlight; iOS checks its signature itself
+([`MOBILE-CANDIDATES.md`](MOBILE-CANDIDATES.md#installing-for-testers)). The IPA on the release page is not signed: only the
+attestation and `SHA256SUMS` say where it came from. Check them before you sign it yourself.
 
 ## What you are getting
 

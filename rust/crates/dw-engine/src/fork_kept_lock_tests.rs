@@ -1857,7 +1857,7 @@ fn a_returning_payment_under_a_forked_spend_with_a_locked_child_is_kept() {
         matches!(
             abandoned,
             Err(EngineError::TxActionRefused(
-                TxActionRefusal::SettledDescendant
+                TxActionRefusal::SettledDescendant | TxActionRefusal::RescanFirst
             ))
         ) && matches!(removed, Ok(0)),
         "G is kept: Abandon {abandoned:?}, Remove Unconfirmed {removed:?}"

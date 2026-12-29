@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"other":"{count}個のマスターノードのキーを追加しました。"},
   "masternodes.myMasternodes.importKeys.already": {"other":"{count}個のキーはすでに追加されていました。"},
   "masternodes.myMasternodes.importKeys.busy": "各キーを確認中…",
+  "masternodes.myMasternodes.importKeys.count": {"other":"{count}個のキー"},
   "masternodes.myMasternodes.importKeys.done": "完了",
   "masternodes.myMasternodes.importKeys.empty": "秘密鍵を少なくとも一つ貼り付けてください。",
   "masternodes.myMasternodes.importKeys.file": "ファイルを選択",

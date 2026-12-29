@@ -56,9 +56,9 @@ export interface PayWithInputs {
   shieldedClosed?: boolean;
   /** What payments that may still go through hold of the Shielded balance. */
   shieldedHold?: ShieldedHold | null;
-  /** Dash on its way into Shielded (`useShieldArriving`). */
+  /** Dash on its way into Shielded by itself (`useShieldedWait`). */
   shieldedArriving?: number | null;
-  /** What of the wallet's moves into Shielded waits for the user's Finish (`useShieldToFinish`). */
+  /** The same with the moves that wait for the user's Finish; `null` when none does. */
   shieldedToFinish?: number | null;
   /** Duffs with the unit. */
   amount: (duffs: number) => string;

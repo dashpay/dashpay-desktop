@@ -612,8 +612,8 @@ export const dashpay = {
       name: "Your username is @{name}.",
       text: "It was created in another app or before this wallet was restored.",
     },
-    /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). None says that nothing was paid: an
-     * earlier press may have. */
+    /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). None but `contestOpen` says
+     * that nothing was paid: an earlier press may have. */
     startError: {
       coinsLocked: "The coins to pay with are held by another payment. Try again once it ends.",
       notSynced: "Wait until the wallet has finished syncing, then try again.",

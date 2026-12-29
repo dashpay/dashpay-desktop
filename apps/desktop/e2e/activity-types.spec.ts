@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 
 // A window's Activity always shows the six type chips (a phone offers them by what the wallet has:
@@ -65,7 +66,8 @@ for (const lang of ["en", "de", "ru", "fr"]) {
 }
 
 /** A payment the Dash wallet made to someone else's Shielded address: Shielded's record sh-2 says so
- * (`paidFromCore`), and, with `coreRow`, its Core row names it as well. Before Activity's first read. */
+ * (`paidFromCore`), and, with `coreRow`, its Core row names it as well. Relaunched, because Home may have
+ * read Shielded's history already. */
 async function paidToShielded(page: Page, coreRow = true) {
   await page.evaluate((coreRow) => {
     const f = window.__dwFixture!;
@@ -74,7 +76,10 @@ async function paidToShielded(page: Page, coreRow = true) {
     pool.activity = pool.activity.map((a) => (a.id === "sh-2" ? { ...a, paidFromCore: true } : a));
     const at = w.rows.find((r) => r.timestamp !== null)!;
     if (coreRow) w.rows = [{ ...at, txid: "5e".repeat(32), txType: "assetLock", category: "platform", amount: -150_000_000, fee: 226, label: null, purpose: { kind: "shieldPayment", activityId: "sh-2" } }, ...w.rows];
+    f.relaunch();
   }, coreRow);
+  await page.getByTestId("lock-field").fill(FIXTURE_PASSPHRASE);
+  await page.keyboard.press("Enter");
   await page.getByTestId("sidebar-activity").click();
   await page.getByTestId("tx-list").waitFor();
 }

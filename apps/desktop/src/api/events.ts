@@ -16,7 +16,7 @@ import { onTopUpSettled } from "../dashpay/topup";
 import { onWithdrawSettled } from "../dashpay/withdraw";
 import { HeldNews, type HeldRun } from "../payments/heldNews";
 import { forgetUnsent } from "../screens/pay/unsent";
-import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, sealReceived } from "../payments/received";
+import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, nextLookupOrder, sealReceived } from "../payments/received";
 import { recordSendProgress } from "../payments/sendSteps";
 import { recordPlatformFundProgress } from "../platform/fund";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
@@ -318,8 +318,9 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       while (!disposed && !walletGateClosed() && heldNews.size > 0) {
         const session = sessionVersion;
         const { runs, overflowed } = heldNews.take();
+        const orders = runs.map(nextLookupOrder);
         for (const [i, run] of runs.entries()) {
-          const lookup = walletGateClosed() ? Promise.resolve("stale" as const) : announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false);
+          const lookup = walletGateClosed() ? Promise.resolve("stale" as const) : announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false, orders[i]);
           const answer = await inTime(lookup);
           if (disposed || session !== sessionVersion) break;
           if (answer === "recorded" || answer === "failed") continue;

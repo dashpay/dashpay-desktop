@@ -70,6 +70,11 @@ describe("CardsRelay outside the US", () => {
     expect(ids("DE")).toEqual(["global"]);
   });
 
+  it("leaves out its cards in pounds and euros", () => {
+    const cards = [listing({ id: "usd", countries: ["GLOBAL"] }), listing({ id: "gbp", currency: "GBP", countries: ["GB"] }), listing({ id: "eur", currency: "EUR", countries: ["GLOBAL"] })];
+    for (const country of ["GB", "IT", "US"]) expect(cardsrelayIn(cards, country).map((l) => l.id)).toEqual(["usd"]);
+  });
+
   it("keeps its USD card beside a card of the same name in another currency", () => {
     const euro = { id: "nord-spain", name: "Nord VPN Spain", country: "ES", currency: "EUR", inStock: true };
     const cards = [listing({ id: "a", name: "Nord VPN Global", countries: ["GLOBAL"] }), listing({ id: "b", name: "Nord VPN Global", countries: ["GLOBAL"], discountBps: 300 })];
@@ -138,13 +143,26 @@ describe("CardsRelay cards in pounds and euros", () => {
     const rows = mergeMerchants([], [], [], [], [pounds, listing({ id: "mock", name: "Mock", countries: ["GLOBAL"] })]);
     expect(rows.map((r) => [r.key, r.currency])).toEqual([["mock dual", "GBP"], ["mock", "USD"]]);
     expect(merchantToBuyAgain("Mock Dual", "USD", rows)).toBeNull();
-    for (const other of ["Mock Lunch", "Mock Lunch Gift Card $25", "Mock Gift Shop", "Mock 21", "Mock 21 Gift Card $25"]) {
+    for (const other of ["Mock Lunch", "Mock Lunch Gift Card $25", "Mock Gift Shop", "Mock 21", "Mock 21 Gift Card $25", "Mock 21 25 USD", "Mock 21 USD $25", "Mock 21 – 25 EUR", "Mock 21 $25", "Mock Lunch 25 USD"]) {
       expect(findMerchantForOrder(other, rows)?.key).toBe("mock");
       expect(merchantToBuyAgain(other, "USD", rows)).toBeNull();
     }
-    for (const own of ["Mock", "Mock eGift Card $25", "Mock digital gift card 5 USD (Instant Delivery)", "Mock Gift Card £10", "Mock e-Gift Card 5 USD Instant"]) {
-      expect(merchantToBuyAgain(own, "USD", rows)?.key, own).toBe("mock");
+    const own = [
+      "Mock", "Mock eGift Card $25", "Mock Gift Card £10", "Mock e-Gift Card 5 USD Instant",
+      "Mock 25 USD", "Mock 25 USD (Instant Delivery)", "Mock digital gift card 5 USD (Instant Delivery)", "Mock Digital Gift Card 15-500",
+      "Mock $25", "Mock £10", "Mock 25 EUR", "Mock 25€", "Mock 12.50 GBP", "Mock 1,000 USD", "Mock 10-500 USD", "Mock $10 - $500",
+    ];
+    for (const name of own) {
+      expect(merchantToBuyAgain(name, "USD", rows)?.key, name).toBe("mock");
     }
+  });
+
+  it("open the brand with a number in its name, not the shorter one beside it", () => {
+    const rows = mergeMerchants([], [], [], [], ["Mock", "Mock 21"].map((name) => listing({ id: name, name, countries: ["GLOBAL"] })));
+    for (const name of ["Mock 21", "Mock 21 USD", "Mock 21 25 USD", "Mock 21 $25", "Mock 21 Gift Card $25", "Mock 21 USD Gift Card $25"]) {
+      expect(merchantToBuyAgain(name, "USD", rows)?.key, name).toBe("mock 21");
+    }
+    for (const name of ["Mock", "Mock 25 USD", "Mock $21"]) expect(merchantToBuyAgain(name, "USD", rows)?.key, name).toBe("mock");
   });
 
   it("are a row each beside the same name in dollars, whichever comes first, with a star each that lasts", () => {
