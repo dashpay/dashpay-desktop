@@ -448,6 +448,8 @@ test("beside an earlier move that will do by itself, the one that waits for Fini
   const move = await shieldForUsername(page, "applied", (id) => page.getByTestId(id).click());
   await page.keyboard.press("Escape");
   await andRead(page, ["shielded_status"], move.finish);
+  await page.getByTestId("shielded-unseen-action").click();
+  await page.getByTestId("shielded-done").click();
   await passFailed(page);
   await andRead(page, ["shielded_status"], () => shieldAsksForFinish(page));
   // The second move has shown that it takes the user.
