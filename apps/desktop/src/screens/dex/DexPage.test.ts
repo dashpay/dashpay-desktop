@@ -11,7 +11,7 @@ import { IpcBackend } from "../../api/tauri";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { AssetList, BuyFlow, SellFlow, sellSpec } from "./DexPage";
+import { AssetList, BuyFlow, dryDexAddress, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -31,6 +31,14 @@ it("a swap's payment names its memo, which costs a fee, and one without a memo n
   const deposit = { depositAddress: "XmaVault", amountDuffs: 50_000_000 };
   expect(sellSpec({ ...deposit, memo: "=:BTC.BTC:bc1qdest" })).toMatchObject({ recipient: { address: "XmaVault", amount: 50_000_000 }, memo: "=:BTC.BTC:bc1qdest" });
   expect(sellSpec({ ...deposit, memo: null })).not.toHaveProperty("memo");
+});
+
+it("keeps a provider-refused address out of the amount estimate", () => {
+  vi.stubGlobal("window", globalThis);
+  const address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+  expect(dryDexAddress(address, null, address)).toBeNull();
+  expect(dryDexAddress(address, null, "different-address")).toBe(address);
+  expect(dryDexAddress(address, t("dex.address.typo", { chain: "Bitcoin" }), null)).toBeNull();
 });
 
 async function setup() {

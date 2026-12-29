@@ -178,6 +178,8 @@ const XLM = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
 describe("a tag or memo a swap cannot send", () => {
   it.each([
     ["an XRP destination tag", `ripple:${XRP}?amount=100&dt=104398712`],
+    ["an xrp-scheme destination tag", `xrp:${XRP}?amount=5&dt=77`],
+    ["an XRP tag after a colon", `${XRP}:12345`],
     ["an XRP tag of 0", `ripple:${XRP}?dt=0`],
     ["an XRP tag in capitals", `XRPL:${XRP}?DT=104398712`],
     ["an XRP tag after the bare address", `${XRP}?dt=104398712`],

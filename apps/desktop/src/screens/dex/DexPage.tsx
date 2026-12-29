@@ -68,6 +68,15 @@ const POLL_INTERVAL_MS = 30_000;
 /** Why a swap's status could not be read. The deposit was sent already: a company's refusal is never about its details. */
 const statusFailure = (t: Translate, e: unknown) => (hasCode(e, "invalid_argument") ? t("errors.swap.statusUnread") : errorMessage(e, t("errors.swap.statusUnread")));
 
+/** An address refused by a live quote must not be sent to the amount estimate after going back. */
+export function dryDexAddress(address: string, localError: string | null, refusedAddress: string | null): string | null {
+  const trimmed = address.trim();
+  return localError === null && trimmed !== "" && trimmed !== refusedAddress ? trimmed : null;
+}
+
+const providerRefusedDestination = (e: unknown): boolean => hasCode(e, "invalid_argument") && /^That destination address isn't a valid /i.test(e.message);
+const providerRefusedRefund = (e: unknown): boolean => hasCode(e, "invalid_argument") && /^That refund address isn't a valid /i.test(e.message);
+
 function amountProblemText(t: Translate, text: string, symbol: string, decimals: number): string | null {
   switch (dexAmountProblem(text, decimals)) {
     case null:
@@ -1188,7 +1197,9 @@ export function SellFlow({
   const normalizedSellAmount = useMemo(() => normalizeDecimalInput(amountText), [amountText]);
   const canEstimate = !!asset && !asset.halted && (exactOutput || duffs !== null) && normalizedSellAmount !== null && amountFormatProblem === null;
   const dryAmount = canEstimate && normalizedDebouncedSell === normalizedSellAmount ? normalizedSellAmount : null;
-  const dryAddress = addrError === null && destination !== "" ? destination : null;
+  const [refusedDestination, setRefusedDestination] = useState<{ address: string; error: string } | null>(null);
+  const destinationError = addrError ?? (refusedDestination?.address === destination ? refusedDestination.error : null);
+  const dryAddress = dryDexAddress(destination, addrError, refusedDestination?.address ?? null);
 
   const dryQuote = useSellEstimate(walletId, asset?.id, step === "amount" ? dryAmount : null, dryAddress, exactOutput);
   const dryQuoting = canEstimate && (dryAmount === null || dryQuote.isFetching);
@@ -1227,11 +1238,16 @@ export function SellFlow({
         address: destination,
         dry: false,
       }),
-    enabled: step === "review" && canEstimate && addrError === null && !wallet.watchOnly,
+    enabled: step === "review" && canEstimate && destinationError === null && !wallet.watchOnly,
     retry: false,
     staleTime: "static",
     gcTime: 0,
   });
+  useEffect(() => {
+    if (liveQuote.isError && destination && addrError === null && refusedDestination?.address !== destination && providerRefusedDestination(liveQuote.error)) {
+      setRefusedDestination({ address: destination, error: errorMessage(liveQuote.error, t("dex.sell.quoteError")) });
+    }
+  }, [addrError, destination, liveQuote.error, liveQuote.isError, refusedDestination?.address, t]);
 
   const pinned = useMemo(
     () => (step === "review" ? pinReviewed(reviewed, liveQuote.data, asset, destination) : null),
@@ -1318,6 +1334,7 @@ export function SellFlow({
 
   const selectAsset = (id: string) => {
     resetMax();
+    setRefusedDestination(null);
     if (!sameAssetId(asset?.id ?? assetId, id)) {
       switcher.reset();
       setMaxInput(null);
@@ -1504,7 +1521,7 @@ export function SellFlow({
           <FormField
             label={t("dex.sell.destinationLabel", { chain: asset.chainName })}
             hint={t("dex.sell.destinationHint")}
-            error={destAddress.trim() ? addrError : null}
+            error={destAddress.trim() ? destinationError : null}
           >
             {(p) => (
               <input
@@ -1516,7 +1533,10 @@ export function SellFlow({
                 autoComplete="off"
                 placeholder={t("dex.sell.destinationPlaceholder", { chain: asset.chainName })}
                 value={destAddress}
-                onChange={(e) => setDestAddress(e.target.value)}
+                onChange={(e) => {
+                  setDestAddress(e.target.value);
+                  setRefusedDestination(null);
+                }}
               />
             )}
           </FormField>
@@ -1527,7 +1547,7 @@ export function SellFlow({
             <DashButton
               variant="filledBlue"
               data-testid="dex-sell-next-review"
-              disabled={addrError !== null || wallet.watchOnly}
+              disabled={destinationError !== null || wallet.watchOnly}
               onClick={() => goStep("review")}
             >
               {t("dex.sell.continueToReview")}
@@ -1744,6 +1764,9 @@ export function BuyFlow({
   const debouncedProblem = asset ? dexAmountProblem(debouncedAmount, asset.decimals) : null;
   const validAmount = normalizedBuyAmount !== null && amountProblem === null;
   const refundError = asset ? validateDexAddress(asset.chain, refundAddress) : null;
+  const [refusedRefund, setRefusedRefund] = useState<{ address: string; error: string } | null>(null);
+  const refundFieldError = refundError ?? (refusedRefund?.address === refundAddress.trim() ? refusedRefund.error : null);
+  const dryRefundAddress = dryDexAddress(refundAddress, refundError, refusedRefund?.address ?? null);
   const nextStepId = useId();
   const amountInput = useRef<HTMLInputElement>(null);
   const nextStep = nextStepText(t, buyAssets, asset, amountText);
@@ -1759,13 +1782,13 @@ export function BuyFlow({
   const [createdQuote, setCreatedQuote] = useState<DexQuote | null>(null);
 
   const dryQuote = useQuery({
-    queryKey: ["dex", walletId, "buy-dry", asset?.id, normalizedDebouncedBuy],
+    queryKey: ["dex", walletId, "buy-dry", asset?.id, normalizedDebouncedBuy, dryRefundAddress],
     queryFn: () =>
       b.dexQuote(walletId, {
         direction: "buy",
         assetId: asset!.id,
         amount: normalizedDebouncedBuy!,
-        address: refundError === null ? refundAddress.trim() : null,
+        address: dryRefundAddress,
         dry: true,
       }),
     enabled: step === "amount" && !!asset && normalizedDebouncedBuy !== null && debouncedProblem === null && amountProblem === null,
@@ -1780,12 +1803,13 @@ export function BuyFlow({
   const buyEstimateError = normalizedBuyAmount !== null && dryQuote.isError;
 
   const selectAsset = (id: string) => {
+    setRefusedRefund(null);
     setAmountText(amountAfterAssetChange("buy", asset?.id ?? assetId, id, amountText));
     setAssetId(id);
   };
 
   const handleCreateOrder = async () => {
-    if (!asset || refundError || !normalizedBuyAmount || amountProblem) return;
+    if (!asset || refundFieldError || !normalizedBuyAmount || amountProblem) return;
     setCreating(true);
     setCreateError(null);
     try {
@@ -1800,6 +1824,9 @@ export function BuyFlow({
       if (q.orderId) onOrderCreated(q.orderId);
       else setStep("deposit");
     } catch (e) {
+      if (refundError === null && refundAddress.trim() && providerRefusedRefund(e)) {
+        setRefusedRefund({ address: refundAddress.trim(), error: errorMessage(e, t("dex.sell.quoteError")) });
+      }
       setCreateError(errorMessage(e, t("dex.sell.quoteError")));
     } finally {
       setCreating(false);
@@ -1931,7 +1958,7 @@ export function BuyFlow({
           <UnverifiedNotice asset={asset} />
           <FormField
             label={t("dex.buy.refundLabel", { chain: asset.chainName })}
-            error={refundAddress.trim() ? refundError : null}
+            error={refundAddress.trim() ? refundFieldError : null}
           >
             {(p) => (
               <input
@@ -1942,7 +1969,11 @@ export function BuyFlow({
                 autoComplete="off"
                 placeholder={t("dex.buy.refundPlaceholder", { chain: asset.chainName })}
                 value={refundAddress}
-                onChange={(e) => setRefundAddress(e.target.value)}
+                onChange={(e) => {
+                  setRefundAddress(e.target.value);
+                  setRefusedRefund(null);
+                  setCreateError(null);
+                }}
               />
             )}
           </FormField>
@@ -1956,7 +1987,7 @@ export function BuyFlow({
             <DashButton
               variant="filledBlue"
               data-testid="dex-buy-create-order"
-              disabled={preview || creating || refundError !== null}
+              disabled={preview || creating || refundFieldError !== null}
               onClick={() => void handleCreateOrder()}
             >
               {creating ? t("dex.buy.creatingOrder") : t("dex.buy.createOrder")}

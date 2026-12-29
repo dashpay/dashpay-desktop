@@ -166,7 +166,7 @@ export function chainUsesMemo(chain: string): boolean {
 /** The links read below, and Stellar's. Not Bitcoin's, Litecoin's or Dogecoin's: a memo there is a note to the
  * payer, and none is ever sent. */
 const MEMO_SCHEMES = new Set([
-  "ethereum", "solana", "bitcoincash", "zcash", "ripple", "xrpl", "web+cardano", "cardano", "tron", "ton", "sui", "near", "stellar", "web+stellar",
+  "ethereum", "solana", "bitcoincash", "zcash", "ripple", "xrpl", "xrp", "web+cardano", "cardano", "tron", "ton", "sui", "near", "stellar", "web+stellar",
 ]);
 /** What tells the payee whose payment it is, by `memoKey`: Solana Pay's `reference` and Sui's `nonce` too. */
 const MEMO_PARAMS = new Set(["dt", "tag", "destinationtag", "invoiceid", "memo", "memoid", "text", "comment", "bin", "data", "reference", "nonce", "opreturn", "opreturnraw"]);
@@ -197,7 +197,9 @@ function stellarChecksumOk(address: string): boolean {
 /** A link or address with a tag or memo in it. The swap providers take an address alone, so paying
  * it would lose the tag: it is refused, never read as the address without it. */
 export function carriesMemo(raw: string): boolean {
-  if (isDashLike(raw.trim())) return false;
+  const trimmed = raw.trim();
+  if (isDashLike(trimmed)) return false;
+  if (/^r[1-9A-HJ-NP-Za-km-z]{24,34}:\d+$/.test(trimmed)) return true;
   const { scheme, address, params } = splitLink(raw);
   if (scheme ? !MEMO_SCHEMES.has(scheme) : !TAGGED_ADDRESS.test(address) && !STELLAR_ADDRESS.test(address) && matchBareAddress(address) === null) return false;
   if (TAGGED_ADDRESS.test(address)) return true;
