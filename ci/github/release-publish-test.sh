@@ -14,20 +14,17 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
+# The suites that run side by side, each the leader of its own process group: stopping the group also stops what a suite
+# started, such as the stand-in for github.com.
 child_pids=()
 cleanup() {
-  local status=$?
+  local status=$? pid
   trap - EXIT INT TERM
-  if ((${#child_pids[@]})); then
-    for pid in "${child_pids[@]}"; do
-      if kill -0 "$pid" 2>/dev/null; then
-        kill "$pid" 2>/dev/null || true
-      fi
-    done
-    for pid in "${child_pids[@]}"; do
-      wait "$pid" 2>/dev/null || true
-    done
-  fi
+  for pid in ${child_pids[@]+"${child_pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  for pid in ${child_pids[@]+"${child_pids[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  done
   rm -rf "$work"
   exit "$status"
 }
@@ -3748,15 +3745,18 @@ if [[ $stable_rc -ne 0 ]]; then cat "$work/sign-stable.out" >&2; fi
 check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.sh" > "$work/gate-test.out" 2>&1 || { cat "$work/gate-test.out" >&2; false; }'
 # These suites each use their own throwaway repository and fake GitHub state. Start them together so the long
 # promotion and ship checks share this job's runner instead of holding the other up.
-"$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 & promotion_pid=$!
-child_pids[${#child_pids[@]}]=$promotion_pid
-"$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 & signed_files_pid=$!
-child_pids[${#child_pids[@]}]=$signed_files_pid
-"$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 & ship_pid=$!
-child_pids[${#child_pids[@]}]=$ship_pid
+set -m
+"$here/../release/promotion-test.sh" < /dev/null > "$work/promotion-test.out" 2>&1 & promotion_pid=$!
+child_pids[0]=$promotion_pid
+"$here/../release/signed-files-test.sh" < /dev/null > "$work/signed-files-test.out" 2>&1 & signed_files_pid=$!
+child_pids[1]=$signed_files_pid
+"$here/../release/ship-test.sh" < /dev/null > "$work/ship-test.out" 2>&1 & ship_pid=$!
+child_pids[2]=$ship_pid
+set +m
 if wait "$promotion_pid"; then promotion_status=0; else promotion_status=$?; fi
 if wait "$signed_files_pid"; then signed_files_status=0; else signed_files_status=$?; fi
 if wait "$ship_pid"; then ship_status=0; else ship_status=$?; fi
+child_pids=()
 check "from the signed files to Latest and back: promotion-test.sh passes" \
   '[[ $promotion_status -eq 0 ]] || { cat "$work/promotion-test.out" >&2; false; }'
 check "the build's and the signed files, and the stand-in for github.com: signed-files-test.sh passes" \
