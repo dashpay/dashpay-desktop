@@ -7,7 +7,7 @@ app, for testers who want to try it before it reaches the stores:
 | --- | --- |
 | `dashpay-mobile-X.Y.Z-rc.N-android-arm64.apk` | Android 10+ (API 29), 64-bit ARM phones. Signed with CI's **candidate** Android key. |
 | `dashpay-mobile-X.Y.Z-rc.N-android-sbom-gradle.cdx.json` | CycloneDX SBOM of the Maven libraries inside that APK; it is published with the APK and only then. |
-| `dashpay-mobile-X.Y.Z-rc.N-ios-arm64.ipa` | iOS 18+, **unsigned**. Testers re-sign it with their own Apple ID. |
+| `dashpay-mobile-X.Y.Z-rc.N-ios-arm64.ipa` | iOS 18+, **unsigned**, for those who want to sign it themselves. Everybody else installs the app with [TestFlight](#installing-for-testers). |
 
 All three are in `SHA256SUMS` and get a GitHub attestation like the desktop files, and the release notes get a "Phone
 test builds" section with one install line for each (`ci/github/release-publish.sh`, `phone_notes`). The builds open
@@ -162,26 +162,27 @@ candidate installs over this one and keeps the wallet. Do not uninstall to updat
 wallet (the app keeps no cloud backup: `allowBackup="false"`). Optionally, check the signer against the release
 notes: `apksigner verify --print-certs <apk>` (Android SDK build tools) prints `certificate SHA-256 digest`.
 
-**iOS.** The `.ipa` is unsigned and has never been signed with a distribution identity. Re-sign and install it with your
-own Apple ID in AltStore or SideStore, Sideloadly, or Xcode (Devices and Simulators, after signing it with
-`codesign`). What that means, from the project (`gen/apple`):
+**iOS.** Install it with TestFlight, Apple's app for test versions (iOS 18 or later):
 
-- **Entitlements: none.** `dw-app_iOS.entitlements` is an empty dictionary: no keychain access group, no associated
-  domains, no push (`aps-environment`), no app groups, no iCloud. A re-sign with a free Apple ID therefore drops
-  nothing the app asks for.
-- **Usage strings and URL schemes are in `Info.plist`**, which a re-sign keeps: the camera (QR scan), Face ID and
-  location prompts, and the `dash:`, `pay:`, `dashwallet:`, `dashpay:` and `dash-key:` links.
-- **Wallets need a passphrase on iOS.** The app has no iOS keychain store yet (`docs/mobile.md`, "Still open on iOS"),
-  so a wallet without a passphrase fails closed, and Face ID unlock is not wired. This is the same with any signer.
-  Creating and opening a wallet with a passphrase does not depend on how the app was signed: the data lives in the
-  app's own container (`Library/Application Support/org.dash.wallet.mobile`).
-- **A free Apple ID** signs for 7 days and for at most 3 sideloaded apps. After 7 days the app stops opening until it
-  is refreshed (AltStore and SideStore do that themselves). A refresh by the same tool and Apple ID keeps the app's
-  data. Some tools give the app a new bundle identifier for a free account (for example with the team ID appended).
-  The app then installs beside any other copy with its own data, and links still work, since the URL schemes do not
-  depend on the identifier.
-- **Not yet run on a device.** The project has built and run the app on the iOS simulator only. The candidate IPA has
-  not been installed on an iPhone by the project. Expect launch problems on a device, and report them.
+1. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) from the App Store.
+2. Open <https://testflight.apple.com/join/paJDbEfq> on the iPhone or iPad, and tap **View in TestFlight**, then **Install**.
+
+TestFlight brings the next versions, candidates included, and an update keeps the wallet. Do not delete the app to update,
+because deleting it deletes the wallet. A TestFlight build works for 90 days. Report problems in TestFlight ("Send Beta
+Feedback"). The project has tested the app on the iOS simulator only, so expect problems on a device.
+
+A new wallet on a phone is protected by a PIN, or by a passphrase if you choose one ([`mobile.md`](../mobile.md)).
+
+*Signing it yourself.* The candidate's `.ipa` is unsigned, for those who don't want to use TestFlight. Sign it with your own
+Apple ID in AltStore or SideStore, Sideloadly, or Xcode (Devices and Simulators, after signing it with `codesign`):
+
+- **Entitlements: none.** `dw-app_iOS.entitlements` is an empty dictionary, so signing with a free Apple ID drops nothing the
+  app asks for. The usage strings and the URL schemes are in `Info.plist`, which signing keeps.
+- **A free Apple ID** signs for 7 days and for at most 3 such apps. After 7 days the app stops opening until it is refreshed
+  (AltStore and SideStore do that themselves). A refresh by the same tool and Apple ID keeps the app's data. Some tools give
+  the app a new bundle identifier, and it then installs beside any other copy, with its own data.
+- **Changing to TestFlight:** iOS doesn't update a copy with another signer. Write down the recovery phrase and restore the
+  wallet with it in the TestFlight version.
 
 **A wallet from a candidate before the #2296 fix.** On those builds, a "Set a PIN" that failed part-way, then "Use a
 passphrase", could leave a wallet that still asks for the PIN and refuses the new passphrase. While more than one PIN
