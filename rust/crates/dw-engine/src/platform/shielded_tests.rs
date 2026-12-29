@@ -67,6 +67,7 @@ mod earlier;
 #[cfg(unix)]
 mod kill9;
 mod moves;
+mod paid_again;
 mod to_platform;
 mod too_many_notes;
 mod unfinished;
@@ -92,7 +93,12 @@ fn payee_text() -> String {
 /// A shielded address of another unrelated regtest wallet: [`payee`] is
 /// the fake's own address.
 pub(super) fn stranger() -> OrchardAddress {
-    let keys = OrchardKeySet::from_seed(&[8; 64], Network::Regtest, 0).unwrap();
+    address_of(8)
+}
+
+/// The Shielded address of the wallet whose seed is all `seed`.
+fn address_of(seed: u8) -> OrchardAddress {
+    let keys = OrchardKeySet::from_seed(&[seed; 64], Network::Regtest, 0).unwrap();
     let raw = keys.viewing_keys().default_address.to_raw_address_bytes();
     OrchardAddress::from_raw_bytes(&raw).unwrap()
 }
@@ -702,6 +708,8 @@ pub(crate) struct FakeShielded {
     pub(super) spent_reads: Mutex<std::collections::HashMap<OutPoint, SpentRead>>,
     /// The notes the wallet sent, as a pass recovers them.
     pub(super) sent: Mutex<Vec<ShieldedOutgoingNote>>,
+    /// What a pass found of each spend of the journal.
+    spends: Mutex<Vec<([u8; 32], pool::ScannedOutputs)>>,
     /// The payments linked to their row (`link_payment`).
     pub(super) linked: Mutex<Vec<(Txid, ShieldedActivityEntry)>>,
     /// Each outpoint a spent read was made for, in order.
@@ -981,6 +989,7 @@ impl Default for FakeShielded {
             settled_fails: AtomicBool::new(false),
             spent_reads: Mutex::default(),
             sent: Mutex::default(),
+            spends: Mutex::default(),
             linked: Mutex::default(),
             spent_asked: Mutex::default(),
             partly_used: Mutex::default(),
@@ -1922,13 +1931,12 @@ impl ShieldedLib for FakeShielded {
         Ok(self.sent.lock().unwrap().clone())
     }
 
-    async fn known_history(
-        &self,
-    ) -> Result<(Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>), PlatformError> {
+    async fn known_history(&self) -> Result<pool::KnownHistory, PlatformError> {
         if self.history_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
-        Ok((self.activity(0, u32::MAX).await?, HashSet::new()))
+        let spends = self.spends.lock().unwrap().clone();
+        Ok((self.activity(0, u32::MAX).await?, spends))
     }
 
     async fn linked_payments(&self) -> Result<Vec<(Txid, [u8; 32])>, PlatformError> {
@@ -5959,7 +5967,7 @@ fn a_shield_lock_of_unknown_consumption_pends_until_a_proved_apply() {
 /// #402: this device's own shield that Platform refused after a penalty (its
 /// apply failed after the signature, and Platform's proved state shows the
 /// lock partly used) is kept with what is left: no longer a pending shield,
-/// so it blocks no shield and its "Check again" is refused, and the
+/// so it blocks no shield and its "Check again" signs nothing, and the
 /// unfinished transfers list it Recoverable. A lock Platform has not proved
 /// partly used stays pending.
 #[test]
@@ -6001,9 +6009,10 @@ fn an_own_shield_refused_after_a_penalty_leaves_the_pending_shields() {
     let again = run(&fx, &lib, move |s, lib| async move {
         pool::resume(&s, wallet, &*lib, &txid, &grant).await
     });
+    let again = again.unwrap();
     assert_eq!(
-        code(again),
-        "invalid_argument",
+        (again.state, again.used_before),
+        (ShieldState::ConsumptionUnknown, true),
         "no Check again of a partly used lock"
     );
     assert_eq!(
@@ -9056,9 +9065,10 @@ fn core_payment_funds_the_shielded_recipient_even_on_resume() {
                 .await
                 .is_err()
         );
-        let status = pool::marked_status(&session, wallet, pool::status(&*lib).await.unwrap())
-            .await
-            .unwrap();
+        let status =
+            pool::marked_status(&session, wallet, &*lib, pool::status(&*lib).await.unwrap())
+                .await
+                .unwrap();
         let grant = payment_grant(&session, wallet, 1, status.pending_shields[0].payment_plan);
         pool::resume(&session, wallet, &*lib, &result.txid, &grant).await
     })
@@ -9081,9 +9091,10 @@ fn a_missing_shield_payment_recipient_never_falls_back_to_the_wallet() {
         let outcome = pay_from_core(&session, wallet, &lib, &to).await;
         assert_eq!(outcome.state, ShieldState::ProofWaiting);
         let outpoint = lib.funded.lock().unwrap()[0].outpoint;
-        let status = pool::marked_status(&session, wallet, pool::status(&*lib).await.unwrap())
-            .await
-            .unwrap();
+        let status =
+            pool::marked_status(&session, wallet, &*lib, pool::status(&*lib).await.unwrap())
+                .await
+                .unwrap();
         assert_eq!(
             status.pending_shields[0].recipient.as_deref(),
             Some(to.as_str())
@@ -9115,9 +9126,10 @@ fn a_missing_shield_payment_recipient_never_falls_back_to_the_wallet() {
                 .await
                 .is_err()
         );
-        let status = pool::marked_status(&session, wallet, pool::status(&*lib).await.unwrap())
-            .await
-            .unwrap();
+        let status =
+            pool::marked_status(&session, wallet, &*lib, pool::status(&*lib).await.unwrap())
+                .await
+                .unwrap();
         assert!(status.pending_shields[0].recipient_unavailable);
         assert!(status.pending_shields[0].payment_plan.is_none());
         use super::unfinished_locks::LockKind;
@@ -9201,10 +9213,14 @@ fn a_payment_to_a_username_names_it_pending_settled_and_in_history() {
                     pool::status(&*lib).await.unwrap().pending_shields[0].recipient_user,
                     None
                 );
-                let status =
-                    pool::marked_status(&session, wallet, pool::status(&*lib).await.unwrap())
-                        .await
-                        .unwrap();
+                let status = pool::marked_status(
+                    &session,
+                    wallet,
+                    &*lib,
+                    pool::status(&*lib).await.unwrap(),
+                )
+                .await
+                .unwrap();
                 let pending = &status.pending_shields[0];
                 assert_eq!(pending.recipient.as_deref(), Some(to.as_str()));
                 assert_eq!(pending.recipient_user, named);

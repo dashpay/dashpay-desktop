@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installDeviceBridge, webDeviceInfo } from "../app/device";
-import type { ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendOutcome, ShieldOutcome, FundAmount, ShieldState } from "../api/generated/types";
+import type { PaidSince, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendOutcome, ShieldOutcome, FundAmount, ShieldState } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { handOverEstimate, keys, latestSyncRead, moveRefreshEndedAt, takenRead } from "../api/queries";
 import { QueryClient } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { bridgeEvents } from "../api/events";
 import type { AppEvent } from "../api/generated/commands";
 import { lockGeneration, resetWalletGate, seedLockStatus } from "../api/lockGate";
 import { fakeVault } from "../tools/testApi";
+import { namedElsewhere } from "../tools/grant";
 import { nextMillisecond } from "./testClock";
 import { moveThrough, moveView } from "./testNotes";
 import { forgetShieldMoves, shieldArrivals, shieldedRead, shieldSending } from "./arrivals";
@@ -763,6 +764,89 @@ describe("a move ends on Platform's confirmation; the balance refreshes after it
     stop();
   });
 
+});
+
+describe("finishing a payment whose recipient was paid again since", () => {
+  const SINCE = { madeAt: 1, count: 1, last: null, unnamed: false };
+  const payment = (duffs: number) => ({ duffs, since: SINCE, named: namedElsewhere({ head: "Finish this payment?", tail: "" }) });
+  const again = appError("shielded.paid_since");
+  /** The status read after a refusal, answered by the test. */
+  function rereads(api: object, paidSince: PaidSince = { ...SINCE, count: 2 }) {
+    let answer!: () => void;
+    const read = vi.fn(() => new Promise((resolve) => (answer = () => resolve({ pendingShields: [{ txid: "lock1", duffs: 1, paymentPlan: "plan2", paidSince }] }))));
+    Object.assign(api, { shieldedStatus: read });
+    return { read, answer: () => answer() };
+  }
+
+  it("a second Finish ends the review of the first, which sends nothing", async () => {
+    const { flow, calls } = setup();
+    const first = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+    const second = flow.resume("lock2", TO, "plan2", undefined, payment(2));
+    await first;
+    expect([flow.open, flow.step, flow.request]).toMatchObject([true, "confirm", { txid: "lock2" }]);
+    flow.decideFinish(true);
+    await second;
+    expect(calls).toEqual(["resume lock2 grant-1"]);
+  });
+
+  it("says that they were paid again only where that is known and a review had not said it", async () => {
+    for (const [reviewed, now, changed] of [
+      [SINCE, { ...SINCE, count: 2 }, true],
+      [SINCE, { ...SINCE, unnamed: true }, false],
+      [undefined, SINCE, false],
+    ] as const) {
+      const { flow, api } = setup();
+      api.resumeShield.mockRejectedValueOnce(again);
+      const reread = rereads(api, now);
+      const going = flow.resume("lock1", TO, "plan1", undefined, { ...payment(1), since: reviewed });
+      if (reviewed) flow.decideFinish(true);
+      await vi.waitFor(() => expect(reread.read).toHaveBeenCalled());
+      reread.answer();
+      await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan2", review: { changed, since: now } }));
+      flow.close();
+      await going;
+    }
+  });
+
+  it("claims nothing of a later payment while the status is read again, nor where it can't be", async () => {
+    for (const now of [{ paymentPlan: "plan1", paidSince: SINCE }, { paymentPlan: "plan2" }, undefined]) {
+      const { flow, api } = setup();
+      api.resumeShield.mockRejectedValueOnce(again);
+      let answer!: () => void;
+      const read = vi.fn(() => new Promise((resolve) => (answer = () => resolve({ pendingShields: now ? [{ txid: "lock1", duffs: 1, ...now }] : [] }))));
+      Object.assign(api, { shieldedStatus: read });
+      const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+      flow.decideFinish(true);
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      expect([flow.step, flow.error]).toEqual(["running", null]);
+      answer();
+      await going;
+      expect([flow.step, api.resumeShield.mock.calls.length]).toEqual(["refused", 1]);
+      expect(shieldedErrorText(flow.error, credits, duffs)).toBe("Couldn't check whether you paid them again. Try again.");
+    }
+  });
+
+  it("paid again after the review, it is shown again, unless the sheet was closed meanwhile", async () => {
+    for (const closed of [false, true]) {
+      const { flow, api, calls } = setup();
+      api.resumeShield.mockRejectedValueOnce(again);
+      const reread = rereads(api);
+      const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+      flow.decideFinish(true);
+      await vi.waitFor(() => expect(reread.read).toHaveBeenCalled());
+      if (closed) flow.close();
+      reread.answer();
+      if (closed) {
+        await going;
+        expect([flow.open, flow.step, calls]).toEqual([false, "form", []]);
+        continue;
+      }
+      await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan2", review: { changed: true, since: { count: 2 } } }));
+      flow.close();
+      await going;
+      expect([flow.open, calls]).toEqual([false, []]);
+    }
+  });
 });
 
 describe("the wallet's own finish of a lock (finishQuietly)", () => {

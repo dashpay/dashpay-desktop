@@ -10,7 +10,7 @@ export function ArrivalSeen({ walletId, error }: { walletId: string; error: unkn
   const txid = isAppError(error) && error.code === SHIELDED_CODES.earlierArrived && error.data?.kind === "txid" ? error.data.txid : null;
   useEffect(() => {
     if (txid === null) return;
-    // Not while another window or app covers it.
+    // Not while the page is hidden.
     const seen = () => {
       if (document.visibilityState !== "visible") return;
       document.removeEventListener("visibilitychange", seen);

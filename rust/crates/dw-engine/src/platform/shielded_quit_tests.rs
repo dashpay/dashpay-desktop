@@ -982,7 +982,23 @@ fn a_payments_note_is_known_by_the_journal_alone() {
         (app.engine).block_on(scan(&app.session, wallet, landed));
         let outputs: std::collections::HashSet<_> =
             ROUTES.iter().flat_map(|r| r.outputs()).collect();
-        assert_eq!(known(), outputs, "{landed:?}");
+        let known = known();
+        let notes: std::collections::HashSet<_> = known
+            .iter()
+            .flat_map(|(_, (cmxs, _))| cmxs.clone())
+            .collect();
+        assert_eq!(notes, outputs, "{landed:?}");
+        // Each of them by what it sent, also where several came at once.
+        let mut sends: Vec<_> = (known.into_iter())
+            .filter_map(|(id, (_, note))| note.map(|n| (id, n.recipient, n.value)))
+            .collect();
+        sends.sort_unstable();
+        let mut sent: Vec<_> = (ROUTES.iter().filter(|r| r.sent().is_some()))
+            .map(|r| (r.id(), r.counterparty(), r.amount()))
+            .collect();
+        sent.sort_unstable();
+        assert!(!sent.is_empty());
+        assert_eq!(sends, sent, "{landed:?}");
     }
 }
 

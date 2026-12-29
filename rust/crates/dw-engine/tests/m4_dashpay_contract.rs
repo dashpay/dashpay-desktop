@@ -1349,6 +1349,8 @@ fn error_codes_match_the_contract() {
             ShieldedError::EarlierUnconfirmed { txid: s() },
             ShieldedError::EarlierArrived { txid: s() },
             ShieldedError::EarlierUnchecked { txid: s() },
+            ShieldedError::PaidSince { txid: s() },
+            ShieldedError::PaidSinceUnread { txid: s() },
             ShieldedError::SpendPending,
             ShieldedError::SpendRefused,
             ShieldedError::MixingActive,

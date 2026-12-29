@@ -4713,6 +4713,11 @@ select.verbatim,
   justify-content: center;
 }
 
+/* A payment's day and time in the review before its Finish stay together. */
+.finish-when {
+  white-space: nowrap;
+}
+
 .pay-footer {
   display: flex;
   align-items: center;

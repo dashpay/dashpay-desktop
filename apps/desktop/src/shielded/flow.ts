@@ -8,7 +8,7 @@
 
 import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { isAppError, type Backend } from "../api/backend";
-import type { AuthGrant, GrantRequest, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
+import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
 import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES } from "../api/pending";
 import { RESCAN_TEXT } from "../app/rescan";
 import { platformOp } from "../dashpay/topup";
@@ -30,6 +30,17 @@ export type ShieldedApi = Pick<
   "shieldFromCore" | "resumeShield" | "shieldedSend" | "unshieldToCore" | "unshieldToPlatform" | "shieldedMove" | "shieldedMoveFinish" | "shieldedMoveDismiss" | "platformAddressesSync" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"
 > & Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">>;
 
+/** What the user sees before a payment is finished whose recipient was paid again since, or may have been. */
+export interface FinishReview {
+  /** What its recipient gets; `null` where that is not known. */
+  duffs: number | null;
+  since: PaidSince;
+  /** They were paid again after the last review; one with missing details may have gone elsewhere. */
+  changed: boolean;
+  /** What the approval's own step says of it. */
+  named: NamedRequest;
+}
+
 /** What a sheet is for: the moves, Pay's send from Shielded (`send`), and finishing a lock that was not
  * applied. `toPlatform` moves to the wallet's own Platform receive address. */
 export type ShieldedKind = "add" | "send" | "out" | "toPlatform" | "resume";
@@ -43,7 +54,7 @@ export type ShieldedRequest =
   /** `to`: the Dash address Pay sends to; without it, the wallet's next receive address (Transfer). */
   | { kind: "out"; credits: string; to?: string }
   | { kind: "toPlatform"; credits: string }
-  | { kind: "resume"; txid: string; recipient?: string; paymentPlan?: string; recipientName?: string };
+  | { kind: "resume"; txid: string; recipient?: string; paymentPlan?: string; recipientName?: string; amountDuffs?: number | null; review?: FinishReview };
 
 export type ShieldedStep = "form" | "confirm" | "running" | "done" | "refused";
 
@@ -471,6 +482,10 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return t("pay.earlier.arrivedAfterAll");
     case SHIELDED_CODES.earlierUnchecked:
       return t("pay.earlier.unchecked");
+    // Which of them came since is said by the review that follows, never by the refusal.
+    case SHIELDED_CODES.paidSince:
+    case SHIELDED_CODES.paidSinceUnread:
+      return t("pay.finish.unread");
     case SHIELDED_CODES.spendRefused:
       return t("transfer.shielded.error.spendRefused");
     case SHIELDED_CODES.storeClosed:
@@ -727,6 +742,7 @@ export class ShieldedFlow extends Model {
 
   /** Opens the sheet for `kind`: at a fresh form, or where a running or unseen call is. */
   begin(kind: ShieldedKind) {
+    this.decideFinish(false);
     this.open = true;
     if (this.refreshingInBackground) this.dismissedWhileRefreshing = false;
     if (!this.running && this.step !== "done" && this.step !== "refused") {
@@ -764,6 +780,7 @@ export class ShieldedFlow extends Model {
   /** Back to the form; Pay's form is the page's, so a send's sheet closes. */
   back() {
     if (this.running) return;
+    this.decideFinish(false);
     if (this.kind === "send") this.open = false;
     this.step = "form";
     this.error = null;
@@ -773,6 +790,7 @@ export class ShieldedFlow extends Model {
 
   /** Hides the sheet; a running call goes on and its result waits. A result seen is dropped. */
   close() {
+    this.decideFinish(false);
     const seen = this.open && this.displayStep !== "running" && !this.refreshingInBackground;
     if (this.open && this.refreshingInBackground) this.dismissedWhileRefreshing = true;
     this.open = false;
@@ -802,17 +820,56 @@ export class ShieldedFlow extends Model {
 
   /** Finishes the lock `txid` that was not applied: a grant of one duff (its one-time key), no confirm.
    * `recipientName`: the username a payment to `recipient` was sent to, which its result names. */
-  async resume(txid: string, recipient?: string, paymentPlan?: string, recipientName?: string): Promise<void> {
+  async resume(txid: string, recipient?: string, paymentPlan?: string, recipientName?: string, payment?: { duffs: number | null; since?: PaidSince; named: NamedRequest }): Promise<void> {
     if (!!recipient !== !!paymentPlan) return;
+    this.decideFinish(false);
     this.open = true;
     if (this.running) return this.changed();
-    this.kind = "resume";
-    this.step = "form";
-    this.result = null;
-    this.error = null;
-    this.request = { kind: "resume", txid, ...(recipient && paymentPlan && { recipient, paymentPlan, ...(recipientName && { recipientName }) }) };
-    this.changed();
-    await this.run({ maxDuffs: 1, maxCredits: "0" });
+    const reviewed = (duffs: number | null, since: PaidSince | undefined, changed: boolean) => since && { duffs, since, changed, named: payment!.named };
+    let [seen, plan] = [payment && reviewed(payment.duffs, payment.since, false), paymentPlan];
+    for (;;) {
+      this.kind = "resume";
+      this.step = seen ? "confirm" : "form";
+      this.result = null;
+      this.error = null;
+      this.request = { kind: "resume", txid, ...(recipient && plan && { recipient, paymentPlan: plan, ...(recipientName && { recipientName }), ...(payment && { amountDuffs: payment.duffs }), ...(seen && { review: seen }) }) };
+      this.changed();
+      if (seen && !(await new Promise<boolean>((decide) => (this.#decide = decide)))) return;
+      await this.run({ maxDuffs: 1, maxCredits: "0" });
+      const step = (): ShieldedStep => this.step;
+      if (!payment || step() !== "refused" || !isCode(this.error, SHIELDED_CODES.paidSince)) return;
+      // What came after the payment has changed: it is reviewed again. Until that is read nothing is said of it.
+      const [asked, refusal] = [this.request, this.error as object];
+      this.step = "running";
+      this.error = null;
+      this.changed();
+      const now = (await this.api.shieldedStatus?.(this.walletId).catch(() => null))?.pendingShields.find((p) => p.txid === txid);
+      if (this.request !== asked || step() !== "running") return;
+      if (!this.open || !now?.paidSince || !now.paymentPlan || now.paymentPlan === plan) {
+        this.step = this.open ? "refused" : "form";
+        if (this.open) this.error = { ...refusal, code: SHIELDED_CODES.paidSinceUnread };
+        return this.changed();
+      }
+      seen = reviewed(now.delivers ?? null, now.paidSince, !!seen && now.paidSince.count > seen.since.count);
+      plan = now.paymentPlan;
+    }
+  }
+
+  /** What the user decides at a Finish's review. */
+  #decide: ((go: boolean) => void) | null = null;
+
+  /** The review's "Finish payment", or its "Go back" (closing it is the same). */
+  decideFinish(go: boolean) {
+    const decide = this.#decide;
+    this.#decide = null;
+    if (!decide) return;
+    if (go && this.request?.kind === "resume" && this.request.review) this.grants.name(this.request.review.named);
+    if (!go) {
+      this.open = false;
+      this.step = "form";
+      this.changed();
+    }
+    decide(go);
   }
 
   /** A quiet finish running (`finishQuietly`): the user's own calls wait for it, nothing else shows it. */
@@ -908,7 +965,7 @@ export class ShieldedFlow extends Model {
     this.awaitingFinalProgress = false;
     this.changed();
     try {
-      const purpose = request.kind === "resume" && request.paymentPlan ? { kind: "shieldPayment" as const, maxDuffs: 1, plan: request.paymentPlan } : platformOp(grant);
+      const purpose = request.kind === "resume" && request.paymentPlan ? { kind: "shieldPayment" as const, maxDuffs: 1, plan: request.paymentPlan, ...(request.review && { handsOver: true }) } : platformOp(grant);
       const got = await this.grants.withGrant(purpose, this.walletId, async (g: AuthGrant) => {
         if (request.kind === "send" && request.tip) {
           await verifyTip(this.api, this.walletId, request.tip, request.to);

@@ -181,6 +181,8 @@ codes! {
         EarlierUnconfirmed = "shielded.earlier_unconfirmed",
         EarlierArrived = "shielded.earlier_arrived",
         EarlierUnchecked = "shielded.earlier_unchecked",
+        PaidSince = "shielded.paid_since",
+        PaidSinceUnread = "shielded.paid_since_unread",
         SpendPending = "shielded.spend_pending",
         SpendRefused = "shielded.spend_refused",
         MixingActive = "shielded.mixing_active",
@@ -255,6 +257,11 @@ impl From<ShieldedError> for AppError {
             S::EarlierArrived { txid } => {
                 (ShieldedCode::EarlierArrived, Some(ErrorData::Txid { txid }))
             }
+            S::PaidSince { txid } => (ShieldedCode::PaidSince, Some(ErrorData::Txid { txid })),
+            S::PaidSinceUnread { txid } => (
+                ShieldedCode::PaidSinceUnread,
+                Some(ErrorData::Txid { txid }),
+            ),
             S::EarlierUnchecked { txid } => (
                 ShieldedCode::EarlierUnchecked,
                 Some(ErrorData::Txid { txid }),

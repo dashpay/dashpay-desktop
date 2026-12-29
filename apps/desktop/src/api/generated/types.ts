@@ -2618,6 +2618,16 @@ export type KeyTypeName = "ecdsaSecp256k1" | "bls12381" | "ecdsaHash160" | "bip1
  */
 export type LabelsCode = "labels.invalid_address" | "labels.duplicate_address" | "labels.own_address" | "labels.entry_not_found" | "labels.receive_entry_not_deletable";
 
+export type LaterPayment = {
+/**
+ * `null` where the wallet has no record of its amount.
+ */
+duffs: number | null,
+/**
+ * UNIX seconds.
+ */
+at: number, };
+
 /**
  * What the renderer needs to know before its first query.
  */
@@ -3481,6 +3491,24 @@ txid: string, vout: number, };
 export type OwnerKeySource = { "kind": "keychain", index: number, } | { "kind": "attached" };
 
 /**
+ * What this device paid a payment's recipient after it.
+ */
+export type PaidSince = {
+/**
+ * When the first payment was made (UNIX seconds).
+ */
+madeAt: number, count: number,
+/**
+ * The last of them; `null` where none is known.
+ */
+last: LaterPayment | null,
+/**
+ * The details of another payment are missing. It may have gone to them
+ * too.
+ */
+unnamed: boolean, };
+
+/**
  * What `device_paste_hint` knows without reading the pasteboard.
  */
 export type PasteHint = {
@@ -3682,7 +3710,13 @@ used?: boolean,
  * What the user last said of a `used` one: its recipient can be paid
  * again. It settles nothing.
  */
-said?: PaymentAnswer, };
+said?: PaymentAnswer,
+/**
+ * `recipient` was paid again after it, or may have been: its Finish shows
+ * that first and always needs an approval, which `paymentPlan` ties to
+ * those payments.
+ */
+paidSince?: PaidSince, };
 
 /**
  * A top-up lock of the wallet that Platform has not taken yet.
@@ -5390,7 +5424,12 @@ txid: string, state: ShieldState,
 /**
  * Broadcast evidence while the transfer is pending.
  */
-pendingDispatch?: PendingDispatch, };
+pendingDispatch?: PendingDispatch,
+/**
+ * Nothing was sent, and the approval was not used: its Dash had been used
+ * before (`state` says what that showed).
+ */
+usedBefore?: boolean, };
 
 /**
  * Who a payment to a Shielded address pays, as Send
@@ -5504,7 +5543,7 @@ export type ShieldedCheckName = "poolActive" | "featureOn" | "denomination" | "b
 
 export type ShieldedCheckState = { check: ShieldedCheckName, ready: boolean, };
 
-export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.earlier_open" | "shielded.earlier_unconfirmed" | "shielded.earlier_arrived" | "shielded.earlier_unchecked" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
+export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.earlier_open" | "shielded.earlier_unconfirmed" | "shielded.earlier_arrived" | "shielded.earlier_unchecked" | "shielded.paid_since" | "shielded.paid_since_unread" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
 
 export type ShieldedDirection = "in" | "out" | "selfTransfer";
 
