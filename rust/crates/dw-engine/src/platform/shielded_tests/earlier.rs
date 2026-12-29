@@ -3147,12 +3147,11 @@ fn an_arrival_listed_first_hides_no_doubt() {
     let fx = Fixture::new(0);
     let lib = real_rows(&fx);
     let two = [0; 2].map(|_| unanswered(&fx, &lib, false, SpentRead::Unspent));
-    let used = |at| {
-        let read = SpentRead::Consumed;
+    let reads = |at, read| {
         lib.spent_reads.lock().unwrap().insert(at, read);
     };
     let [first, next] = two;
-    used(first);
+    reads(first, SpentRead::Consumed);
     assert_eq!(answer(&fx, &lib, first, false), Ok(PaymentArrival::Said));
     // Its note is linked to it.
     let (scope, key) = (
@@ -3165,12 +3164,12 @@ fn an_arrival_listed_first_hides_no_doubt() {
     let arrived = (first.txid, EarlierState::Arrived);
     let warns = [arrived, (next.txid, EarlierState::Warn)];
     assert_eq!(standing(&fx, &lib, false), warns);
-    used(next);
+    reads(next, SpentRead::Unread);
     for at in two {
         untell(&fx, at);
     }
     assert_eq!(tells(&fx), []);
-    let asks = [arrived, (next.txid, EarlierState::Unconfirmed)];
+    let asks = [arrived, (next.txid, EarlierState::Unchecked)];
     assert_eq!(standing(&fx, &lib, false), asks);
     assert_eq!(tells(&fx), [next.txid]);
 }
