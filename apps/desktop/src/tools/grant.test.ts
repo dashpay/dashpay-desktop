@@ -376,6 +376,19 @@ describe("a hand-over of a username or tokens", () => {
     expect(await grants.obtainQuietly({ ...FEE, handsOver: true }, WALLET_A)).toBeNull();
   });
 
+  it("asks for finishing a payment whose recipient was paid again since, and only for that", async () => {
+    const FINISH = { kind: "shieldPayment", maxDuffs: 1, plan: "p" } as const;
+    const { api, calls } = fakeVault();
+    api.paymentAuthentication.mockResolvedValue(false);
+    const grants = new GrantModel(api);
+    expect(await grants.obtain(FINISH, WALLET_A)).not.toBeNull();
+    const asked = grants.obtain({ ...FINISH, handsOver: true }, WALLET_A);
+    await until(() => grants.pending !== null);
+    expect(await grants.submit("pw")).toBe(true);
+    expect(await asked).not.toBeNull();
+    expect(calls.authorize.map((c) => c.purpose)).toEqual([FINISH, FINISH]);
+  });
+
   it("the same fee for anything else still takes the short path", async () => {
     const { api, calls } = fakeVault();
     api.paymentAuthentication.mockResolvedValue(false);

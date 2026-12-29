@@ -203,7 +203,7 @@ async function visibleFinish(p: PendingTransfer, shielded: ShieldedFlow, fund: P
   if (flow.running) return null;
   // Pressed on a row of another sheet (a balance's, Home's): the request names that row's transfer.
   flow.grants.name(namedElsewhere(said));
-  if (kind === "shielded") await shielded.resume(txid, p.recipient ?? undefined, p.paymentPlan ?? undefined, recipientName(p));
+  if (kind === "shielded") await shielded.resume(txid, p.recipient ?? undefined, p.paymentPlan ?? undefined, recipientName(p), { duffs: amountNamed(p) ?? null, since: p.paidSince, named: namedElsewhere(said) });
   else await fund.resume(txid);
   if (flow.step === "refused") return { kind: "refused", error: flow.error, ran: true };
   if (flow.step !== "done") return null;
@@ -220,6 +220,8 @@ export function useFinishPayment(walletId: string, network: NetworkInfo) {
   const keyless = useKeyless(walletId);
   const of = (txid: string) => transfers.find((p) => p.kind === "shielded" && p.txid === txid);
   return {
+    /** Its Finish first shows that the recipient was paid again since, and pays the address `to`. */
+    reviews: (txid: string, to: string | null) => !!of(txid)?.paidSince && of(txid)?.recipient === to,
     why: (txid: string) => (of(txid) ? finishWhy("shielded", shielded, fund, syncing, keyless) : t("pay.earlier.checking")),
     run: (txid: string) => {
       const p = of(txid);

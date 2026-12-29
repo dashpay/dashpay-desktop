@@ -442,13 +442,16 @@ export function resultTakesFocus(at: Element | null, panel: Element, placed: Ele
   return !at || at === at.ownerDocument.body || at === panel || !at.isConnected || at === placed;
 }
 
-/** Focuses where the sheet starts (`focusTarget`) and remembers it as the sheet's own placement. */
+/** Focuses where the sheet starts (`focusTarget`) and remembers it as the sheet's own placement. `data-autofocus="top"`
+ * leaves a sheet too long for the screen at its top, for one whose first lines have to be read. */
 export function placeFocus(panel: HTMLElement, placed: { current: Element | null }) {
   // iOS types only into a field focused while a tap is handled (app/userGesture.ts): a sheet that
   // opened by itself (a background step's grant) starts on the dialog, and the field waits for a tap.
   // A field typed on the app's own keypad (`inputmode="none"`) takes no keys from iOS: it is focused.
   placed.current = scriptFocus(focusTarget(panel), panel, device.info.os);
-  (placed.current as HTMLElement).focus();
+  const at = placed.current as HTMLElement;
+  if (at.dataset?.autofocus === "top") at.focus({ preventScroll: true });
+  else at.focus();
 }
 
 /** Focus moved to `target`: anywhere else in this sheet than where the sheet put it, the user moved it. */

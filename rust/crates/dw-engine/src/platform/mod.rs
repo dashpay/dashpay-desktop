@@ -249,14 +249,14 @@ pub use registration::{
     ShieldedReadiness,
 };
 pub use shielded::{
-    EarlierPayment, EarlierState, HeldSpend, MixedShieldQuote, PaymentAnswer, PaymentArrival,
-    PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome, ShieldPayee, ShieldQuote,
-    ShieldRepairCost, ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind,
-    ShieldedActivityStatus, ShieldedAddress, ShieldedDirection, ShieldedInvoice,
-    ShieldedPendingReason, ShieldedRefusal, ShieldedScanProgress, ShieldedSendOptions,
-    ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus,
-    ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait, StuckShieldFunding, UnrecordedSpend,
-    UnresolvedSpend, UnshieldToPlatformOutcome,
+    EarlierPayment, EarlierState, FinishReview, HeldSpend, LaterPayment, MixedShieldQuote,
+    PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
+    ShieldOutcome, ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount,
+    ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress,
+    ShieldedDirection, ShieldedInvoice, ShieldedPendingReason, ShieldedRefusal,
+    ShieldedScanProgress, ShieldedSendOptions, ShieldedSpendOutcome, ShieldedSpendQuote,
+    ShieldedSpendState, ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait,
+    StuckShieldFunding, UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
 };
 pub use shielded_move::{
     MAX_TRANSITIONS, MAX_TRANSITIONS_OWN_KEY, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveState,
