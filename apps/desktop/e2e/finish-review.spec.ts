@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { seedEarlier, sendAgain } from "./earlierPayment";
 import { FIRST, openReview, seedFinish, type FinishWorld } from "./finishReview";
-import { authorize, fixtureUrl, fontsReady } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, openTransfer } from "./helpers";
 
 // Finishing a payment whose recipient was paid again since can pay them twice: it is shown first, it always asks for an
 // approval, and nothing but the review's own button finishes it.
@@ -212,4 +212,117 @@ test("Send's warning offers no Finish of a payment to the username's former addr
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("earlier-warning-text")).toContainText("Your earlier payment of 0.50 tDASH to @mallory may still go through.");
   await expect(page.getByTestId("earlier-warning-finish")).toHaveCount(0);
+});
+
+const receives = (page: Page) => page.getByTestId("finish-receives");
+const FORMER = "tdash1z" + "r".repeat(76);
+
+for (const [says, world, text] of [
+  ["another address", { moved: true }, "@mallory receives at another address now. This payment still goes to the earlier one:"],
+  ["no Shielded address any more", { now: "nowhere" }, "@mallory no longer receives in Shielded. This payment still goes to the earlier address:"],
+  ["an address that can't be read", { now: "unread" }, "Couldn't check whether @mallory still receives at this address."],
+] as const)
+  test(`${says}: Finish says so with the whole address, and asks for an approval also while payments need none`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", "light"));
+    await page.getByTestId("toolbar").waitFor();
+    await page.evaluate(() => {
+      const w = window.__dwFixture!.world;
+      w.paymentAuth = false;
+      w.signingUntil = Date.now() + 5 * 60_000;
+    });
+    await seedFinish(page, { ...world, alone: true });
+    const address = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields[0].recipient!);
+    await fontsReady(page);
+    await openReview(page);
+    await expect(receives(page)).toHaveText(text);
+    await expect(page.getByTestId("finish-address")).toHaveText(address);
+    await expect(page.getByTestId("finish-first")).toHaveText("This payment0.50 tDASH");
+    await expect(lead(page)).toHaveCount(0);
+    await expect(page.getByTestId("finish-last")).toHaveCount(0);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expect(page.getByTestId("finish-back")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(receives(page)).toHaveCount(0);
+    expect(await resumed(page)).toBe(0);
+    await openReview(page);
+    await page.getByTestId("finish-go").click();
+    await expect(page.locator("input[type=password]")).toBeVisible();
+    expect(await resumed(page)).toBe(0);
+    await page.locator("input[type=password]").fill("demo");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => resumed(page)).toBe(1);
+  });
+
+test("another address and later payments are said in one review", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { count: 5, moved: true });
+  await openReview(page);
+  await expect(receives(page)).toContainText("another address now");
+  await expect(page.getByTestId("finish-address")).toHaveText(FORMER);
+  await expect(lead(page)).toContainText("You paid @mallory 5 more times after this payment.");
+  await authorize(page, page.getByTestId("finish-go"));
+  await expect.poll(() => resumed(page)).toBe(1);
+  await expect(page.getByTestId("shielded-done")).toBeVisible();
+});
+
+test("the address they still receive at asks nothing new", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { alone: true });
+  await authorize(page, page.getByTestId("pending-checking-action"));
+  await expect.poll(() => resumed(page)).toBe(1);
+  await expect(page.getByTestId("finish-back")).toHaveCount(0);
+});
+
+test("the button is busy while the address is looked up, and an answer after 5 seconds or once Home is left is dropped", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { alone: true });
+  const button = page.getByTestId("pending-checking-action");
+  const hold = () => page.evaluate(() => void ((window as unknown as { free: () => void }).free = window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true)));
+  const free = () => page.evaluate(() => (window as unknown as { free: () => void }).free());
+  await hold();
+  await button.click();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await expect(button).toBeDisabled();
+  await page.getByTestId("sidebar-activity").click();
+  await free();
+  await page.getByTestId("sidebar-home").click();
+  await expect(button).toBeEnabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await hold();
+  await button.click();
+  await expect(receives(page)).toHaveText("Couldn't check whether @mallory still receives at this address.", { timeout: 8_000 });
+  await free();
+  await expect(receives(page)).toContainText("Couldn't check");
+  expect(await resumed(page)).toBe(0);
+});
+
+test("the keyboard is back on the button after the review of a former address", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { alone: true, moved: true });
+  const button = page.getByTestId("pending-checking-action");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("finish-back")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(receives(page)).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
+test("a transfer opened while the address is looked up takes its place", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { alone: true, moved: true });
+  await page.evaluate(() => void ((window as unknown as { free: () => void }).free = window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true)));
+  await page.getByTestId("pending-checking-action").click();
+  await expect(page.getByTestId("pending-checking-action")).toHaveAttribute("aria-busy", "true");
+  await openTransfer(page, "coreToPlatform");
+  await page.evaluate(() => (window as unknown as { free: () => void }).free());
+  await expect(page.getByTestId("transfer-amount")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("finish-back")).toHaveCount(0);
+  expect(await resumed(page)).toBe(0);
 });

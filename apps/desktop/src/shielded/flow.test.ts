@@ -849,6 +849,96 @@ describe("finishing a payment whose recipient was paid again since", () => {
   });
 });
 
+describe("where a payment's recipient receives now (lookUp)", () => {
+  const MALLORY = { identity: "id-mallory", username: "mallory" };
+  const published = (shielded: string | null) => ({ revision: "1", core: "yCore", platform: null, shielded });
+  function world(tips: () => Promise<unknown>) {
+    const made = setup();
+    const read = vi.fn(tips);
+    Object.assign(made.api, { dashpayTipAddresses: read });
+    return { ...made, read };
+  }
+
+  it("says whether they still receive at the payment's address", async () => {
+    for (const [tips, says] of [
+      [async () => published(TO), "same"],
+      [async () => published("tdash1zother"), "another"],
+      [async () => published(null), "nowhere"],
+      [async () => Promise.reject(appError("platform.unavailable")), "unread"],
+    ] as const) {
+      const { flow, read } = world(tips);
+      const looking = flow.lookUp("lock1", MALLORY, TO);
+      expect(flow.looking).toBe("lock1");
+      expect(await looking).toBe(says);
+      expect([flow.looking, flow.open, read.mock.calls]).toEqual([null, false, [[WALLET_A, "id-mallory", "mallory"]]]);
+    }
+  });
+
+  it("waits 5 seconds at most", async () => {
+    vi.useFakeTimers();
+    try {
+      const { flow } = world(() => new Promise(() => undefined));
+      const said = vi.fn();
+      void flow.lookUp("lock1", MALLORY, TO).then(said);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect([flow.looking, said.mock.calls]).toEqual(["lock1", []]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([flow.looking, said.mock.calls]).toEqual([null, [["unread"]]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the answer once nobody waits for it, or the flow is used for something else", async () => {
+    for (const leave of [(f: ShieldedFlow) => f.stopLooking(), (f: ShieldedFlow) => f.close(), (f: ShieldedFlow) => f.begin("add"), (f: ShieldedFlow) => void f.lookUp("lock2", MALLORY, TO)]) {
+      let answer!: (tips: unknown) => void;
+      const { flow } = world(() => new Promise((resolve) => (answer = resolve)));
+      const looking = flow.lookUp("lock1", MALLORY, TO);
+      const answered = answer;
+      leave(flow);
+      answered(published("tdash1zother"));
+      expect(await looking).toBe("dropped");
+      expect(flow.looking).not.toBe("lock1");
+      flow.stopLooking();
+    }
+  });
+
+  it("another address is reviewed and approved also with nothing paid since, and a later one is said in the same review", async () => {
+    const { flow, api, read } = world(async () => published(null));
+    const named = namedElsewhere({ head: "Finish this payment?", tail: "" });
+    const since = { madeAt: 1, count: 1, last: null, unnamed: false };
+    api.resumeShield.mockRejectedValueOnce(appError("shielded.paid_since", { kind: "finishReview", txid: "lock1", delivers: 1, paidSince: since, paymentPlan: "plan2" }));
+    const going = flow.resume("lock1", TO, "plan1", "@mallory", { duffs: 1, user: MALLORY, receives: "another", named });
+    expect([flow.step, flow.request]).toMatchObject(["confirm", { recipient: TO, review: { since: null, receives: "another", changed: false } }]);
+    expect([api.resumeShield.mock.calls, read.mock.calls]).toEqual([[], []]);
+    flow.decideFinish(true);
+    // Where they receive is looked up again with it.
+    await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan2", review: { since, receives: "nowhere", changed: false } }));
+    flow.decideFinish(true);
+    await going;
+    expect([flow.step, api.resumeShield.mock.calls.length, read.mock.calls.length]).toEqual(["done", 2, 1]);
+  });
+
+  it("a refusal with nothing paid since any more is reviewed again where they receive somewhere else, and only approved again where they don't", async () => {
+    for (const elsewhere of [true, false]) {
+      const { flow, api, read } = world(async () => published(elsewhere ? null : TO));
+      const named = namedElsewhere({ head: "Finish this payment?", tail: "" });
+      api.resumeShield.mockRejectedValueOnce(appError("shielded.paid_since", { kind: "finishReview", txid: "lock1", delivers: 1, paidSince: null, paymentPlan: "plan2" }));
+      const going = flow.resume("lock1", TO, "plan1", "@mallory", { duffs: 1, user: MALLORY, since: { madeAt: 1, count: 1, last: null, unnamed: false }, receives: "another", named });
+      flow.decideFinish(true);
+      if (elsewhere) {
+        await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan2", review: { since: null, receives: "nowhere", changed: false } }));
+        expect(api.resumeShield).toHaveBeenCalledTimes(1);
+        flow.decideFinish(true);
+      }
+      await going;
+      expect([flow.step, api.resumeShield.mock.calls.length, read.mock.calls.length]).toEqual(["done", 2, 1]);
+      expect(flow.request).toMatchObject({ paymentPlan: "plan2" });
+      expect(flow.request?.kind === "resume" && !!flow.request.review).toBe(elsewhere);
+    }
+  });
+});
+
 describe("the wallet's own finish of a lock (finishQuietly)", () => {
   it("applies the lock with no sheet, no prompt and no unseen result", async () => {
     const { flow, calls } = setup();

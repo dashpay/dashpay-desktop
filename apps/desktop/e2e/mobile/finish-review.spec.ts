@@ -39,23 +39,26 @@ test("the review is whole at 360 wide and text size 1.3 in every long language, 
   await expect(page.getByTestId("shielded-done")).toBeVisible();
 });
 
-test("a review longer than the screen opens at its top: the address and what was paid to it are read first", async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 640 });
-  await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");
-  for (const lang of ["en", "de", "fr", "ru"]) {
-    await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
-    await expect(page.locator("html")).toHaveAttribute("lang", lang);
-    await seedFinish(page, { count: 2, user: false, unnamed: true });
-    await openReview(page);
-    await settle(page);
-    await expect(page.getByTestId("finish-address")).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId("finish-lead")).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId("finish-back")).toBeFocused();
-    await page.getByTestId("finish-back").tap();
-    await expect(page.getByTestId("finish-lead")).toHaveCount(0);
-    await settle(page);
-  }
-});
+for (const [what, world, first] of [
+  ["the address and what was paid to it", { count: 2, user: false, unnamed: true }, ["finish-address", "finish-lead"]],
+  ["where they receive now and the address it goes to", { count: 5, moved: true, unnamed: true }, ["finish-receives", "finish-address"]],
+] as const)
+  test(`a review longer than the screen opens at its top: ${what} are read first`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");
+    for (const lang of ["en", "de", "fr", "ru"]) {
+      await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await seedFinish(page, world);
+      await openReview(page);
+      await settle(page);
+      for (const id of first) await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("finish-back")).toBeFocused();
+      await page.getByTestId("finish-back").tap();
+      await expect(page.getByTestId("finish-lead")).toHaveCount(0);
+      await settle(page);
+    }
+  });
 
 test("Send's warning keeps its three buttons apart and in reach at 360 wide and text size 1.3", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
@@ -72,4 +75,33 @@ test("Send's warning keeps its three buttons apart and in reach at 360 wide and 
   }
   await page.getByTestId("earlier-warning-finish").tap();
   await expect(page.getByTestId("finish-lead")).toContainText("You paid @mallory again after this payment.");
+});
+
+test("the review of a former address is whole at 360 wide and text size 1.3 in every long language", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");
+  await seedFinish(page, { count: 5, moved: true, unnamed: true });
+  await openReview(page);
+  for (const lang of ["de", "fr", "ru", "en"]) {
+    await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await settle(page);
+    for (const id of ["finish-receives", "finish-address", "finish-first", "finish-last", "finish-back", "finish-go"]) {
+      await page.getByTestId(id).scrollIntoViewIfNeeded();
+      await expect(page.getByTestId(id)).toBeInViewport({ ratio: 0.99 });
+    }
+    expect(await page.getByTestId("finish-address").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("the button keeps its place and size while the address is looked up", async ({ page }) => {
+  await openPhone(page, "dashpay-registered", "light");
+  await seedFinish(page, { alone: true });
+  await settle(page);
+  const button = page.getByTestId("pending-checking-action");
+  const before = await button.boundingBox();
+  await page.evaluate(() => void window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true));
+  await button.tap();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  expect(await button.boundingBox()).toEqual(before);
 });

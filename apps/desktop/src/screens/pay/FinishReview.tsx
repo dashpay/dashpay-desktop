@@ -10,15 +10,16 @@ import { formatLocale, useT } from "../../i18n";
 import type { ShieldedFlow } from "../../shielded/flow";
 
 /** Before a payment is finished whose recipient was paid again since, or may have been: both payments, and that
- * finishing the first can pay them twice. One to an address alone says which. */
+ * finishing the first can pay them twice. One to an address alone says which; one to a username that may receive somewhere
+ * else now says the address it still goes to. */
 export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: NetworkInfo }) {
   const t = useT();
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const request = flow.request?.kind === "resume" ? flow.request : null;
   if (!request?.review) return null;
-  const { duffs, since, changed } = request.review;
-  const { count, last, unnamed } = since;
+  const { duffs, since, receives, changed } = request.review;
+  const { madeAt, count, last, unnamed } = since ?? { madeAt: null, count: 0, last: null, unnamed: false };
   const name = request.recipientName ? <bdi className="verbatim" dir="ltr">{request.recipientName}</bdi> : null;
   const missing = name ? t.rich("pay.finish.unnamedUser", { name }) : t("pay.finish.unnamed");
   const lead = (): ReactNode => {
@@ -29,9 +30,11 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
   // Two amounts that would read alike and are not are both said whole.
   const alike = duffs !== null && last?.duffs != null && last.duffs !== duffs && shown.brief(last.duffs) === shown.brief(duffs);
   const amount = (d: number) => (discreet ? shown.masked() : alike ? shown.withUnit(d) : shown.briefWithUnit(d));
-  const row = (d: number | null, at: number): ReactNode => {
+  const row = (d: number | null, at: number | null): ReactNode => {
+    const what = d === null ? null : <bdi dir="ltr">{amount(d)}</bdi>;
+    if (at === null) return what;
     const when = <span className="finish-when">{detailDate(new Date(at * 1000), formatLocale(undefined))}</span>;
-    return d === null ? when : t.rich("pay.finish.amountWhen", { amount: <bdi dir="ltr">{amount(d)}</bdi>, when });
+    return what ? t.rich("pay.finish.amountWhen", { amount: what, when }) : when;
   };
   return (
     <>
@@ -40,23 +43,32 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
           {t("pay.finish.changed")}
         </p>
       )}
-      {!name && request.recipient && (
+      {receives && request.recipient && (
+        <p className="sheet-text" data-testid="finish-receives">
+          {t.rich(`pay.finish.receives.${receives}`, { name })}
+        </p>
+      )}
+      {(receives || !name) && request.recipient && (
         <p className="sheet-text finish-address">
           <AddressLine address={request.recipient} testId="finish-address" mono whole />
         </p>
       )}
-      <p className="sheet-text" data-testid="finish-lead">
-        {lead()}
-      </p>
+      {since && (
+        <p className="sheet-text" data-testid="finish-lead">
+          {lead()}
+        </p>
+      )}
       {count > 0 && unnamed && (
         <p className="sheet-text" data-testid="finish-unnamed">
           {missing}
         </p>
       )}
       <dl className="detail-list">
-        <DetailRow label={t("pay.finish.row.first")} testId="finish-first">
-          {row(duffs, since.madeAt)}
-        </DetailRow>
+        {(since || duffs !== null) && (
+          <DetailRow label={t("pay.finish.row.first")} testId="finish-first">
+            {row(duffs, madeAt)}
+          </DetailRow>
+        )}
         {last && (
           <DetailRow label={t(count > 1 ? "pay.finish.row.last" : "pay.finish.row.again")} testId="finish-last">
             {row(last.duffs, last.at)}

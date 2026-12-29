@@ -256,6 +256,12 @@ export const pay = {
     unnamed: "The details of another payment are missing. It may have gone to this address too.",
     /** The same where the payment is to a username: whom the other one went to is not known. */
     unnamedUser: "The details of another payment are missing. It may have gone to {name} too.",
+    /** Above the whole address it goes to. `{name}` is a username. */
+    receives: {
+      another: "{name} receives at another address now. This payment still goes to the earlier one:",
+      nowhere: "{name} no longer receives in Shielded. This payment still goes to the earlier address:",
+      unread: "Couldn't check whether {name} still receives at this address.",
+    },
     /** The payments' rows; `last`: the last of several. */
     row: { first: "This payment", again: "Paid again", last: "Last payment" },
     /** A row's value; `when`: a day with its time. */
