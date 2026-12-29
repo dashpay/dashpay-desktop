@@ -922,10 +922,12 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
   const wait = useShieldedWait(walletId, identityOnly);
+  const coreGapParts = useCoreGap(walletId, network, core?.availableDuffs ?? null);
+  const elsewhere = useDashElsewhere(walletId, network, core?.availableDuffs ?? null);
   const pay: PayWithInputs = {
     identityOnly,
     core,
-    coreMixed: false,
+    coreMixedDuffs: elsewhere?.mixedDuffs,
     platformDuffs,
     platform,
     shieldedDuffs: wait.balance,
@@ -941,10 +943,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   };
   // A balance reads as everywhere else on the device (a phone's two decimals); what a source needs stays exact.
   const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: wait.balance };
-  const coreGapParts = useCoreGap(walletId, network, core?.availableDuffs ?? null);
-  const elsewhere = useDashElsewhere(walletId, network, core?.availableDuffs ?? null);
   const coreGap = coreGapParts ? coreGapParts.map((p) => p.text).join(t("home.core.separator")) : null;
-  pay.coreMixed = elsewhere?.mixed ?? coreGapParts?.some((p) => p.kind === "denominated") ?? false;
   const brief = (r: PaySourceRow): PaySourceRow => {
     const said = r.source === "core" && coreGap ? { ...r, detail: coreGap } : r;
     return said.balance === null || held[said.source] === null ? said : { ...said, balance: `${shown.brief(held[said.source]!)} ${shown.name}` };

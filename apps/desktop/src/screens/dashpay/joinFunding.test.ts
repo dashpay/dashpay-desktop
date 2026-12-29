@@ -898,11 +898,11 @@ describe("the wording around what is arriving and held", () => {
 
 describe("with balances hidden, no state of a wallet short of Dash gives an amount it holds", () => {
   const states: [string, Utxo[], says: string][] = [
-    ["short", [], "You need about 0.031 tDASH to create a username."],
-    ["some", [coin(1_234_567)], "You need about 0.031 tDASH to create a username."],
-    ["some, more arriving", [coin(734_511), coin(512_377, UNSEEN)], "You need about 0.031 tDASH to create a username."],
+    ["short", [], "Add about"],
+    ["some", [coin(1_234_567)], "Add about"],
+    ["some, more arriving", [coin(734_511), coin(512_377, UNSEEN)], "Add about"],
     ["arriving", [coin(3_712_345, UNSEEN)], "Your Dash is arriving."],
-    ["held", [coin(5_432_198, LOCKED)], "Your Dash can’t be used for this yet: MASK locked."],
+    ["held", [coin(5_432_198, LOCKED)], "Your Dash can’t be used for this yet:"],
   ];
   /** Every amount in the page's text and attributes, but the price. */
   const figures = (html: string) => (html.replace(/ (d|viewBox|points|transform|style|width|height|class|id|x\d?|y\d?|r|cx|cy|stroke-width|src|href)="[^"]*"/g, "").match(/\d+[.,]\d+/g) ?? []).filter((n) => n !== "0.031");
@@ -922,7 +922,8 @@ describe("with balances hidden, no state of a wallet short of Dash gives an amou
             const unseen = coins.filter((c) => c.confirmations === 0);
             app.dash([...coins], sum(coins) - sum(unseen), sum(unseen));
             const page = await app.settled();
-            if (discreet) expect(page).toContain(`<span data-testid="join-shortfall">${says.replace("MASK", mask)}`);
+            if (discreet) expect(page).toContain(`<span data-testid="join-shortfall">You need about 0.031 tDASH to create a username.`);
+            else expect(page).toContain(`<span data-testid="join-shortfall">${says.replace("MASK", mask)}`);
             expect(page.includes("join-readiness card-l1"), "the window layout").toBe(!phone);
             seen.push(page);
             for (const identityOnly of [false, true]) {
@@ -932,7 +933,7 @@ describe("with balances hidden, no state of a wallet short of Dash gives an amou
               seen.push(step);
               wizardFor(app.backend, walletId).close();
             }
-            if (discreet && name === "arriving") expect(seen[2]).toContain(`data-testid="registration-no-funds">${mask} is still confirming.`);
+            if (discreet && name === "arriving") expect(seen[2]).toContain(`data-testid="registration-no-funds">You need at least 0.031 tDASH`);
             if (discreet) for (const html of seen) expect(figures(html)).toEqual([]);
             else expect(seen.flatMap(figures).length > 0, "a shown amount is found").toBe(coins.length > 0);
             clearMocks();

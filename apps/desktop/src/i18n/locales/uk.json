@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Тут недостатньо. Потрібно щонайменше {amount}.",
   "dashpay.registration.payWith.syncing": "Ваш екранований баланс ще синхронізується.",
   "dashpay.registration.payWith.title": "Звідки",
-  "dashpay.registration.payWith.unmixed": "Ім’я користувача можна оплатити лише незмішаними Dash. Відправте змішані Dash із розділу «Змішані» на адресу в цьому гаманці або створіть ім’я користувача в окремому гаманці, до якого ви їх відправите.",
   "dashpay.registration.payWith.unsettled": "Попередній екранований платіж ще перевіряється. Спробуйте ще раз, коли це з’ясується.",
   "dashpay.registration.privacy.advanced": "Додатково",
   "dashpay.registration.privacy.coreNote": "Кошти можна буде відстежити до вашого імені користувача",

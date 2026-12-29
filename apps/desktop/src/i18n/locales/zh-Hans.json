@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "此处余额不足。至少需要 {amount}。",
   "dashpay.registration.payWith.syncing": "您的屏蔽余额仍在同步中。",
   "dashpay.registration.payWith.title": "付款来源",
-  "dashpay.registration.payWith.unmixed": "只有未混币的 Dash 可以支付用户名费用。请将已混币的 Dash 从“已混币”发送到本钱包中的地址，或者发送到另一个单独的钱包，并在那个钱包中创建用户名。",
   "dashpay.registration.payWith.unsettled": "先前一笔屏蔽付款仍在检查中。请在其结清后重试。",
   "dashpay.registration.privacy.advanced": "高级",
   "dashpay.registration.privacy.coreNote": "资金将可追溯到您的用户名",

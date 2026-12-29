@@ -669,8 +669,8 @@ export interface DashElsewhere {
   arriving: number;
   /** Everything Home counts and the funding leaves out, as `useCoreGapText` names it. */
   held: { duffs: number; text: string } | null;
-  /** Ordinary-address CoinJoin denominations are present in the gap. */
-  mixed?: boolean;
+  /** Fully mixed funds that the Mixed payment route can move to an own address. */
+  mixedDuffs?: number;
 }
 
 /** What a wallet with no balance that can pay is told: to add Dash, that what is arriving will do,
@@ -718,12 +718,10 @@ export function shieldedFunds(readiness: ShieldedReadiness | null, hold: Shielde
 
 /** The Join page's line. Discreet mode shows the price alone. */
 export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, available: number, elsewhere: DashElsewhere): Shortfall {
-  if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
-  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) {
-    return { kind: "held", text: elsewhere.mixed ? JOIN_COPY.shortfallMixed : JOIN_COPY.shortfallHeld(elsewhere.held.text) };
-  }
-  if (elsewhere.mixed) return { kind: "add", text: JOIN_COPY.shortfallMixed };
   if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(i.amount(roundedCost(costDuffs))) };
+  if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
+  if (available + (elsewhere.mixedDuffs ?? 0) >= costDuffs) return { kind: "add", text: JOIN_COPY.shortfallMixed };
+  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: JOIN_COPY.shortfallHeld(elsewhere.held.text) };
   const have = available + elsewhere.arriving;
   const missing = i.amount(roundedCost(costDuffs - have));
   return { kind: "add", text: have > 0 ? JOIN_COPY.shortfallMore(missing) : JOIN_COPY.shortfall(missing) };

@@ -8,7 +8,7 @@ import type { RegistrationQuote, ShieldedReadiness } from "../api/generated/type
 import { creditsToDuffs, creditsToDuffsUp } from "../api/pending";
 import type { ShieldedHold } from "../api/queries";
 import { formatLocale, messageTable, t } from "../i18n";
-import { NOT_OFFERED, READINESS_FAILED, shieldedWaits, withTable, type Funds } from "./status";
+import { JOIN_COPY, NOT_OFFERED, READINESS_FAILED, shieldedWaits, withTable, type Funds } from "./status";
 
 export type PaySource = "core" | "platform" | "shielded";
 
@@ -34,12 +34,12 @@ export const PRIVACY_COPY = withTable(
 );
 
 export const PAY_WITH_COPY = withTable(
-  messageTable("dashpay.registration.payWith", ["link", "title", "core", "platform", "shielded", "notOffered", "movePending", "unsettled", "held", "finish", "arriving", "syncing", "unmixed"]),
+  messageTable("dashpay.registration.payWith", ["link", "title", "core", "platform", "shielded", "notOffered", "movePending", "unsettled", "held", "finish", "arriving", "syncing"]),
   {
     short: (amount: string) => t("dashpay.registration.payWith.short", { amount }),
     resting: (time: string) => t("dashpay.registration.payWith.resting", { time }),
     get unmixed() {
-      return t("dashpay.registration.payWith.unmixed");
+      return JOIN_COPY.shortfallMixed;
     },
   },
 );
@@ -49,8 +49,8 @@ export interface PayWithInputs {
   identityOnly?: boolean;
   /** The Core quote: what the funding account can spend and what the registration takes. */
   core: Pick<RegistrationQuote, "availableDuffs" | "totalDuffs"> | null;
-  /** Ordinary-address mixed denominations are part of Home's balance but cannot fund a username. */
-  coreMixed?: boolean;
+  /** Fully mixed funds that can be moved back to an own address before funding a username. */
+  coreMixedDuffs?: number;
   platformDuffs: number | null;
   /** The Platform quote of a plain name: `undefined` while unread, else the quote or its refusal. */
   platform: { quote: RegistrationQuote } | { error: unknown } | undefined;
@@ -148,7 +148,7 @@ export function payWithRows(i: PayWithInputs): PaySourceRow[] {
   const live = i.live ?? LIVE_SOURCES;
   const shown = (duffs: number | null) => (duffs === null || i.discreet ? null : i.amount(duffs));
   const coreShort = i.core !== null && i.core.availableDuffs < i.core.totalDuffs
-    ? i.coreMixed ? PAY_WITH_COPY.unmixed : PAY_WITH_COPY.short(i.amount(i.core.totalDuffs))
+    ? !i.discreet && i.coreMixedDuffs !== undefined && i.core.availableDuffs + i.coreMixedDuffs >= i.core.totalDuffs ? PAY_WITH_COPY.unmixed : PAY_WITH_COPY.short(i.amount(i.core.totalDuffs))
     : null;
   return [
     { source: "core", label: PAY_WITH_COPY.core, balance: shown(i.core?.availableDuffs ?? null), reason: coreShort },

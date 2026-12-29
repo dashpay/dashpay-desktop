@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "ここでは足りません。{amount}以上が必要です。",
   "dashpay.registration.payWith.syncing": "シールド残高はまだ同期中です。",
   "dashpay.registration.payWith.title": "支払い元",
-  "dashpay.registration.payWith.unmixed": "ユーザー名の支払いに使えるのは、ミキシングしていないDashだけです。「ミキシング済み」からミキシング済みのDashをこのウォレット内のアドレスに送金するか、送金先の別のウォレットでユーザー名を作成してください。",
   "dashpay.registration.payWith.unsettled": "以前のシールド支払いをまだ確認中です。結果が確定してからもう一度お試しください。",
   "dashpay.registration.privacy.advanced": "詳細設定",
   "dashpay.registration.privacy.coreNote": "資金はユーザー名まで追跡できます",

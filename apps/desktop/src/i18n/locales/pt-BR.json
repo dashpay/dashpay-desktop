@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Saldo insuficiente aqui. Você precisa de pelo menos {amount}.",
   "dashpay.registration.payWith.syncing": "Seu saldo blindado ainda está sincronizando.",
   "dashpay.registration.payWith.title": "De",
-  "dashpay.registration.payWith.unmixed": "Só Dash não misturado pode pagar um nome de usuário. Envie seu Dash misturado de “Misturado” para um endereço nesta carteira ou crie o nome de usuário na carteira separada para a qual você o enviar.",
   "dashpay.registration.payWith.unsettled": "Um pagamento blindado anterior ainda está sendo verificado. Tente novamente quando ele for resolvido.",
   "dashpay.registration.privacy.advanced": "Avançado",
   "dashpay.registration.privacy.coreNote": "Os fundos poderão ser rastreados até seu nome de usuário",

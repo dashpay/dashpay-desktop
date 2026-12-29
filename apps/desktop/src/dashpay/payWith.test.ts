@@ -92,8 +92,12 @@ describe("Pay with rows (F19)", () => {
   });
 
   it("mixed Dash says that username funding needs unmixed Dash", () => {
-    expect(reasons(inputs({ core: { availableDuffs: 1_000, totalDuffs: 3_002_260 }, coreMixed: true })).core).toBe(PAY_WITH_COPY.unmixed);
+    expect(reasons(inputs({ core: { availableDuffs: 1_000, totalDuffs: 3_002_260 }, coreMixedDuffs: 3_002_260 })).core).toBe(PAY_WITH_COPY.unmixed);
     expect(PAY_WITH_COPY.unmixed).toContain("Only unmixed Dash can pay for a username");
+  });
+
+  it("keeps the price-only reason in discreet mode", () => {
+    expect(reasons(inputs({ core: { availableDuffs: 1_000, totalDuffs: 3_002_260 }, coreMixedDuffs: 3_002_260, discreet: true })).core).toBe(PAY_WITH_COPY.short("0.0300226 Dash"));
   });
 
   it("Shielded not offered here says so over any readiness reason; offered, its readiness reason", () => {

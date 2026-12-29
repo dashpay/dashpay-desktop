@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "لا يكفي ما هنا. تحتاج إلى {amount} على الأقل.",
   "dashpay.registration.payWith.syncing": "لا يزال الرصيد المحمي قيد المزامنة.",
   "dashpay.registration.payWith.title": "من",
-  "dashpay.registration.payWith.unmixed": "لا يمكن دفع رسوم اسم المستخدم إلا بعملة Dash غير المخلوطة. أرسل عملة Dash المخلوطة من «المخلوطة» إلى عنوان في هذه المحفظة، أو أنشئ اسم المستخدم في المحفظة المنفصلة التي ترسلها إليها.",
   "dashpay.registration.payWith.unsettled": "لا يزال التحقق من دفعة محمية سابقة جاريًا. أعد المحاولة بعد حسمها.",
   "dashpay.registration.privacy.advanced": "متقدم",
   "dashpay.registration.privacy.coreNote": "سيمكن تتبّع الأموال وربطها باسم المستخدم",

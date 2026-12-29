@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Burada yeterli para yok. En az {amount} gerekiyor.",
   "dashpay.registration.payWith.syncing": "Korumalı bakiyeniz hâlâ senkronize ediliyor.",
   "dashpay.registration.payWith.title": "Kaynak",
-  "dashpay.registration.payWith.unmixed": "Kullanıcı adı yalnızca karıştırılmamış Dash ile ödenebilir. Karıştırılmış Dash’inizi “Karıştırılmış” bölümünden bu cüzdandaki bir adrese gönderin veya ayrı bir cüzdana gönderip kullanıcı adını orada oluşturun.",
   "dashpay.registration.payWith.unsettled": "Daha önceki bir korumalı ödeme hâlâ denetleniyor. Sonuçlanınca tekrar deneyin.",
   "dashpay.registration.privacy.advanced": "Gelişmiş",
   "dashpay.registration.privacy.coreNote": "Para, kullanıcı adınıza kadar izlenebilir",

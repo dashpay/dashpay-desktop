@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Qui non c’è abbastanza. Serve almeno {amount}.",
   "dashpay.registration.payWith.syncing": "Il saldo schermato è ancora in sincronizzazione.",
   "dashpay.registration.payWith.title": "Da",
-  "dashpay.registration.payWith.unmixed": "Un nome utente si può pagare solo con Dash non mixati. Invia i Dash mixati da “Mixato” a un indirizzo di questo portafoglio, oppure crea il nome utente nel portafoglio separato a cui li invii.",
   "dashpay.registration.payWith.unsettled": "Un pagamento schermato precedente è ancora in fase di verifica. Riprova quando è concluso.",
   "dashpay.registration.privacy.advanced": "Avanzate",
   "dashpay.registration.privacy.coreNote": "I fondi saranno riconducibili al tuo nome utente",

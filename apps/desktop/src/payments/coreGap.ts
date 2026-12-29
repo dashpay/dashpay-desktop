@@ -24,13 +24,13 @@ export function useCoreGap(walletId: string, network: NetworkInfo, offered: numb
  * spendable, and all of it by name, CoinJoin's included where Home shows that apart. `undefined`
  * while unread; `offered` `null` reads no coins. */
 export function useDashElsewhere(walletId: string, network: NetworkInfo, offered: number | null): DashElsewhere | undefined {
-  const { gap, parts, apart, amount, coins, read } = useGap(walletId, network, offered, offered !== null, true);
+  const { gap, parts, apart, mixedDuffs, amount, coins, read } = useGap(walletId, network, offered, offered !== null, true);
   if (offered === null || !read) return undefined;
   const all = apart > 0 ? [...parts, { text: inCoinJoinText(amount(apart)) }] : parts;
   const duffs = apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0);
   return {
     arriving: arrivingDuffs(coins),
-    mixed: (gap?.denominated ?? 0) > 0 || (gap?.coinjoin ?? 0) > 0 || apart > 0,
+    mixedDuffs,
     held: all.length > 0 ? { duffs, text: all.map((p) => p.text).join(t("home.core.separator")) } : null,
   };
 }
@@ -53,7 +53,7 @@ function useGap(walletId: string, network: NetworkInfo, offered: number | null |
   const amount = (d: number) => (discreet ? shown.masked() : shown.phone && !unit ? shown.brief(d) : `${shown.brief(d)} ${shown.name}`);
   const money = coinJoinMoney(status, shown.phone);
   const gap = coreGap(home, offered, { balance, coins, coinjoin: money });
-  return { gap, parts: coreGapParts(gap, amount), apart: money && !money.inHomeDash ? money.duffs : 0, amount, coins, read };
+  return { gap, parts: coreGapParts(gap, amount), apart: money && !money.inHomeDash ? money.duffs : 0, mixedDuffs: status?.balances.fullyMixed ?? 0, amount, coins, read };
 }
 
 /** The same, as one line ("0.20 pending · 2.22 in CoinJoin"). */

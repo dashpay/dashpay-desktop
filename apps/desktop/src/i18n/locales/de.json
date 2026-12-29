@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Hier ist nicht genug. Du brauchst mindestens {amount}.",
   "dashpay.registration.payWith.syncing": "Dein abgeschirmtes Guthaben wird noch synchronisiert.",
   "dashpay.registration.payWith.title": "Von",
-  "dashpay.registration.payWith.unmixed": "Ein Benutzername kann nur mit ungemischten Dash bezahlt werden. Sende deine gemischten Dash aus „Gemischt“ an eine Adresse in dieser Wallet oder erstelle den Benutzernamen in der separaten Wallet, an die du sie sendest.",
   "dashpay.registration.payWith.unsettled": "Eine frühere abgeschirmte Zahlung wird noch geprüft. Versuche es erneut, wenn sie abgeschlossen ist.",
   "dashpay.registration.privacy.advanced": "Erweitert",
   "dashpay.registration.privacy.coreNote": "Das Guthaben lässt sich zu deinem Benutzernamen zurückverfolgen",

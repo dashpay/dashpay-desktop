@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "여기에는 금액이 부족합니다. 최소 {amount} 필요합니다.",
   "dashpay.registration.payWith.syncing": "보호 잔액을 아직 동기화하는 중입니다.",
   "dashpay.registration.payWith.title": "보내는 곳",
-  "dashpay.registration.payWith.unmixed": "믹싱하지 않은 Dash로만 사용자 이름 비용을 결제할 수 있습니다. “믹싱됨”에서 믹싱된 Dash를 이 지갑의 주소로 보내거나, 별도의 지갑으로 보내고 그 지갑에서 사용자 이름을 만드세요.",
   "dashpay.registration.payWith.unsettled": "이전 보호 결제를 아직 확인하는 중입니다. 확정되면 다시 시도하세요.",
   "dashpay.registration.privacy.advanced": "고급",
   "dashpay.registration.privacy.coreNote": "자금이 사용자 이름까지 추적될 수 있습니다",

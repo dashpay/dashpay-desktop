@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Pas assez ici. Il faut au moins {amount}.",
   "dashpay.registration.payWith.syncing": "Votre solde blindé est encore en cours de synchronisation.",
   "dashpay.registration.payWith.title": "Depuis",
-  "dashpay.registration.payWith.unmixed": "Seuls des Dash non mélangés peuvent payer un nom d’utilisateur. Envoyez vos Dash mélangés depuis « Mélangé » vers une adresse de ce portefeuille, ou créez le nom d’utilisateur dans le portefeuille distinct vers lequel vous les envoyez.",
   "dashpay.registration.payWith.unsettled": "Un paiement blindé précédent est encore en cours de vérification. Réessayez quand il sera réglé.",
   "dashpay.registration.privacy.advanced": "Avancé",
   "dashpay.registration.privacy.coreNote": "Les fonds pourront être reliés à votre nom d’utilisateur",

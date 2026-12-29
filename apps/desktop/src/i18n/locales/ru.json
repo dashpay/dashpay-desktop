@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Здесь недостаточно. Нужно не менее {amount}.",
   "dashpay.registration.payWith.syncing": "Экранированный баланс ещё синхронизируется.",
   "dashpay.registration.payWith.title": "Откуда",
-  "dashpay.registration.payWith.unmixed": "Имя пользователя можно оплатить только неперемешанными Dash. Отправьте перемешанные Dash из раздела «Перемешано» на адрес в этом кошельке или создайте имя пользователя в отдельном кошельке, в который вы их отправите.",
   "dashpay.registration.payWith.unsettled": "Предыдущий экранированный платёж ещё проверяется. Повторите попытку, когда он завершится.",
   "dashpay.registration.privacy.advanced": "Дополнительно",
   "dashpay.registration.privacy.coreNote": "Средства можно будет связать с вашим именем пользователя",

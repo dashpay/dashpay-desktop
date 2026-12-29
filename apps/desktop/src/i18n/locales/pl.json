@@ -1685,7 +1685,6 @@
   "dashpay.registration.payWith.short": "Za mało w tym źródle. Potrzeba co najmniej {amount}.",
   "dashpay.registration.payWith.syncing": "Saldo osłonięte jeszcze się synchronizuje.",
   "dashpay.registration.payWith.title": "Z",
-  "dashpay.registration.payWith.unmixed": "Za nazwę użytkownika można zapłacić tylko niezmiksowanymi Dash. Wyślij zmiksowane Dash z „Zmiksowane” na adres w tym portfelu albo utwórz nazwę użytkownika w osobnym portfelu, do którego je wyślesz.",
   "dashpay.registration.payWith.unsettled": "Wcześniejsza płatność osłonięta jest jeszcze sprawdzana. Spróbuj ponownie, gdy się rozstrzygnie.",
   "dashpay.registration.privacy.advanced": "Zaawansowane",
   "dashpay.registration.privacy.coreNote": "Środki będzie można powiązać z Twoją nazwą użytkownika",
