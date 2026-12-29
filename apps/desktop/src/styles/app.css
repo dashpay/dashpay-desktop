@@ -4026,15 +4026,59 @@ select.verbatim,
   list-style: none;
 }
 
-.io-row {
+:root:not([data-layout="compact"]) .io-row {
   display: grid;
-  grid-template-columns: minmax(140px, auto) minmax(0, 1fr) auto; /* the "#n" / short outpoint column */
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-rows: auto auto;
   align-items: center;
   gap: var(--dw-space-m);
   padding: var(--dw-space-xs) 0;
   font-size: var(--dw-type-footnote-size);
   line-height: var(--dw-type-footnote-line);
   overflow-wrap: anywhere;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-ref {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-address {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-address > .copy-value {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-address > .copy-value > :first-child {
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > .amount {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: max-content;
+}
+
+:root:not([data-layout="compact"]) .io-row > :nth-child(3) {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: max-content;
+}
+
+:root:not([data-layout="compact"]) .io-row:not(:has(> :nth-child(3))) > .io-address {
+  grid-column: 1 / -1;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-address {
+  gap: var(--dw-space-xs);
 }
 
 /* ------------------------------------------------------------------ forms and tables (U-03) */
