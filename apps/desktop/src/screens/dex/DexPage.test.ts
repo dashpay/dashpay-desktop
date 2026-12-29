@@ -11,7 +11,7 @@ import { IpcBackend } from "../../api/tauri";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { AssetList, BuyFlow, dryDexAddress, SellFlow, sellSpec } from "./DexPage";
+import { AssetList, BuyFlow, dryDexAddress, providerRefusedAddress, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -39,6 +39,14 @@ it("keeps a provider-refused address out of the amount estimate", () => {
   expect(dryDexAddress(address, null, address)).toBeNull();
   expect(dryDexAddress(address, null, "different-address")).toBe(address);
   expect(dryDexAddress(address, t("dex.address.typo", { chain: "Bitcoin" }), null)).toBeNull();
+});
+
+it("recognizes the engine's address typo refusal", () => {
+  vi.stubGlobal("window", globalThis);
+  const error = { code: "invalid_argument", message: "That Bitcoin address has a typo. Check it and try again.", data: null };
+  expect(providerRefusedAddress(error, "destination")).toBe(true);
+  expect(providerRefusedAddress({ ...error, message: "That refund address isn't a valid Bitcoin address. Check it and try again." }, "refund")).toBe(true);
+  expect(providerRefusedAddress({ ...error, message: "No liquidity available" }, "destination")).toBe(false);
 });
 
 async function setup() {

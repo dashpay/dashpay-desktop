@@ -790,6 +790,36 @@ for (const theme of FUNCTIONAL_THEMES) {
 }
 
 for (const theme of FUNCTIONAL_THEMES) {
+  test(`A refused Sell address is excluded after returning to amount (${theme})`, async ({ page }) => {
+    await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));
+    await page.getByTestId("sidebar-swap").click();
+    await page.getByTestId("dex-start-sell").click();
+    await page.getByTestId("dex-sell-amount").fill("1.5");
+    await page.getByTestId("dex-sell-next-dest").click();
+    await page.getByTestId("dex-sell-address").fill("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb");
+    await page.getByTestId("dex-sell-next-review").click();
+    await expect(page.getByTestId("dex-sell-review").getByRole("alert")).toHaveText("That Bitcoin address has a typo. Check it and try again.");
+    await page.getByTestId("dex-sell-review").getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
+  });
+
+  test(`A refused Buy refund address is excluded after returning to amount (${theme})`, async ({ page }) => {
+    await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));
+    await page.getByTestId("sidebar-swap").click();
+    await page.getByTestId("dex-start-buy").click();
+    await chooseCoin(page, "dex-asset-BTC.BTC", "btc");
+    await page.getByTestId("dex-buy-amount").fill("0.0001");
+    await page.getByTestId("dex-buy-next-refund").click();
+    await page.getByTestId("dex-buy-refund").fill("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb");
+    await page.getByTestId("dex-buy-create-order").click();
+    await expect(page.getByText("That Bitcoin address has a typo. Check it and try again.").first()).toBeVisible();
+    await page.getByTestId("dex-buy-flow").getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByTestId("dex-buy-next-refund")).toBeEnabled();
+  });
+}
+
+for (const theme of FUNCTIONAL_THEMES) {
   test(`A failed status refresh clears once a later status check succeeds (${theme})`, async ({ page }) => {
     await page.clock.install();
     await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));

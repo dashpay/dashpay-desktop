@@ -14,6 +14,8 @@ const NEAR_BUY_MINIMUMS: Record<string, number> = { "BTC.BTC": 0.000083 };
 const XRP_ADDRESS = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";
 /** Where the fixture wallet takes a Sell swap's refund. */
 const SELL_REFUND_ADDRESS = "XpESxaUmonkq8RaLLp46Brx2K39ggQe226";
+/** Engine-style refusal used by the swap back-navigation regression tests. */
+const REFUSED_ADDRESS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
 /** The product's own name for it: a production build is checked for the fixture's words (check-bundle.mjs). */
 const XRP_NAME = detectExternalCrypto(XRP_ADDRESS)!.chainName;
 const evmChoiceId = (chain: string, symbol: string) =>
@@ -348,6 +350,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
 
   if (request.direction === "buy") {
     if (!asset.supportsBuy) throw fail("Buying Dash with this asset is not supported (Maya-only asset).");
+    if (!request.dry && request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
     const minimum = NEAR_BUY_MINIMUMS[asset.id];
     if (minimum !== undefined && amt < minimum) {
       throw fail(`The minimum for this swap is ${fmtAmount(minimum, asset.decimals)} ${asset.symbol}.`);
@@ -412,6 +415,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
   }
 
   // Sell DASH -> external asset
+  if (!request.dry && request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
   if (!request.dry || request.address?.trim()) {
     const err = validateDexAddress(asset.chain, request.address ?? "");
     if (err) throw fail(err);

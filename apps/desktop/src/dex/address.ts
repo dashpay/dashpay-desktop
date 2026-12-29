@@ -473,7 +473,8 @@ function readExternal(input: string): ExternalCryptoMatch | null {
         return m && m.chain === "ZEC" ? m : null;
       }
       case "ripple":
-      case "xrpl": {
+      case "xrpl":
+      case "xrp": {
         const m = matchBareAddress(body, amount);
         return m && m.chain === "XRP" ? m : null;
       }
@@ -538,6 +539,8 @@ const PAYEE_PARAMS = new Set(["address", "receiver", "recipient", "destination",
 
 /** The addresses a refused code names, or `null` when who it pays can't be told: it then stands for any. */
 function addressesIn(text: string): string[] | null {
+  const colonTag = /^r[1-9A-HJ-NP-Za-km-z]{24,34}:\d+$/.exec(text.trim());
+  if (colonTag) return [addressKey(colonTag[0].split(":", 1)[0])];
   const { scheme, address, params } = splitLink(text);
   // One Bitcoin Cash or Zcash account has addresses that share no letters.
   if (scheme === "bitcoincash" || scheme === "zcash") return null;

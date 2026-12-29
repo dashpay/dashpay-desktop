@@ -74,8 +74,17 @@ export function dryDexAddress(address: string, localError: string | null, refuse
   return localError === null && trimmed !== "" && trimmed !== refusedAddress ? trimmed : null;
 }
 
-const providerRefusedDestination = (e: unknown): boolean => hasCode(e, "invalid_argument") && /^That destination address isn't a valid /i.test(e.message);
-const providerRefusedRefund = (e: unknown): boolean => hasCode(e, "invalid_argument") && /^That refund address isn't a valid /i.test(e.message);
+export const providerRefusedAddress = (e: unknown, role: "destination" | "refund"): boolean => {
+  if (!hasCode(e, "invalid_argument")) return false;
+  return new RegExp(`^That ${role} address isn't a valid `, "i").test(e.message)
+    || /^That .+ address has a typo\./i.test(e.message)
+    || /^That looks like .+ address\./i.test(e.message)
+    || /^That doesn't look like a valid .+ address/i.test(e.message)
+    || /^Enter a valid .+ address/i.test(e.message)
+    || /^No quote for this XRP address/i.test(e.message)
+    || /^Swaps can't send to an exchange's Stellar address/i.test(e.message)
+    || /^This Stellar address can't receive .+ yet/i.test(e.message);
+};
 
 function amountProblemText(t: Translate, text: string, symbol: string, decimals: number): string | null {
   switch (dexAmountProblem(text, decimals)) {
@@ -1238,13 +1247,13 @@ export function SellFlow({
         address: destination,
         dry: false,
       }),
-    enabled: step === "review" && canEstimate && destinationError === null && !wallet.watchOnly,
+    enabled: step === "review" && canEstimate && addrError === null && !wallet.watchOnly,
     retry: false,
     staleTime: "static",
     gcTime: 0,
   });
   useEffect(() => {
-    if (liveQuote.isError && destination && addrError === null && refusedDestination?.address !== destination && providerRefusedDestination(liveQuote.error)) {
+    if (liveQuote.isError && destination && addrError === null && refusedDestination?.address !== destination && providerRefusedAddress(liveQuote.error, "destination")) {
       setRefusedDestination({ address: destination, error: errorMessage(liveQuote.error, t("dex.sell.quoteError")) });
     }
   }, [addrError, destination, liveQuote.error, liveQuote.isError, refusedDestination?.address, t]);
@@ -1306,6 +1315,11 @@ export function SellFlow({
   const max = useMutation({
     mutationFn: (selected: DexAsset) => quoteSellMax(b, walletId, selected, dryAddress, null, null, funds.maxFrom),
   });
+  useEffect(() => {
+    if (max.isError && destination && addrError === null && refusedDestination?.address !== destination && providerRefusedAddress(max.error, "destination")) {
+      setRefusedDestination({ address: destination, error: errorMessage(max.error, t("dex.sell.quoteError")) });
+    }
+  }, [addrError, destination, max.error, max.isError, refusedDestination?.address, t]);
   const { reset: resetMaxResult } = max;
   const maxRequest = useRef(0);
   useLayoutEffect(() => () => {
@@ -1329,7 +1343,7 @@ export function SellFlow({
     }
   }, { page: true });
   const maxProblem = max.isError
-    ? sellMaxError(max.error, shown.withUnit)
+    ? providerRefusedAddress(max.error, "destination") ? errorMessage(max.error, t("dex.sell.quoteError")) : sellMaxError(max.error, shown.withUnit)
     : max.isSuccess && max.data === null ? noMax : null;
 
   const selectAsset = (id: string) => {
@@ -1804,6 +1818,7 @@ export function BuyFlow({
 
   const selectAsset = (id: string) => {
     setRefusedRefund(null);
+    setCreateError(null);
     setAmountText(amountAfterAssetChange("buy", asset?.id ?? assetId, id, amountText));
     setAssetId(id);
   };
@@ -1824,10 +1839,12 @@ export function BuyFlow({
       if (q.orderId) onOrderCreated(q.orderId);
       else setStep("deposit");
     } catch (e) {
-      if (refundError === null && refundAddress.trim() && providerRefusedRefund(e)) {
+      const refused = refundError === null && refundAddress.trim() && providerRefusedAddress(e, "refund");
+      if (refused) {
         setRefusedRefund({ address: refundAddress.trim(), error: errorMessage(e, t("dex.sell.quoteError")) });
+      } else {
+        setCreateError(errorMessage(e, t("dex.sell.quoteError")));
       }
-      setCreateError(errorMessage(e, t("dex.sell.quoteError")));
     } finally {
       setCreating(false);
     }

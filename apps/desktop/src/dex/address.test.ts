@@ -214,6 +214,8 @@ describe("a tag or memo a swap cannot send", () => {
   it("still reads links with no tag, an empty one, or a note for the payer", () => {
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "100" });
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100&dt=`)).toMatchObject({ chain: "XRP", externalAmount: "100" });
+    expect(detectExternalCrypto(`xrp:${XRP}?amount=5`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "5" });
+    expect(payableAmong([`${XRP}:12345`], XRP)).toBe(false);
     expect(detectExternalCrypto(`solana:${SOL}?amount=1&label=Shop&message=Thanks`)).toMatchObject({ chain: "SOL", externalAmount: "1" });
     expect(detectExternalCrypto(`ton://transfer/${TON}?amount=1500000000`)).toMatchObject({ chain: "TON", externalAmount: "1.5" });
     expect(detectExternalCrypto("ethereum:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045@1?value=500000000000000000&nonce=5&data=0x")).toMatchObject({ chain: "ETH", externalAmount: "0.5" });
