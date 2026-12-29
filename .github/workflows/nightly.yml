@@ -484,7 +484,7 @@ jobs:
     needs: decide
     if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
-    # About 40 minutes, 27 of them the build; the three flows take 3 to 4 together.
+    # About 30 to 40 minutes, 18 to 27 of them the build; the three flows take 3 to 4 together.
     timeout-minutes: 120
     defaults:
       run:
