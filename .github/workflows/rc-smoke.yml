@@ -11,6 +11,10 @@
 # what only the signed one can show: Windows accepts its Authenticode signature, it installs, and the app reaches its first
 # screen. The app test of a published stable version (`sums`) checks the signature too. promotion-gate.sh proves that the published installer is the tested one plus that signature.
 #
+# With update_to, an older release takes the update to that version in the app. With update_sums, too, it does so before that version is
+# Latest: a stand-in for github.com on the runner (ci/update-test/) serves its signed files. That run also ends the app in the
+# download and in the first sync, and starts the new version without a network.
+#
 #   gh workflow run rc-smoke.yml -f tag=v1.0.0-rc.27 -f sha=<commit the tag points at> [-f theme=dark]
 name: RC installed-app smoke
 # promotion-gate.sh and ship.sh find the run by this title.
@@ -195,7 +199,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$UPDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::update_sha must be a full commit SHA"; exit 1; }
           [[ $(gh api "repos/$REPO/commits/v$UPDATE_TO" --jq .sha) == "$UPDATE_SHA" ]] || { echo "::error::v$UPDATE_TO is not $UPDATE_SHA"; exit 1; }
           file=dashpay-desktop-$UPDATE_TO-windows-x64-setup.exe
           signed=$RUNNER_TEMP/signed

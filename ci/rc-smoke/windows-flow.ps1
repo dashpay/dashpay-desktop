@@ -432,17 +432,25 @@ function Write-Rows([string] $name) {
     @("days: $($days -join ', ')") + $rows | Set-Content (Join-Path $Out "history-$name.txt") -Encoding utf8
     Write-Host "history ${name}: days $($days -join ', ')"
     $rows | ForEach-Object { Write-Host "history ${name}: $_" }
-    "$($rows.Count) rows, $(@($rows | Where-Object { $_ -match 'Pending' }).Count) pending"
-}
-Step 'synced-before' {
-    Press '^Home$' 30
-    $script:before = @(Figures)[0]
-    "$($script:before); $(Write-Rows 'before')"
+    $pending = @($rows | Where-Object { $_ -match 'Pending' }).Count
+    # 1.0.0 and 1.0.1 show a restored wallet's old transfers as pending after a restart (#3061). Later versions repair that.
+    if ($name -match '^(updated|relaunched)' -and [version]$UpdateTo -gt [version]'1.0.1' -and $pending -gt $script:pendingBefore) {
+        throw "$pending rows are pending, $($script:pendingBefore) before the update"
+    }
+    $script:pending = $pending
+    "$($rows.Count) rows, $pending pending"
 }
 # Opt-in (-UpdateTo, on an older release): take the update the app offers from the live feed and
 # check the installer, the installed version, the restart and the wallet. The later steps then run
 # on the updated app.
 if ($UpdateTo) {
+    Step 'synced-before' {
+        Press '^Home$' 30
+        $script:before = @(Figures)[0]
+        $rows = Write-Rows 'before'
+        $script:pendingBefore = $script:pending
+        "$($script:before); $rows"
+    }
     Step 'update-offer' {
         Press '^Settings$' 30
         Press '^About$' 30
@@ -614,11 +622,13 @@ Step 'relaunch-unlock' {
     "$w; unlocked to Home"
 }
 
-Step 'history-relaunched' {
-    [void](@(Figures)[0])
-    $first = Write-Rows 'relaunched'
-    Hold '^Receive$' 90
-    "$first; 90 s later: $(Write-Rows 'relaunched-later')"
+if ($UpdateTo) {
+    Step 'history-relaunched' {
+        [void](@(Figures)[0])
+        $first = Write-Rows 'relaunched'
+        Hold '^Receive$' 90
+        "$first; 90 s later: $(Write-Rows 'relaunched-later')"
+    }
 }
 
 Step 'about' {
