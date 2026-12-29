@@ -15,6 +15,7 @@ import { canAttach, isVaultLocked, MnText, mnErrorText } from "../../masternodes
 import { useKeysChanged } from "../../masternodes/queries";
 import { SheetFooter } from "./tracking";
 import { CaptureGuard } from "../../app/ui";
+import { useEmptied } from "../../app/emptiedField";
 
 const P = "masternodes.myMasternodes.importKeys";
 
@@ -36,6 +37,7 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
   const lock = useLockStatus();
   const writable = lock.isSuccess && canAttach(lock.data.state);
   const [text, setText] = useState("");
+  const field = useEmptied<HTMLTextAreaElement>(text);
   const [unlisted, setUnlisted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; unlock: boolean } | null>(null);
@@ -122,6 +124,7 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
             <CaptureGuard />
             <label htmlFor={`${id}-keys`}>{t(`${P}.input`)}</label>
             <textarea
+              ref={field}
               id={`${id}-keys`}
               className="settings-textarea mg-secret-lines"
               rows={6}
