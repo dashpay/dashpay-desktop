@@ -624,6 +624,9 @@ export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "cr
   shortfall: (amount: string) => t("dashpay.join.shortfall", { amount }),
   shortfallMore: (amount: string) => t("dashpay.join.shortfallMore", { amount }),
   shortfallHeld: (parts: string) => t("dashpay.join.shortfallHeld", { parts }),
+  get shortfallMixed() {
+    return t("dashpay.join.shortfallMixed");
+  },
   shortfallDiscreet: (amount: string) => t("dashpay.join.shortfallDiscreet", { amount }),
   get shortfallArriving() {
     return t("dashpay.join.shortfallArriving");
@@ -666,6 +669,8 @@ export interface DashElsewhere {
   arriving: number;
   /** Everything Home counts and the funding leaves out, as `useCoreGapText` names it. */
   held: { duffs: number; text: string } | null;
+  /** Ordinary-address CoinJoin denominations are present in the gap. */
+  mixed?: boolean;
 }
 
 /** What a wallet with no balance that can pay is told: to add Dash, that what is arriving will do,
@@ -714,7 +719,9 @@ export function shieldedFunds(readiness: ShieldedReadiness | null, hold: Shielde
 /** The Join page's line. Discreet mode shows the price alone. */
 export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, available: number, elsewhere: DashElsewhere): Shortfall {
   if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
-  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: JOIN_COPY.shortfallHeld(elsewhere.held.text) };
+  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) {
+    return { kind: "held", text: elsewhere.mixed ? JOIN_COPY.shortfallMixed : JOIN_COPY.shortfallHeld(elsewhere.held.text) };
+  }
   if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(i.amount(roundedCost(costDuffs))) };
   const have = available + elsewhere.arriving;
   const missing = i.amount(roundedCost(costDuffs - have));
@@ -724,7 +731,7 @@ export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDu
 /** Every wording the line may change between while the page is open: it keeps the longest one's room. */
 export function shortfallRoom(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number): string[] {
   const price = i.amount(roundedCost(costDuffs));
-  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }))];
+  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price })), JOIN_COPY.shortfallMixed];
 }
 
 export function joinModel(

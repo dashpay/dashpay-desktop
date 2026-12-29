@@ -19,7 +19,7 @@ import { InsetGroup } from "../../components/InsetGroup";
 import { CredentialPlace, focusIsLost, Sheet, useLayeredSheet } from "../../components/sheet";
 import { useBackend, usePoolBalances } from "../../api/queries";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
-import { useCoreGapText, useDashElsewhere } from "../../payments/coreGap";
+import { useCoreGap, useDashElsewhere } from "../../payments/coreGap";
 import { SHIELDED_COPY } from "../../shielded/flow";
 import { useShieldedWait } from "../../dashpay/shieldedWait";
 import { PAY_WITH_COPY, payWithRows, PRIVACY_COPY, privacyHeading, privacyStep, shieldedReason, type PaySource, type PaySourceRow, type PayWithInputs, type PrivacyStep as SourceStep } from "../../dashpay/payWith";
@@ -925,6 +925,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   const pay: PayWithInputs = {
     identityOnly,
     core,
+    coreMixed: false,
     platformDuffs,
     platform,
     shieldedDuffs: wait.balance,
@@ -940,7 +941,10 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   };
   // A balance reads as everywhere else on the device (a phone's two decimals); what a source needs stays exact.
   const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: wait.balance };
-  const coreGap = useCoreGapText(walletId, network, core?.availableDuffs ?? null);
+  const coreGapParts = useCoreGap(walletId, network, core?.availableDuffs ?? null);
+  const elsewhere = useDashElsewhere(walletId, network, core?.availableDuffs ?? null);
+  const coreGap = coreGapParts ? coreGapParts.map((p) => p.text).join(t("home.core.separator")) : null;
+  pay.coreMixed = elsewhere?.mixed ?? coreGapParts?.some((p) => p.kind === "denominated") ?? false;
   const brief = (r: PaySourceRow): PaySourceRow => {
     const said = r.source === "core" && coreGap ? { ...r, detail: coreGap } : r;
     return said.balance === null || held[said.source] === null ? said : { ...said, balance: `${shown.brief(held[said.source]!)} ${shown.name}` };

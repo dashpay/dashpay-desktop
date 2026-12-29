@@ -34,10 +34,11 @@ export const PRIVACY_COPY = withTable(
 );
 
 export const PAY_WITH_COPY = withTable(
-  messageTable("dashpay.registration.payWith", ["link", "title", "core", "platform", "shielded", "notOffered", "movePending", "unsettled", "held", "finish", "arriving", "syncing"]),
+  messageTable("dashpay.registration.payWith", ["link", "title", "core", "platform", "shielded", "notOffered", "movePending", "unsettled", "held", "finish", "arriving", "syncing", "unmixed"]),
   {
     short: (amount: string) => t("dashpay.registration.payWith.short", { amount }),
     resting: (time: string) => t("dashpay.registration.payWith.resting", { time }),
+    unmixed: t("dashpay.registration.payWith.unmixed"),
   },
 );
 
@@ -46,6 +47,8 @@ export interface PayWithInputs {
   identityOnly?: boolean;
   /** The Core quote: what the funding account can spend and what the registration takes. */
   core: Pick<RegistrationQuote, "availableDuffs" | "totalDuffs"> | null;
+  /** Ordinary-address mixed denominations are part of Home's balance but cannot fund a username. */
+  coreMixed?: boolean;
   platformDuffs: number | null;
   /** The Platform quote of a plain name: `undefined` while unread, else the quote or its refusal. */
   platform: { quote: RegistrationQuote } | { error: unknown } | undefined;
@@ -142,7 +145,9 @@ export function platformReason(platform: PayWithInputs["platform"], amount: (duf
 export function payWithRows(i: PayWithInputs): PaySourceRow[] {
   const live = i.live ?? LIVE_SOURCES;
   const shown = (duffs: number | null) => (duffs === null || i.discreet ? null : i.amount(duffs));
-  const coreShort = i.core !== null && i.core.availableDuffs < i.core.totalDuffs ? PAY_WITH_COPY.short(i.amount(i.core.totalDuffs)) : null;
+  const coreShort = i.core !== null && i.core.availableDuffs < i.core.totalDuffs
+    ? i.coreMixed ? PAY_WITH_COPY.unmixed : PAY_WITH_COPY.short(i.amount(i.core.totalDuffs))
+    : null;
   return [
     { source: "core", label: PAY_WITH_COPY.core, balance: shown(i.core?.availableDuffs ?? null), reason: coreShort },
     { source: "platform", label: PAY_WITH_COPY.platform, balance: shown(i.platformDuffs), reason: live.has("platform") ? platformReason(i.platform, i.amount) : PAY_WITH_COPY.notOffered },

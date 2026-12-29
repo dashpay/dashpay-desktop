@@ -102,6 +102,7 @@ export const home = {
     /** Under a balance offered for spending that is lower than Home's Dash: what of Home's figure it leaves out. */
     gap: {
       coinjoin: "{amount} in CoinJoin",
+      denominated: "{amount} mixed",
       reserved: "{amount} reserved",
       /** Coins locked in coin control (dash-qt "Lock unspent"). */
       locked: "{amount} locked",

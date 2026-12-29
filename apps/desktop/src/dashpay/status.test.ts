@@ -396,6 +396,7 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
     expect(said(500_000, { arriving: 1_000_000 }).text).toBe("Add about 0.016 tDASH more to create a username.");
     const held = { duffs: 5_000_000, text: "0.05 locked" };
     expect(said(0, { held })).toEqual({ kind: "held", text: "Your Dash can’t be used for this yet: 0.05 locked." });
+    expect(said(0, { held, mixed: true }).text).toContain("Only unmixed Dash can pay for a username");
     expect(said(0, { held: { ...held, duffs: 2_000_000 } }).kind).toBe("add");
     expect(said(0, { held, arriving: 3_100_000 })).toEqual(arriving);
     // Discreet mode: the price, and the same words whatever the wallet holds.

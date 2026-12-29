@@ -301,10 +301,11 @@ export const dashpay = {
     /** The wallet's Dash would be enough, but the funding cannot spend it: `parts` says where it is
      * ("0.05 tDASH locked", home.core.gap). */
     shortfallHeld: "Your Dash can’t be used for this yet: {parts}.",
+    shortfallMixed: "Only unmixed Dash can pay for a username. Send your mixed Dash from Mixed to an address in this wallet, or create the username in the separate wallet you send it to.",
     create: "Create username",
     mixFirst: {
       title: "Mix Dash first",
-      message: "Mixing first makes your username harder to link to your past payments.",
+      message: "Mixing first makes your username harder to link to your past payments. Keep enough unmixed Dash to pay for the username.",
       continue: "Continue without mixing",
       start: "Start mixing",
     },
@@ -434,6 +435,7 @@ export const dashpay = {
       unsettled: "An earlier shielded payment is still being checked. Try again when it is settled.",
       /** `unsettled` while what holds the payment back is a hold: no "Try again". */
       held: "Part of your Shielded balance is held by an earlier payment that may still go through. You can pay from Shielded once it settles.",
+      unmixed: "Only unmixed Dash can pay for a username. Send your mixed Dash from Mixed to an address in this wallet, or create the username in the separate wallet you send it to.",
       /** Dash the user moved into Shielded has not arrived there yet; it then rests (`resting`). */
       arriving: "Your Dash is on its way to Shielded. You can pay with it a few hours after it arrives.",
       /** The user's move into Shielded waits for their Finish; also Join DashPay's line, beside a Finish button. */
