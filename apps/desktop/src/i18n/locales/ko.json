@@ -6302,7 +6302,7 @@
   "receive.fundraising.terms.receives": "받는 모든 것",
   "receive.fundraising.terms.receivesText": "이 지갑의 보호 잔액에 도착하는 모든 결제와 토큰의 금액, 시간, 메시지입니다. 어느 주소로 받든, 과거와 미래의 것이 모두 포함됩니다.",
   "receive.fundraising.terms.spends": "사용할 때",
-  "receive.fundraising.terms.spendsText": "보호 잔액에서 결제할 때마다 남는 거스름돈이 다른 사람에게 보이므로, 얼마를 보냈는지 드러날 수 있습니다. 보호 잔액과 다른 잔액 또는 일반 Dash 주소 사이의 이동은 공개되며 본인과 연결될 수 있습니다.",
+  "receive.fundraising.terms.spendsText": "보호 잔액에서 결제할 때마다 남는 거스름돈이 다른 사람에게 보이므로, 얼마를 보냈는지 드러날 수 있습니다. 보호 잔액과 다른 잔액 또는 일반 Dash 주소 사이의 이동은 공개되며 본인과 연결될 수 있습니다. Dash 지갑을 선택하지 않으면 “보내기”에서는 보호 잔액을 먼저 사용합니다.",
   "receive.fundraising.terms.title": "조회 키로 보이는 것",
   "receive.fundraising.title": "모금 만들기",
   "receive.fundraising.unchecked": "이 지갑의 보호 잔액을 전에 사용한 적이 있는지 확인하지 못했습니다. 사용한 적이 있다면 과거 결제도 공개됩니다. 지갑이 계속 시도합니다.",

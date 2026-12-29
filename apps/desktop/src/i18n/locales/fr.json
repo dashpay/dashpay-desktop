@@ -6302,7 +6302,7 @@
   "receive.fundraising.terms.receives": "Tout ce que vous recevez",
   "receive.fundraising.terms.receivesText": "Le montant, l’heure et le message de chaque paiement et jeton qui arrive sur le solde blindé de ce portefeuille, à n’importe laquelle de ses adresses, passés et futurs.",
   "receive.fundraising.terms.spends": "Quand vous dépensez",
-  "receive.fundraising.terms.spendsText": "Les gens voient la monnaie que vous laisse chaque paiement depuis le solde blindé, ce qui peut montrer combien vous avez envoyé. Les transferts entre le solde blindé et vos autres soldes ou une adresse Dash ordinaire sont publics et peuvent être reliés à vous.",
+  "receive.fundraising.terms.spendsText": "Les gens voient la monnaie que vous laisse chaque paiement depuis le solde blindé, ce qui peut montrer combien vous avez envoyé. Les transferts entre le solde blindé et vos autres soldes ou une adresse Dash ordinaire sont publics et peuvent être reliés à vous. « Envoyer » utilise d’abord le solde blindé, sauf si vous choisissez le portefeuille Dash.",
   "receive.fundraising.terms.title": "Ce que montre la clé de consultation",
   "receive.fundraising.title": "Créer une collecte",
   "receive.fundraising.unchecked": "Impossible de vérifier si le solde blindé de ce portefeuille a déjà servi. Si oui, ses paiements passés seront aussi publics. Le portefeuille continue d’essayer.",

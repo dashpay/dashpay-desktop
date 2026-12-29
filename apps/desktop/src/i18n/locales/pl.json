@@ -6302,7 +6302,7 @@
   "receive.fundraising.terms.receives": "Wszystko, co otrzymujesz",
   "receive.fundraising.terms.receivesText": "Kwotę, czas i wiadomość każdej płatności i tokena, które trafiają na saldo osłonięte tego portfela, na dowolny z jego adresów, w przeszłości i w przyszłości.",
   "receive.fundraising.terms.spends": "Gdy wydajesz",
-  "receive.fundraising.terms.spendsText": "Inni widzą resztę, którą zostawia Ci każda płatność z salda osłoniętego, a to może pokazać, ile wysłano. Przeniesienia między saldem osłoniętym a Twoimi innymi saldami lub zwykłym adresem Dash są publiczne i można je z Tobą powiązać.",
+  "receive.fundraising.terms.spendsText": "Inni widzą resztę, którą zostawia Ci każda płatność z salda osłoniętego, a to może pokazać, ile wysłano. Przeniesienia między saldem osłoniętym a Twoimi innymi saldami lub zwykłym adresem Dash są publiczne i można je z Tobą powiązać. „Wyślij” korzysta najpierw z salda osłoniętego, chyba że wybierzesz portfel Dash.",
   "receive.fundraising.terms.title": "Co pokazuje klucz podglądu",
   "receive.fundraising.title": "Załóż zbiórkę",
   "receive.fundraising.unchecked": "Nie udało się sprawdzić, czy saldo osłonięte tego portfela było już używane. Jeśli tak, dawne płatności też staną się publiczne. Portfel próbuje dalej.",

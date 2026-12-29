@@ -6302,7 +6302,7 @@
   "receive.fundraising.terms.receives": "您收到的一切",
   "receive.fundraising.terms.receivesText": "到达此钱包屏蔽余额的每笔付款和代币的金额、时间和留言，无论发到它的哪个地址，过去和将来的都包括。",
   "receive.fundraising.terms.spends": "当您花费时",
-  "receive.fundraising.terms.spendsText": "别人能看到每笔从屏蔽余额付出的款项给您留下的找零，这可能暴露您发送了多少。屏蔽余额与您的其他余额或普通 Dash 地址之间的转移是公开的，并可能关联到您。",
+  "receive.fundraising.terms.spendsText": "别人能看到每笔从屏蔽余额付出的款项给您留下的找零，这可能暴露您发送了多少。屏蔽余额与您的其他余额或普通 Dash 地址之间的转移是公开的，并可能关联到您。除非您选择 Dash 钱包，否则“发送”会优先使用屏蔽余额。",
   "receive.fundraising.terms.title": "查看密钥会显示什么",
   "receive.fundraising.title": "设置募款",
   "receive.fundraising.unchecked": "无法检查此钱包的屏蔽余额以前是否用过。如果用过，过去的付款也会公开。钱包会继续尝试。",

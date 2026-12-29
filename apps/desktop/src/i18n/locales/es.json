@@ -6302,7 +6302,7 @@
   "receive.fundraising.terms.receives": "Todo lo que recibes",
   "receive.fundraising.terms.receivesText": "El importe, la hora y el mensaje de cada pago y token que llega al saldo blindado de esta billetera, en cualquiera de sus direcciones, pasados y futuros.",
   "receive.fundraising.terms.spends": "Cuando gastas",
-  "receive.fundraising.terms.spendsText": "La gente ve el cambio que te deja cada pago desde el saldo blindado, lo que puede mostrar cuánto enviaste. Los movimientos entre el saldo blindado y tus otros saldos o una dirección Dash normal son públicos y se pueden vincular contigo.",
+  "receive.fundraising.terms.spendsText": "La gente ve el cambio que te deja cada pago desde el saldo blindado, lo que puede mostrar cuánto enviaste. Los movimientos entre el saldo blindado y tus otros saldos o una dirección Dash normal son públicos y se pueden vincular contigo. “Enviar” usa primero el saldo blindado, a menos que elijas la billetera de Dash.",
   "receive.fundraising.terms.title": "Qué muestra la clave de visualización",
   "receive.fundraising.title": "Crear una recaudación",
   "receive.fundraising.unchecked": "No se pudo comprobar si el saldo blindado de esta billetera ya se ha usado. Si es así, sus pagos anteriores también serán públicos. La billetera sigue intentándolo.",

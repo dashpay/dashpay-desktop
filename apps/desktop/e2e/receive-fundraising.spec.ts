@@ -59,6 +59,7 @@ for (const theme of THEMES)
     await expect(terms.getByRole("listitem")).toHaveCount(5);
     await expect(terms).toContainText("every payment and token that reaches this wallet's Shielded balance, at any of its addresses, past and future");
     await expect(terms).toContainText("can show how much you sent");
+    await expect(terms).toContainText("Send uses the Shielded balance first unless you pick the Dash wallet.");
     await expect(terms).toContainText("Anyone who has another of this wallet's Shielded addresses can tell the fundraiser is yours.");
     await expect(terms).toContainText("You can't take it back");
     expect(await seriousAxeViolations(page)).toEqual([]);
