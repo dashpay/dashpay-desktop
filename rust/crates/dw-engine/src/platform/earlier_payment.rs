@@ -25,8 +25,9 @@
 //! Platform may still be asked about others like it that were partly used
 //! (`shield_used.rs`). If it shows as arrived after "It didn't arrive", whoever
 //! found that, the next payment to the person is refused and says so, until the
-//! answer is corrected ([`answer`], once the user saw that), so that nobody is
-//! paid twice on a wrong word.
+//! user saw that ([`answer`]: "It arrived"), so that nobody is paid twice on a
+//! wrong word. For that, the doubt is noted ([`tell_key`]) once the app says
+//! that it is not known, and before the look their word brings.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -90,6 +91,70 @@ fn sending_key(txid: Txid) -> String {
 /// and nothing says whether it was sent.
 pub(super) fn marked_key(step: &str) -> String {
     format!("marked:{step}")
+}
+
+/// The mark, in that scope, of the payment by lock `txid` whose arrival the
+/// user was told is not known, or said to be missing, from before that word is
+/// looked into: if it arrived, they are to be told, whatever becomes of the
+/// question and the look. It answers nothing. It ends with an answer that is
+/// kept, and once they saw that it arrived.
+fn tell_key(txid: Txid) -> String {
+    format!("tell:{txid}")
+}
+
+/// Sets the marks of [`tell_key`] of those of `txids` that are payments of
+/// the wallet's, all of them or none.
+async fn mark_to_tell(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txids: &[Txid],
+    to: Option<&'static str>,
+) -> Result<(), PlatformError> {
+    let mut keys = Vec::new();
+    for txid in txids {
+        if (session.leases.shield_payment_step(wallet, *txid)?).is_some() {
+            keys.push(tell_key(*txid));
+        }
+    }
+    if keys.is_empty() {
+        return Ok(());
+    }
+    session
+        .appdb_op(move |db| {
+            let scope = scope(wallet);
+            let marks: Vec<_> = (keys.iter()).map(|key| (&*scope, &**key, to)).collect();
+            db.set_scoped_settings_durable(&marks)
+        })
+        .await
+        .map_err(PlatformError::from)
+}
+
+/// The app says of the payment by lock `txid` that its arrival is not known.
+/// That is noted once ([`tell_key`]), and not over an answer. Where it can't
+/// be, the app says it all the same, and it is noted the next time.
+pub(super) async fn note_unconfirmed(session: &NetworkSession, wallet: WalletId, txid: Txid) {
+    let noted = session
+        .appdb_op(move |db| {
+            let (scope, key) = (scope(wallet), tell_key(txid));
+            let said = db.setting(&scope, &said_key(txid))?;
+            if !read_said(said.as_deref()).is_empty() || db.setting(&scope, &key)?.is_some() {
+                return Ok(());
+            }
+            db.set_setting_durable(&scope, &key, Some("1"))
+        })
+        .await;
+    if let Err(error) = noted {
+        tracing::warn!(%txid, %error, "that a payment isn't confirmed could not be noted");
+    }
+}
+
+/// A payment went past the warning of the payments `accepted`, or the user
+/// finished them, and that is known: whoever chose that needs no word of their
+/// arrival. Where the marks stay, a later payment says it once.
+pub(super) async fn went(session: &NetworkSession, wallet: WalletId, accepted: &[Txid]) {
+    if let Err(error) = mark_to_tell(session, wallet, accepted, None).await {
+        tracing::warn!(%wallet, %error, "the marks of payments warned of could not be taken away");
+    }
 }
 
 /// Marks the payment by lock `txid` as being sent, before anything of it can
@@ -167,6 +232,9 @@ struct Earlier {
     /// It arrived.
     done: bool,
     said: Vec<PaymentAnswer>,
+    /// The user may think that it didn't arrive ([`tell_key`], or their
+    /// answer).
+    doubted: bool,
     /// Another payment to the person was made after it, or may have been.
     paid_since: bool,
 }
@@ -215,7 +283,7 @@ async fn earlier(
         .map(|(step, _)| step)
         .collect();
     let left = remaining_of(session, wallet, LockKindId::Shielded).await?;
-    let refused = |p: &ShieldPaymentLock| refused(p, &rows, &left);
+    let refused = |p: &ShieldPaymentLock| refused(p, &rows, &left, &marks);
     let done = |txid: &Txid| {
         settled.contains(txid)
             || marks.contains_key(&format!("activity:{txid}"))
@@ -234,8 +302,10 @@ async fn earlier(
     for (p, same_address) in &to_person {
         let done = done(&p.txid);
         let said = read_said(marks.get(&said_key(p.txid)).map(String::as_str));
-        let doubted = said.last().is_some_and(|said| !said.arrived) || accepted.contains(&p.txid);
-        if done && !doubted {
+        let doubted =
+            said.last().is_some_and(|said| !said.arrived) || marks.contains_key(&tell_key(p.txid));
+        // Its rest was recovered, if it was refused: it did not arrive.
+        if done && (refused(p) || !doubted && !accepted.contains(&p.txid)) {
             continue;
         }
         let lock = rows.iter().find(|l| l.outpoint.txid == p.txid).cloned();
@@ -265,6 +335,7 @@ async fn earlier(
             used,
             done,
             said,
+            doubted,
             paid_since: newest > Some(p.seq),
         };
         found.push((earlier, *p, there_before.map_or("", String::as_str)));
@@ -296,12 +367,37 @@ async fn earlier(
 
 /// Whether Platform proved the lock of `p` partly used (`left`, by lock): its
 /// payment was refused after a penalty and delivered nothing, also once what
-/// was left is recovered.
-fn refused(p: &ShieldPaymentLock, rows: &[LockInfo], left: &HashMap<OutPoint, u64>) -> bool {
+/// was left is recovered. `marks` keep that of a recover
+/// (`unfinished_remainder.rs`) when the wallet is removed, `left` doesn't.
+fn refused(
+    p: &ShieldPaymentLock,
+    rows: &[LockInfo],
+    left: &HashMap<OutPoint, u64>,
+    marks: &HashMap<String, String>,
+) -> bool {
+    if marks.contains_key(&format!("remainder:{}", p.txid)) {
+        return true;
+    }
     let lock = rows.iter().find(|l| l.outpoint.txid == p.txid);
     let at = lock.map_or(OutPoint::new(p.txid, 0), |l| l.outpoint);
     let whole = lock.map_or(u64::MAX, |l| l.amount.saturating_mul(CREDITS_PER_DUFF));
     left.get(&at).is_some_and(|left| (1..whole).contains(left))
+}
+
+/// [`refused`], for the payment by lock `txid`; not for one that is none.
+async fn was_refused(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    txid: Txid,
+) -> Result<bool, ShieldedError> {
+    let payments = session.leases.shield_payments(wallet);
+    let Some(payment) = payments.iter().find(|p| p.txid == txid) else {
+        return Ok(false);
+    };
+    let left = remaining_of(session, wallet, LockKindId::Shielded).await?;
+    let marks = marks(session, wallet).await?;
+    Ok(refused(payment, &lib.shield_locks().await, &left, &marks))
 }
 
 /// What the wallet's history shows of sends to a person from the Shielded
@@ -524,7 +620,7 @@ fn locks(
                 payee,
                 duffs: lock.and_then(|l| shield_used::delivers(lib, l.amount)),
                 at: p.at,
-                refused: refused(p, rows, left),
+                refused: refused(p, rows, left, marks),
             }
         })
         .collect()
@@ -732,11 +828,11 @@ async fn look(
     until: Instant,
 ) -> Vec<Found> {
     let reads = open.iter().map(|e| async {
-        if e.done {
-            return SpentRead::Consumed;
-        }
         if e.refused {
             return SpentRead::Remaining { credits: 1 };
+        }
+        if e.done {
+            return SpentRead::Consumed;
         }
         if !e.sent {
             return SpentRead::Unspent;
@@ -808,7 +904,8 @@ fn hold(
 }
 
 /// What stands between the user and a payment to `to` by [`admit`]'s rule,
-/// oldest first; settles what the look finds arrived.
+/// oldest first; settles what the look finds arrived, and notes what the user
+/// is asked about ([`tell_key`]).
 pub(super) async fn standing(
     session: &NetworkSession,
     wallet: WalletId,
@@ -822,6 +919,9 @@ pub(super) async fn standing(
     let found = looked(session, wallet, lib, &person, &[]).await?;
     if found.iter().any(|(_, found)| *found == Found::Arrived) {
         (session.hub.pump).mark_platform(wallet, [PlatformChange::Shielded]);
+    }
+    for (e, _) in found.iter().filter(|(_, found)| *found == Found::Used) {
+        note_unconfirmed(session, wallet, e.at.txid).await;
     }
     Ok((found.iter())
         .filter_map(|(e, found)| {
@@ -887,8 +987,9 @@ fn person(
 
 /// Admits a payment to `to` before its approval is used, under the wallet's
 /// shielded lock: `accepted` are the earlier payments the user was warned may
-/// still go through. `core`: the Dash wallet pays, which waits for an open
-/// payment from the Shielded balance once an earlier one was answered for.
+/// still go through; should one arrive, they are to be told ([`tell_key`]),
+/// until this one [`went`]. `core`: the Dash wallet pays, which waits for an
+/// open payment from the Shielded balance once an earlier one was answered for.
 pub(super) async fn admit(
     session: &NetworkSession,
     wallet: WalletId,
@@ -899,22 +1000,27 @@ pub(super) async fn admit(
     core: bool,
 ) -> Result<(), ShieldedError> {
     let person = person(lib, to, payee)?;
+    if !session.leases.journal_ready() {
+        return Err(pool::journal_unread(session));
+    }
+    // Before the look; without it nothing goes.
+    mark_to_tell(session, wallet, accepted, Some("1")).await?;
     let open = looked(session, wallet, lib, &person, accepted).await?;
+    let warned = |e: &Earlier| accepted.contains(&e.at.txid);
     let refused = (open.iter()).filter_map(|(e, found)| {
         let txid = e.at.txid.to_string();
         let answer = e.answer();
         match found {
             // The user was told that it hadn't, or might not.
             Found::Arrived => {
-                let doubted = answer.is_some_and(|a| !a.arrived) || accepted.contains(&e.at.txid);
-                doubted.then_some((0, ShieldedError::EarlierArrived { txid }))
+                (e.doubted || warned(e)).then_some((0, ShieldedError::EarlierArrived { txid }))
             }
             Found::Unchecked => Some((1, ShieldedError::EarlierUnchecked { txid })),
             Found::Used => {
                 (answer.is_none()).then_some((2, ShieldedError::EarlierUnconfirmed { txid }))
             }
             Found::Unused => {
-                let warned = accepted.contains(&e.at.txid)
+                let warned = warned(e)
                     && hold(session, wallet, lib, e, person.identity.is_some()) == State::Warn;
                 (!warned).then_some((3, ShieldedError::EarlierOpen { txid }))
             }
@@ -935,8 +1041,8 @@ pub(super) async fn admit(
 
 /// Keeps what the user says of the payment by lock `txid`: after a look of
 /// its own that proves the lock used and finds no sign of its arrival. Where
-/// it arrived, that is kept over an earlier "It didn't arrive", whatever is
-/// said now.
+/// it arrived, "It arrived" is kept over an earlier "It didn't", as the user
+/// knows; after "It didn't arrive" they are still to be told ([`tell_key`]).
 pub(super) async fn answer(
     session: &NetworkSession,
     wallet: WalletId,
@@ -947,13 +1053,22 @@ pub(super) async fn answer(
     let txid: Txid = txid
         .parse()
         .map_err(|_| pool::invalid("txid is not a hex txid"))?;
-    let held = pool::wallet_lock(session, wallet);
-    let _held = held.lock().await;
     if !session.leases.journal_ready() {
         return Err(pool::journal_unread(session));
     }
+    // Before anything is waited for; without it the word is not taken.
+    if !arrived {
+        mark_to_tell(session, wallet, &[txid], Some("1")).await?;
+    }
+    let held = pool::wallet_lock(session, wallet);
+    let _held = held.lock().await;
+    if was_refused(session, wallet, lib, txid).await? {
+        return Err(ShieldedError::EarlierOpen {
+            txid: txid.to_string(),
+        });
+    }
     if lib.recorded_settled().await?.contains(&txid) {
-        return Ok(shown(session, wallet, txid).await);
+        return Ok(shown(session, wallet, txid, arrived).await);
     }
     let address = pool::payment_recipient(session, wallet, txid)
         .await?
@@ -972,7 +1087,7 @@ pub(super) async fn answer(
     .collect();
     match look(session, wallet, lib, &open, true, until).await.first() {
         // Without one: its note was linked, and only the settling is missing.
-        Some(Found::Arrived) | None => return Ok(shown(session, wallet, txid).await),
+        Some(Found::Arrived) | None => return Ok(shown(session, wallet, txid, arrived).await),
         Some(Found::Used) => {}
         Some(Found::Unused | Found::Refused) => {
             return Err(ShieldedError::EarlierOpen {
@@ -991,13 +1106,32 @@ pub(super) async fn answer(
 }
 
 /// The payment by lock `txid` arrived, and that is proved: it is always told.
-/// An answer that it didn't is corrected, and one that can't be read is
-/// written over. Where that fails too, a later payment may say it once more.
-async fn shown(session: &NetworkSession, wallet: WalletId, txid: Txid) -> PaymentArrival {
+/// Where the user `knows`, an answer that it didn't is corrected, and one that
+/// can't be read is written over. Where that fails too, a later payment may
+/// say it once more. Else they are to be told ([`tell_key`]).
+async fn shown(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+    knows: bool,
+) -> PaymentArrival {
+    if !knows {
+        // Noted once more, now that the wallet's lock is held.
+        if let Err(error) = mark_to_tell(session, wallet, &[txid], Some("1")).await {
+            tracing::warn!(%txid, %error, "that a payment is to be told of could not be kept");
+        }
+        return PaymentArrival::Shown;
+    }
     let kept = session
-        .appdb_op(move |db| db.setting(&scope(wallet), &said_key(txid)))
+        .appdb_op(move |db| {
+            let scope = scope(wallet);
+            let told = db.setting(&scope, &tell_key(txid))?.is_none();
+            Ok((told, db.setting(&scope, &said_key(txid))?))
+        })
         .await;
-    let stands = (kept.ok()).and_then(|kept| try_said(kept.as_deref()).ok());
+    let stands = (kept.ok())
+        .filter(|(told, _)| *told)
+        .and_then(|(_, kept)| try_said(kept.as_deref()).ok());
     let stands = stands.is_some_and(|said| said.last().is_none_or(|said| said.arrived));
     if !stands && let Err(error) = keep(session, wallet, txid, true).await {
         tracing::warn!(%txid, %error, "that a payment arrived could not be kept");
@@ -1023,6 +1157,7 @@ async fn keep(
             db.set_scoped_settings_durable(&[
                 (&scope, &key, Some(&said)),
                 (&scope, &shield_used::used_key(txid), Some("1")),
+                (&scope, &tell_key(txid), None),
             ])
         })
         .await

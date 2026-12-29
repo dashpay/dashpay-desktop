@@ -70,6 +70,26 @@ for (const narrow of [false, true])
     expect(await calls(page)).toEqual([]);
   });
 
+test("an arrival is said before the next payment to them, also after Send was closed", async ({ page }) => {
+  await opened(page, { used: true, look: "arrived" });
+  await sendAgain(page, "shielded", null);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+  await page.getByTestId("earlier-not-arrived").tap();
+  await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+  await page.getByTestId("compact-back").tap();
+  await expect(page.getByTestId("pay-address-form")).toHaveCount(0);
+  await release.evaluate((go) => go());
+  await sendAgain(page, "shielded", null);
+  await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
+  await page.getByTestId("pay-continue").tap();
+  await authorize(page, page.getByTestId("shielded-go"));
+  await expect(page.getByTestId("shielded-refusal")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
+  await page.getByTestId("shielded-review-again").tap();
+  await authorize(page, page.getByTestId("shielded-go"));
+  await expect(page.getByTestId("shielded-done")).toBeVisible();
+});
+
 test("an unused payment to a username waits for its Finish, whose approval names them", async ({ page }) => {
   await opened(page, {});
   await sendAgain(page, "shielded", null);

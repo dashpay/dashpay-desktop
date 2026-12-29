@@ -91,9 +91,11 @@ export interface ShieldedWorld {
   poolFeeUnknown?: boolean;
   /** What `earlier_payments` says of an open payment, by its lock's txid; unset: by its state. */
   earlier?: Partial<Record<string, EarlierState>>;
-  /** What the next look at an earlier payment comes to: its arrival, or no answer. */
-  look?: "arrived" | "unchecked";
-  /** Payments that arrived after the user had said that they didn't, until they were shown that. */
+  /** What the next look at an earlier payment comes to: its arrival, for one the user answered or was warned of or
+   * (`meanwhile`) also for one "Not confirmed", or no answer. */
+  look?: "arrived" | "unchecked" | "meanwhile";
+  /** Payments that arrived after the user had been told that it is not known, or had said that they didn't, until they
+   * were shown that. */
   untold?: PendingShield[];
   /** What a Finish comes to before it uses its approval: its Dash had been used, or later payments can't be read. */
   finish?: "arrived" | "used" | "unread";
@@ -921,9 +923,9 @@ function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: st
 
 const paidThem = (p: PendingShield, to: string, payee: ShieldPayee | null) => !p.recipientUnavailable && (p.recipient === to || (!!payee && p.recipientUser?.identity === payee.identity));
 
-/** Any look settles an answered payment whose note is there; one the user said had not arrived is still to be told of. */
+/** Any look settles an answered payment whose note is there; unless the user said that it had, they are still to be told. */
 function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
-  const came = s.look === "arrived" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid)) && paidThem(p, to, payee)) : undefined;
+  const came = s.look === "arrived" || s.look === "meanwhile" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid) || (s.look === "meanwhile" && p.used)) && paidThem(p, to, payee)) : undefined;
   if (!came) return;
   s.look = undefined;
   s.pendingShields = s.pendingShields.filter((p) => p !== came);
@@ -953,7 +955,7 @@ export function paidAgain(p: PendingShield, duffs: number, at = Math.floor(FIXTU
 /** The engine's check of a new payment before its grant is used (`earlier_payment.rs`). */
 function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
   settleArrived(s, to, payee, accepted);
-  const untold = s.untold?.find((p) => (p.said || accepted.includes(p.txid)) && paidThem(p, to, payee));
+  const untold = s.untold?.find((p) => paidThem(p, to, payee));
   if (untold) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: untold.txid });
   for (const p of earlierOf(s, to, payee)) {
     if (p.state === "warn" && accepted.includes(p.txid)) continue;
@@ -1239,7 +1241,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
   answer_earlier_payment: ({ walletId, txid, arrived }: { walletId: string; txid: string; arrived: boolean }, ctx: Ctx): PaymentArrival => {
     const s = shieldedOf(ctx, walletId, "answer_earlier_payment");
     if (s.untold?.some((x) => x.txid === txid)) {
-      s.untold = s.untold.filter((x) => x.txid !== txid);
+      if (arrived) s.untold = s.untold.filter((x) => x.txid !== txid);
       return "shown";
     }
     const p = s.pendingShields.find((x) => x.txid === txid);
@@ -1250,6 +1252,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     if (look === "unchecked") return raise(SHIELDED_CODES.earlierUnchecked, "no proved answer", { kind: "txid", txid });
     if (look === "arrived") {
       s.pendingShields = s.pendingShields.filter((x) => x !== p);
+      if (!arrived) s.untold = [...(s.untold ?? []), { ...p, said: { arrived, at: Math.floor(FIXTURE_NOW.getTime() / 1000) } }];
       return "shown";
     }
     s.pendingShields = s.pendingShields.map((x) => (x === p ? { ...x, said: { arrived, at: Math.floor(FIXTURE_NOW.getTime() / 1000) } } : x));
@@ -1306,7 +1309,10 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
       const finish = s.finish;
       s.finish = undefined;
       if (finish === "unread") return raise(SHIELDED_CODES.paidSinceUnread, "what was paid since could not be read", { kind: "txid", txid });
-      if (finish === "arrived") s.pendingShields = s.pendingShields.filter((p) => p !== pending);
+      if (finish === "arrived") {
+        s.pendingShields = s.pendingShields.filter((p) => p !== pending);
+        if (pending.used || pending.said) s.untold = [...(s.untold ?? []), pending];
+      }
       else s.pendingShields = s.pendingShields.map((p) => (p === pending ? { ...p, used: true } : p));
       return { txid, usedBefore: true, state: finish === "arrived" ? { kind: "applied", balance: s.balance } : { kind: "consumptionUnknown" } };
     }

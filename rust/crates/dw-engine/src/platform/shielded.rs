@@ -1023,8 +1023,10 @@ impl DashPay {
 
     /// Keeps whether the user says that the payment by lock `txid` `arrived`,
     /// after a look that proves its Dash used and finds no sign that it did;
-    /// else nothing. It signs and sends nothing, and settles nothing. A later
-    /// answer corrects it.
+    /// else no answer. It signs and sends nothing, and settles nothing. A later
+    /// answer corrects it. One not known to have arrived, or said not
+    /// to have, that did is told before the next payment to its recipient
+    /// (`shielded.earlier_arrived`), until `arrived` says that they saw it.
     pub async fn answer_earlier_payment(
         &self,
         txid: String,

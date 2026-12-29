@@ -294,9 +294,10 @@ fn a_payment_whose_note_is_not_told_apart_can_be_answered() {
 }
 
 /// No answer is taken of a payment that is not proved used, or where that
-/// can't be asked, and one whose note is there needs none.
+/// can't be asked, and one whose note is there needs none: after "It didn't
+/// arrive" the next payment waits until the user was shown that it did.
 #[test]
-fn an_answer_needs_a_look_of_its_own() {
+fn an_answer_needs_a_look_and_an_arrival_is_shown_first() {
     let fx = Fixture::new(0);
     let lib = real_rows(&fx);
     let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
@@ -329,6 +330,9 @@ fn an_answer_needs_a_look_of_its_own() {
     }));
     assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
     assert_eq!(kept(&fx, at), None);
+    assert_eq!(pay(&fx, &lib, By::Dash, true, &[]), ARRIVED);
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+    assert!((kept(&fx, at).unwrap()).starts_with(r#"[{"arrived":true,"#));
     pay(&fx, &lib, By::Dash, true, &[]).unwrap();
 }
 
@@ -346,7 +350,7 @@ fn a_linked_payment_needs_no_answer() {
     fx.engine
         .block_on(fx.s.appdb_op(move |db| db.set_setting_durable(&key.0, &key.1, Some("1"))))
         .unwrap();
-    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
     assert_eq!(kept(&fx, at), None);
     for by in BOTH {
         pay(&fx, &lib, by, false, &[]).unwrap();
@@ -582,7 +586,7 @@ fn an_arrival_is_kept_over_an_answer_that_does_not_read() {
     let fx = Fixture::new(0);
     let lib = real_rows(&fx);
     let at = arrived_after_all(&fx, &lib, Some("{"));
-    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
     assert!((kept(&fx, at).unwrap()).starts_with(r#"[{"arrived":true,"#));
     for by in BOTH {
         pay(&fx, &lib, by, false, &[]).unwrap();
@@ -607,13 +611,709 @@ fn an_arrival_that_can_not_be_kept_is_told_and_stops_a_payment_once_more() {
         sql("CREATE TRIGGER no_answer BEFORE INSERT ON settings_kv
              WHEN NEW.key LIKE 'said:%' BEGIN SELECT RAISE(ABORT, 'injected'); END");
         let said = kept(&fx, at);
-        assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
         assert_eq!(kept(&fx, at), said, "nothing was written");
         sql("DROP TRIGGER no_answer");
         let refused = Err("shielded.earlier_arrived");
         assert_eq!(pay(&fx, &lib, by, false, &[]), refused, "{by:?}");
         assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
         pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// What the look for "It didn't arrive" came to, before the payment is known
+/// to have arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Arrived,
+    NoAnswer,
+    Open,
+    /// It was cut off.
+    CutOff,
+}
+
+/// Says that the payment by `at` didn't arrive, with `look`, and then it is
+/// known that it did.
+fn arrives_after_no(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint, look: Look) {
+    let read = |read| {
+        lib.spent_reads.lock().unwrap().insert(at, read);
+    };
+    let note = delivered(lib, at, 1);
+    match look {
+        Look::Arrived => {
+            lib.sent.lock().unwrap().push(note);
+            assert_eq!(answer(fx, lib, at, false), Ok(PaymentArrival::Shown));
+            return;
+        }
+        Look::NoAnswer => {
+            read(SpentRead::Unread);
+            let unchecked = Err("shielded.earlier_unchecked");
+            assert_eq!(answer(fx, lib, at, false), unchecked);
+        }
+        Look::Open => {
+            read(SpentRead::Unspent);
+            assert_eq!(answer(fx, lib, at, false), Err("shielded.earlier_open"));
+        }
+        Look::CutOff => {
+            lib.spent_hangs.store(true, Ordering::SeqCst);
+            let wallet = fx.wallet;
+            let cut = run(fx, lib, move |s, lib| async move {
+                let txid = at.txid.to_string();
+                let answer = earlier::answer(&s, wallet, &*lib, &txid, false);
+                tokio::time::timeout(LOOK / 3, answer).await.is_err()
+            });
+            assert!(cut, "set up");
+            lib.spent_hangs.store(false, Ordering::SeqCst);
+        }
+    }
+    read(SpentRead::Consumed);
+    lib.sent.lock().unwrap().push(note);
+    found(fx, lib, Finds::Check, at);
+}
+
+/// Whether a payment to `to`, `named` as alice's, would go from the Dash
+/// wallet.
+fn admitted(fx: &Fixture, lib: &Arc<FakeShielded>, to: OrchardAddress, named: bool) -> Paid {
+    let (wallet, payee) = (fx.wallet, named.then(alice));
+    run(fx, lib, move |s, lib| async move {
+        let to = to.to_bech32m_string(Network::Regtest);
+        earlier::admit(&s, wallet, &*lib, &to, payee.as_ref(), &[], true).await
+    })
+    .map_err(|e| e.code())
+}
+
+/// The payments whose arrival the user is to be told of.
+fn tells(fx: &Fixture) -> Vec<Txid> {
+    let (s, scope) = (Arc::clone(&fx.s), format!("shield-dispatch:{}", fx.wallet));
+    let marks = fx.engine.block_on(async move {
+        s.appdb_op(move |db| db.settings_with_prefix(&scope, "tell:"))
+            .await
+    });
+    (marks.unwrap().iter())
+        .map(|(key, _)| key["tell:".len()..].parse().unwrap())
+        .collect()
+}
+
+const ARRIVED: Paid = Err("shielded.earlier_arrived");
+
+/// Takes the noted doubt about the payment by `at` away, as in the records of
+/// a version that noted none.
+fn untell(fx: &Fixture, at: OutPoint) {
+    let (scope, key) = (
+        format!("shield-dispatch:{}", fx.wallet),
+        format!("tell:{}", at.txid),
+    );
+    fx.engine
+        .block_on(fx.s.appdb_op(move |db| db.set_setting_durable(&scope, &key, None)))
+        .unwrap();
+}
+
+/// Runs `sql` on the fixture's `app.sqlite`.
+fn sql(fx: &Fixture, sql: &str) {
+    let db = rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE));
+    db.unwrap().execute_batch(sql).unwrap();
+}
+
+const NO_DOUBT: &str = "CREATE TRIGGER no_doubt BEFORE INSERT ON settings_kv
+    WHEN NEW.key LIKE 'tell:%' BEGIN SELECT RAISE(ABORT, 'injected'); END";
+
+/// "It didn't arrive", and it did: the next payment to them is refused until
+/// the user was shown that, also after a restart. Nobody else waits for it.
+#[test]
+fn an_arrival_is_told_before_the_next_payment() {
+    let cases = [Look::Arrived, Look::NoAnswer, Look::Open, Look::CutOff]
+        .into_iter()
+        .flat_map(|look| [false, true].map(|named| (look, named)))
+        .flat_map(|(look, named)| BOTH.map(|by| (look, named, by)))
+        .flat_map(|(look, named, by)| [false, true].map(|closes| (look, named, by, closes)));
+    for (look, named, by, closes) in cases {
+        let case = format!("{look:?}, named: {named}, {by:?}, closes: {closes}");
+        let mut fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, named, SpentRead::Consumed);
+        arrives_after_no(&fx, &lib, at, look);
+        for _ in 0..2 {
+            if closes {
+                super::unfinished::reopen(&mut fx, &lib);
+            }
+            assert_eq!(standing(&fx, &lib, named), [], "{case}");
+            assert_eq!(admitted(&fx, &lib, payee(), false), Ok(()), "{case}");
+            assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED, "{case}");
+        }
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        // Once in all, whichever balance pays them and by which name.
+        for (by, named) in BOTH.into_iter().flat_map(|b| [(b, true), (b, false)]) {
+            assert_eq!(standing(&fx, &lib, named), [], "{case}");
+            pay(&fx, &lib, by, named, &[]).unwrap();
+        }
+    }
+}
+
+/// The user was asked whether it arrived, and gave no answer: they may have
+/// asked its recipient. Once it arrived, the next payment to that person is
+/// refused until they were shown that. While it didn't, the question comes
+/// again as before.
+#[test]
+fn an_arrival_after_the_question_is_told_before_the_next_payment() {
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|named| BOTH.map(|by| (named, by)))
+        .flat_map(|(named, by)| [false, true].map(|closes| (named, by, closes)));
+    for (named, by, closes) in cases {
+        let case = format!("named: {named}, {by:?}, closes: {closes}");
+        let mut fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, named, SpentRead::Consumed);
+        let asks = [(at.txid, EarlierState::Unconfirmed)];
+        assert_eq!(standing(&fx, &lib, named), asks, "{case}");
+        let unconfirmed = Err("shielded.earlier_unconfirmed");
+        assert_eq!(pay(&fx, &lib, by, named, &[]), unconfirmed, "{case}");
+
+        let note = delivered(&lib, at, 1);
+        lib.sent.lock().unwrap().push(note);
+        found(&fx, &lib, Finds::Check, at);
+        for _ in 0..2 {
+            if closes {
+                super::unfinished::reopen(&mut fx, &lib);
+            }
+            assert_eq!(standing(&fx, &lib, named), [], "{case}");
+            assert_eq!(admitted(&fx, &lib, payee(), false), Ok(()), "{case}");
+            assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED, "{case}");
+        }
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        pay(&fx, &lib, by, named, &[]).unwrap();
+    }
+}
+
+/// An arrival is told by the person, not by the way they are paid: to the
+/// address the payment went to, by the username, and by the username at an
+/// address it has now. The new address alone is nobody known.
+#[test]
+fn an_arrival_is_told_by_username_and_by_address() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, true, SpentRead::Consumed);
+    arrives_after_no(&fx, &lib, at, Look::Arrived);
+    assert_eq!(admitted(&fx, &lib, stranger(), true), ARRIVED);
+    assert_eq!(admitted(&fx, &lib, stranger(), false), ARRIVED);
+    assert_eq!(admitted(&fx, &lib, payee(), true), ARRIVED);
+    assert_eq!(admitted(&fx, &lib, payee(), false), Ok(()));
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+    for (to, named) in [(stranger(), true), (stranger(), false), (payee(), true)] {
+        assert_eq!(admitted(&fx, &lib, to, named), Ok(()));
+    }
+}
+
+/// Only an arrival stops a payment: not the question, once it is answered, nor
+/// "It didn't arrive" while that is so, for as many payments as are made, nor
+/// a question about a payment that can't have arrived.
+#[test]
+fn what_did_not_arrive_stops_no_payment() {
+    for by in BOTH {
+        for arrived in [Some(true), Some(false), None] {
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+            let asks = [(at.txid, EarlierState::Unconfirmed)];
+            assert_eq!(standing(&fx, &lib, false), asks);
+            if let Some(arrived) = arrived {
+                assert_eq!(answer(&fx, &lib, at, arrived), Ok(PaymentArrival::Said));
+                assert_eq!(tells(&fx), [], "the answer says it now");
+            } else {
+                let left = SpentRead::Remaining { credits: 5_000_000 };
+                lib.spent_reads.lock().unwrap().insert(at, left);
+                let wallet = fx.wallet;
+                run(&fx, &lib, move |s, lib| async move {
+                    super::super::unfinished_shields::read_spent(&s, wallet, &*lib, at).await;
+                });
+            }
+            for _ in 0..2 {
+                assert_eq!(standing(&fx, &lib, false), [], "{arrived:?}");
+                pay(&fx, &lib, by, false, &[]).unwrap();
+            }
+        }
+    }
+}
+
+/// A payment that Platform refused didn't arrive, also once what was left of it
+/// was recovered, which settles it: it stops nothing and is never said to have
+/// arrived, whatever was noted or answered. A kept answer stands alone, as an
+/// earlier version kept it.
+#[test]
+fn a_recovered_payment_is_not_said_to_have_arrived() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Doubt {
+        Asked,
+        Said,
+        Warned,
+    }
+    for doubt in [Doubt::Asked, Doubt::Said, Doubt::Warned] {
+        for (by, removed) in BOTH.into_iter().flat_map(|b| [false, true].map(|r| (b, r))) {
+            let case = format!("{doubt:?}, {by:?}, removed: {removed}");
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let now = match doubt {
+                Doubt::Warned => SpentRead::Unspent,
+                Doubt::Asked | Doubt::Said => SpentRead::Consumed,
+            };
+            let at = unanswered(&fx, &lib, false, now);
+            match doubt {
+                Doubt::Asked => assert_eq!(standing(&fx, &lib, false).len(), 1),
+                Doubt::Said => {
+                    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Said));
+                    assert_eq!(tells(&fx), []);
+                }
+                Doubt::Warned => {
+                    lib.spent_hangs.store(true, Ordering::SeqCst);
+                    pay(&fx, &lib, by, false, &[at]).unwrap_err();
+                    lib.spent_hangs.store(false, Ordering::SeqCst);
+                }
+            }
+            let wallet = fx.wallet;
+            run(&fx, &lib, move |s, lib| async move {
+                record_remaining(&s, wallet, LockKindId::Shielded, at, 5_000_000).await;
+                ShieldedLib::settle(&*lib, at.txid).await.unwrap();
+                if removed {
+                    // What a recover marks stays when the wallet goes, the
+                    // kept rest doesn't.
+                    s.appdb_op(move |db| {
+                        let (scope, local) = (
+                            format!("shield-dispatch:{wallet}"),
+                            dw_appdb::local_scope(&wallet.to_string()),
+                        );
+                        let mark = format!("remainder:{}", at.txid);
+                        db.set_setting_durable(&scope, &mark, Some("1"))?;
+                        let left = format!("recovery.shield.remaining.{at}");
+                        assert!(db.setting(&local, &left)?.is_some(), "set up");
+                        db.set_setting_durable(&local, &left, None)
+                    })
+                    .await
+                    .unwrap();
+                }
+            });
+            assert_eq!(standing(&fx, &lib, false), [], "{case}");
+            for arrived in [false, true] {
+                let open = Err("shielded.earlier_open");
+                assert_eq!(answer(&fx, &lib, at, arrived), open, "{case}");
+            }
+            pay(&fx, &lib, by, false, &[at]).unwrap();
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
+    }
+}
+
+/// The app says "Not confirmed" of a payment, on Home and in its details,
+/// before anyone opened Send: once it arrived, that is told too.
+#[test]
+fn an_arrival_after_not_confirmed_is_told_before_the_next_payment() {
+    for (named, by) in [false, true].into_iter().flat_map(|n| BOTH.map(|b| (n, b))) {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, named, SpentRead::Consumed);
+        checked_open(&fx, &lib, &Arc::default());
+        assert_eq!(tells(&fx), [at.txid]);
+        // One known used before the doubt was noted gets it at the next look.
+        untell(&fx, at);
+        checked_open(&fx, &lib, &Arc::default());
+        assert_eq!(tells(&fx), [at.txid]);
+        let note = delivered(&lib, at, 1);
+        lib.sent.lock().unwrap().push(note);
+        checked_open(&fx, &lib, &Arc::default());
+        assert!(lib.settles.lock().unwrap().contains(&at.txid), "set up");
+        assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED);
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        pay(&fx, &lib, by, named, &[]).unwrap();
+    }
+}
+
+/// "Not confirmed" is said also where the doubt can't be noted, which is tried
+/// again at the next look. It is noted once: not at every look, and not again
+/// after an answer.
+#[test]
+fn a_doubt_is_noted_once_and_holds_up_no_status() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+    sql(&fx, NO_DOUBT);
+    let used = || {
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            shield_used::is_used(&s, wallet, at.txid).await
+        })
+    };
+    checked_open(&fx, &lib, &Arc::default());
+    assert!(used());
+    assert_eq!(tells(&fx), []);
+    sql(&fx, "DROP TRIGGER no_doubt");
+    checked_open(&fx, &lib, &Arc::default());
+    assert_eq!(tells(&fx), [at.txid]);
+
+    // Every further write of it leaves a trace.
+    sql(
+        &fx,
+        "CREATE TABLE written (n); CREATE TRIGGER count_doubt AFTER UPDATE ON settings_kv
+         WHEN NEW.key LIKE 'tell:%' BEGIN INSERT INTO written VALUES (1); END;
+         CREATE TRIGGER count_new AFTER INSERT ON settings_kv
+         WHEN NEW.key LIKE 'tell:%' BEGIN INSERT INTO written VALUES (1); END",
+    );
+    let written = || {
+        let db = rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE));
+        let count = db
+            .unwrap()
+            .query_row("SELECT count(*) FROM written", [], |r| r.get(0));
+        count.unwrap()
+    };
+    for _ in 0..3 {
+        checked_open(&fx, &lib, &Arc::default());
+        assert_eq!(standing(&fx, &lib, false).len(), 1);
+    }
+    assert_eq!(written(), 0u32);
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Said));
+    assert_eq!(tells(&fx), []);
+    for _ in 0..3 {
+        checked_open(&fx, &lib, &Arc::default());
+        assert_eq!(standing(&fx, &lib, false), []);
+    }
+    assert_eq!((written(), tells(&fx)), (0, vec![]));
+}
+
+/// A question about a payment that the wallet has no record of notes the doubt
+/// too.
+#[test]
+fn a_question_with_no_record_of_the_payment_notes_the_doubt() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+    caught_up(&fx);
+    *lib.rows_read.lock().unwrap() = Some(None);
+    let asks = [(at.txid, EarlierState::Unconfirmed)];
+    assert_eq!(standing(&fx, &lib, false), asks);
+    assert_eq!(tells(&fx), [at.txid]);
+}
+
+/// "Send anyway" ends the doubt about a payment that may still go through, and
+/// the looks at it that follow bring none.
+#[test]
+fn a_look_after_send_anyway_notes_no_doubt() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+        pay(&fx, &lib, by, false, &[at]).unwrap();
+        for _ in 0..3 {
+            checked_open(&fx, &lib, &Arc::default());
+            let warns = [(at.txid, EarlierState::Warn)];
+            assert_eq!(standing(&fx, &lib, false), warns, "{by:?}");
+        }
+        assert_eq!(tells(&fx), [], "{by:?}");
+    }
+}
+
+/// A Finish ends the doubt about its payment once that is recorded as arrived.
+/// Without a result the doubt stays, and an arrival is told.
+#[test]
+fn a_finish_ends_the_doubt_once_its_payment_arrived() {
+    for arrives in [true, false] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+        let open = Err("shielded.earlier_open");
+        assert_eq!(answer(&fx, &lib, at, false).map(drop), open);
+        assert_eq!(tells(&fx), [at.txid]);
+        let how = if arrives {
+            Applied::Done
+        } else {
+            Applied::Unknown
+        };
+        *lib.applies.lock().unwrap() = Some(Ok(how));
+        let wallet = fx.wallet;
+        let state = run(&fx, &lib, move |s, lib| async move {
+            let status = pool::status(&*lib).await.unwrap();
+            let status = pool::marked_status(&s, wallet, &*lib, status)
+                .await
+                .unwrap();
+            let grant = payment_grant(&s, wallet, 1, status.pending_shields[0].payment_plan);
+            let txid = at.txid.to_string();
+            let done = pool::resume(&s, wallet, &*lib, &txid, &grant).await;
+            done.unwrap().state
+        });
+        if arrives {
+            assert!(matches!(state, ShieldState::Applied { .. }), "{state:?}");
+            assert!(lib.settles.lock().unwrap().contains(&at.txid));
+            assert_eq!(tells(&fx), []);
+        } else {
+            assert_eq!(state, ShieldState::ConsumptionUnknown);
+            assert_eq!(tells(&fx), [at.txid]);
+            lib.spent_reads
+                .lock()
+                .unwrap()
+                .insert(at, SpentRead::Consumed);
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            found(&fx, &lib, Finds::Check, at);
+            assert_eq!(pay(&fx, &lib, By::Dash, false, &[]), ARRIVED);
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        }
+        for by in BOTH {
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
+    }
+}
+
+/// "It didn't arrive" with no answer from the network leaves the payment as it
+/// was: open, unanswered, and in the way as before.
+#[test]
+fn a_look_without_an_answer_leaves_the_payment_open() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+    let finish = [(at.txid, EarlierState::Finish)];
+    assert_eq!(standing(&fx, &lib, true), finish);
+    let read = |read| {
+        lib.spent_reads.lock().unwrap().insert(at, read);
+    };
+    read(SpentRead::Unread);
+    let unchecked = Err("shielded.earlier_unchecked");
+    assert_eq!(answer(&fx, &lib, at, false).map(drop), unchecked);
+    assert_eq!(kept(&fx, at), None);
+    assert!(lib.settles.lock().unwrap().is_empty());
+    assert_eq!(pending_of(&fx, &lib).len(), 1);
+    assert_eq!(
+        standing(&fx, &lib, true),
+        [(at.txid, EarlierState::Unchecked)]
+    );
+    for by in BOTH {
+        assert_eq!(pay(&fx, &lib, by, true, &[]), unchecked, "{by:?}");
+    }
+    read(SpentRead::Unspent);
+    assert_eq!(standing(&fx, &lib, true), finish);
+    for by in BOTH {
+        let open = Err("shielded.earlier_open");
+        assert_eq!(pay(&fx, &lib, by, true, &[]), open, "{by:?}");
+    }
+    read(SpentRead::Consumed);
+    let asks = [(at.txid, EarlierState::Unconfirmed)];
+    assert_eq!(standing(&fx, &lib, true), asks);
+}
+
+/// Where the user's doubt can't be noted, neither "It didn't arrive" nor a
+/// payment past a warning goes on, with nothing asked of the network; both can
+/// be tried again.
+#[test]
+fn a_doubt_that_can_not_be_noted_stops_what_needs_it() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+    let asked = || lib.spent_asked.lock().unwrap().len();
+    sql(&fx, NO_DOUBT);
+    let asks = [(at.txid, EarlierState::Unconfirmed)];
+    assert_eq!(standing(&fx, &lib, false), asks, "asked all the same");
+    let before = asked();
+    assert!(answer(&fx, &lib, at, false).is_err());
+    assert_eq!((asked(), kept(&fx, at)), (before, None));
+    assert_eq!(standing(&fx, &lib, false), asks);
+    sql(&fx, "DROP TRIGGER no_doubt");
+    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Said));
+    assert_eq!(standing(&fx, &lib, false), []);
+
+    let open = unanswered(&fx, &lib, false, SpentRead::Unspent);
+    sql(&fx, NO_DOUBT);
+    let before = asked();
+    for by in BOTH {
+        assert!(pay(&fx, &lib, by, false, &[open]).is_err(), "{by:?}");
+    }
+    assert_eq!(asked(), before);
+    sql(&fx, "DROP TRIGGER no_doubt");
+    for by in BOTH {
+        pay(&fx, &lib, by, false, &[open]).unwrap();
+    }
+    assert!(!tells(&fx).contains(&open.txid), "both went past it");
+}
+
+/// "Send anyway" keeps the doubt about the payment it goes past until the new
+/// one went, and is known to have: refused, or with no result, the doubt
+/// stays, and an arrival is told before the next payment.
+#[test]
+fn a_warned_payment_is_doubted_until_the_new_one_went() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum New {
+        Went,
+        Refused,
+        NoResult,
+    }
+    for new in [New::Went, New::Refused, New::NoResult] {
+        for by in BOTH {
+            let case = format!("{new:?}, {by:?}");
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+            let read = |read| {
+                lib.spent_reads.lock().unwrap().insert(at, read);
+            };
+            match new {
+                New::Went => {
+                    pay(&fx, &lib, by, false, &[at]).unwrap();
+                    // It arrived, with a note of its own.
+                    let note = delivered(&lib, at, 2);
+                    lib.sent.lock().unwrap().push(note);
+                }
+                New::Refused => {
+                    read(SpentRead::Unread);
+                    let unchecked = Err("shielded.earlier_unchecked");
+                    assert_eq!(pay(&fx, &lib, by, false, &[at]), unchecked, "{case}");
+                }
+                New::NoResult => {
+                    let second = unanswered(&fx, &lib, false, SpentRead::Unspent);
+                    assert_eq!(tells(&fx), [at.txid], "{case}");
+                    let lib = Arc::clone(&lib);
+                    // It arrived, with a note of its own.
+                    let note = delivered(&lib, second, 2);
+                    lib.sent.lock().unwrap().push(note);
+                    fx.engine
+                        .block_on(async move { ShieldedLib::settle(&*lib, second.txid).await })
+                        .unwrap();
+                }
+            }
+            let doubted = new != New::Went;
+            assert_eq!(!tells(&fx).is_empty(), doubted, "{case}");
+            read(SpentRead::Consumed);
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            found(&fx, &lib, Finds::Check, at);
+            if doubted {
+                assert_eq!(pay(&fx, &lib, by, false, &[]), ARRIVED, "{case}");
+                assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+            }
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
+    }
+}
+
+/// A new payment ends the doubt about those the user was warned of, and no
+/// other. Two are open, and only one was shown: nothing goes, and once the
+/// other one arrived, that is told.
+#[test]
+fn a_new_payment_ends_no_other_doubt() {
+    for by in BOTH {
+        for refused in [false, true] {
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let [shown, other] = [0; 2].map(|_| unanswered(&fx, &lib, false, SpentRead::Unspent));
+            let open = "shielded.earlier_open";
+            assert_eq!(answer(&fx, &lib, other, false), Err(open));
+            assert_eq!(pay(&fx, &lib, by, false, &[shown]), Err(open), "{by:?}");
+            let read = |read| {
+                lib.spent_reads.lock().unwrap().insert(other, read);
+            };
+            if refused {
+                // It stands in no way, and stays noted.
+                read(SpentRead::Remaining { credits: 5_000_000 });
+                pay(&fx, &lib, by, false, &[shown]).unwrap();
+                assert_eq!(tells(&fx), [other.txid], "{by:?}");
+                continue;
+            }
+            read(SpentRead::Consumed);
+            // A note for each, as nothing tells the two payments apart.
+            for cmx in [1, 2] {
+                let note = delivered(&lib, other, cmx);
+                lib.sent.lock().unwrap().push(note);
+            }
+            assert_eq!(pay(&fx, &lib, by, false, &[shown]), ARRIVED, "{by:?}");
+            assert_eq!(answer(&fx, &lib, other, true), Ok(PaymentArrival::Shown));
+            assert_eq!(tells(&fx), [shown.txid], "{by:?}");
+            pay(&fx, &lib, by, false, &[shown]).unwrap();
+            assert_eq!(tells(&fx), [], "{by:?}");
+        }
+    }
+}
+
+/// Records without a noted doubt read as they did: a payment that arrived is
+/// told where the kept answer says that it didn't, and only there.
+#[test]
+fn records_without_a_noted_doubt_read_as_before() {
+    for said in [Some(false), Some(true), None] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+        assert_eq!(
+            standing(&fx, &lib, false),
+            [(at.txid, EarlierState::Unconfirmed)]
+        );
+        if let Some(arrived) = said {
+            assert_eq!(answer(&fx, &lib, at, arrived), Ok(PaymentArrival::Said));
+        }
+        untell(&fx, at);
+        let note = delivered(&lib, at, 1);
+        lib.sent.lock().unwrap().push(note);
+        found(&fx, &lib, Finds::Look, at);
+        for by in BOTH {
+            let paid = pay(&fx, &lib, by, false, &[]);
+            assert_eq!(paid.is_err(), said == Some(false), "{said:?}: {paid:?}");
+        }
+    }
+}
+
+/// Like the payment's other marks, the noted doubt stays when the wallet is
+/// removed, for the day it comes back.
+#[test]
+fn a_noted_doubt_outlives_the_wallets_removal() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+    arrives_after_no(&fx, &lib, at, Look::Arrived);
+    assert_eq!(tells(&fx), [at.txid]);
+    let appdb = fx.s.live().unwrap().appdb;
+    appdb.delete_wallet(&fx.wallet.to_string()).unwrap();
+    assert_eq!(tells(&fx), [at.txid]);
+}
+
+/// Of two such payments to one person, each is told.
+#[test]
+fn two_arrivals_are_both_told() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let two = [0; 2].map(|_| unanswered(&fx, &lib, false, SpentRead::Unspent));
+        for at in two {
+            let used = SpentRead::Consumed;
+            lib.spent_reads.lock().unwrap().insert(at, used);
+        }
+        for at in two {
+            assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Said));
+        }
+        for (at, cmx) in two.into_iter().zip(1..) {
+            let note = delivered(&lib, at, cmx);
+            lib.sent.lock().unwrap().push(note);
+        }
+        for at in two {
+            assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+        }
+        for at in two {
+            assert_eq!(pay(&fx, &lib, by, false, &[]), ARRIVED, "{by:?}");
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        }
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// "It arrived" leaves nothing to tell, also over an earlier "It didn't".
+#[test]
+fn an_arrival_the_user_knew_of_is_not_told() {
+    for doubted in [false, true] {
+        for by in BOTH {
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+            if doubted {
+                assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Said));
+            }
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+            assert_eq!(tells(&fx), []);
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
     }
 }
 
@@ -1357,7 +2057,8 @@ fn started_anew(lib: &FakeShielded) {
 }
 
 /// After a start, a used payment that did arrive asks nothing: the look scans,
-/// finds its note and settles it, and the new payment goes.
+/// finds its note and settles it. The user was asked about it before, so the
+/// new payment waits until they were shown that.
 #[test]
 fn after_a_start_an_arrived_payment_asks_nothing_once_scanned() {
     for (named, by) in [false, true].into_iter().flat_map(|n| BOTH.map(|b| (n, b))) {
@@ -1372,6 +2073,8 @@ fn after_a_start_an_arrived_payment_asks_nothing_once_scanned() {
             Some(Box::new(move || finds.sent.lock().unwrap().push(note)));
         assert_eq!(standing(&fx, &lib, named), [], "{named} {by:?}");
         assert_eq!(*lib.settles.lock().unwrap(), [at.txid]);
+        assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED);
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
         pay(&fx, &lib, by, named, &[]).unwrap();
     }
 }
@@ -1528,6 +2231,8 @@ fn a_warned_payment_that_arrives_refuses_the_new_one() {
         found(&fx, &lib, finds, at);
         let arrived = Err("shielded.earlier_arrived");
         assert_eq!(pay(&fx, &lib, by, false, &[at]), arrived, "{finds:?}");
+        assert_eq!(pay(&fx, &lib, by, false, &[]), arrived, "until it is seen");
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
         pay(&fx, &lib, by, false, &[]).unwrap();
     }
 }

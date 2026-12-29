@@ -236,6 +236,9 @@ async fn settled(
         if let Err(error) = mark {
             tracing::warn!(%at, %error, "a payment's used lock could not be marked");
         }
+        // From here on the app says that it isn't confirmed, whatever comes of
+        // this.
+        super::earlier_payment::note_unconfirmed(session, wallet, at.txid).await;
         return Settled::No;
     }
     if let Err(error) = lib.settle(at.txid).await {

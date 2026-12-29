@@ -2869,6 +2869,9 @@ pub(crate) async fn send(
     let payee = (options.tip).map(|payee| PayeeSlot::set(session, wallet, payee));
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
+    if spent.state == ShieldedSpendState::Done {
+        super::earlier_payment::went(session, wallet, &accepted).await;
+    }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
     };
@@ -3859,7 +3862,11 @@ pub(crate) async fn shield_from(
         })
         .await;
     drop(claim);
-    finish_lock(session, wallet, lib, &lease, &signer, step, funded).await
+    let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
+    if matches!(shielded.state, ShieldState::Applied { .. }) {
+        super::earlier_payment::went(session, wallet, accepted).await;
+    }
+    Ok(shielded)
 }
 
 /// The shield's funding key: a drain's lock is a shield's too.
@@ -4189,6 +4196,9 @@ pub(crate) async fn resume(
         .uncounted_funding_signer()
         .map_err(PlatformError::from)?;
     let state = apply(session, wallet, lib, &lease, &signer, pending.outpoint).await;
+    if matches!(state, ShieldState::Applied { .. }) {
+        super::earlier_payment::went(session, wallet, &[txid]).await;
+    }
     Ok(outcome(state))
 }
 

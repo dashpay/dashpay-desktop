@@ -121,6 +121,10 @@ for (const [finish, says] of [
     await page.evaluate((f) => { window.__dwFixture!.world.pending.shielded!.finish = f; }, finish);
     await authorize(page, page.getByTestId("finish-go"));
     await expect(page.getByTestId("transfer-sheet")).toContainText(says);
+    // An arrival read here is not said once more.
+    const seen = () => page.evaluate(() => window.__dwFixture!.calls.includes("answer_earlier_payment"));
+    if (finish === "arrived") await expect.poll(seen).toBe(true);
+    else expect(await seen()).toBe(false);
   });
 
 test("a payment that listed nothing paid since is refused with the review it needs", async ({ page }) => {
