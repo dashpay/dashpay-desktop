@@ -1078,7 +1078,7 @@ export function Pay({
   // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
   // and only while the form still says what was refused.
   const [returning, setReturning] = useState<{ of: string; looked: boolean } | null>(null);
-  const formSays = JSON.stringify([earlier.to, tip?.identity, source, amount.text]);
+  const formSays = JSON.stringify([earlier.to, tip?.identity, source, amount.text, memo, coinsChosen && advanced.selected]);
   const lookingAgain = returning !== null && !returning.looked;
   // On a phone what an earlier payment asks makes the pinned footer taller: the amount being typed stays above it.
   const asksAbove = compact && earlier.holds;
@@ -1621,7 +1621,7 @@ export function Pay({
         />
       )}
       {warned && warningStands && (
-        <EarlierWarning warns={earlier.warns} tip={tip} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
+        <EarlierWarning warns={earlier.warns} to={earlier.to} walletId={walletId} network={network} tip={tip} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

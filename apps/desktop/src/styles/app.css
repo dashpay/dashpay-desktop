@@ -4483,6 +4483,80 @@ select.verbatim,
   display: contents;
 }
 
+/* A payment under way (SendingSteps.tsx), in the room its approval had. */
+.sending-steps {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--dw-space-l);
+}
+
+.sending-bar {
+  height: var(--dw-space-xs);
+  overflow: hidden;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-progress-track);
+}
+
+.sending-bar-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dw-role-accent);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.sending-bar:dir(rtl) .sending-bar-fill {
+  transform-origin: right;
+}
+
+.sending-steps ol {
+  display: grid;
+  gap: var(--dw-space-s);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sending-steps li {
+  display: grid;
+  grid-template-columns: var(--dw-space-xl) minmax(0, 1fr);
+  gap: var(--dw-space-s);
+  color: var(--dw-role-text-secondary);
+}
+
+.sending-steps li[data-state="current"] {
+  color: var(--dw-role-text-primary);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+.sending-mark {
+  display: grid;
+  place-items: center;
+  height: 1lh;
+}
+
+.sending-steps li[data-state="done"] .sending-mark {
+  color: var(--dw-role-success-text);
+}
+
+.sending-steps li[data-state="upcoming"] .sending-mark::before {
+  content: "";
+  width: var(--dw-space-xs);
+  height: var(--dw-space-xs);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+
+.sending-hint {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
 /* The sent state's check mark is the phone's (compact-money.css). */
 .success-mark {
   display: none;
@@ -4711,6 +4785,16 @@ select.verbatim,
 
 .tx-detail-note.earlier-payment .earlier-actions {
   justify-content: center;
+}
+
+/* In the review before a payment is finished: the address it goes to stands out from the words around it. */
+.sheet .finish-address {
+  color: var(--dw-role-text-primary);
+}
+
+/* A payment's day and time in the review before its Finish stay together. */
+.finish-when {
+  white-space: nowrap;
 }
 
 .pay-footer {
@@ -8839,17 +8923,17 @@ button.bell-row-open:focus-visible {
 }
 
 /* A button that asks the network before it goes on: its spinner stands over its label, so its box stays. */
-.registration-asks[data-busy] {
+.asks-network[data-busy] {
   position: relative;
 }
 
-.registration-asks[data-busy] > .dash-button-spinner {
+.asks-network[data-busy] > .dash-button-spinner {
   position: absolute;
   inset: 0;
   margin: auto;
 }
 
-.registration-asks[data-busy] > :not(.dash-button-spinner) {
+.asks-network[data-busy] > :not(.dash-button-spinner) {
   opacity: 0;
 }
 
@@ -9297,8 +9381,9 @@ button.bell-row-open:focus-visible {
   }
 }
 
-/* A window ×'s icon is the vector icon set's, which is styled only in the phone's layout
+/* A window ×'s icon, and a done step's tick, is the vector icon set's, which is styled only in the phone's layout
    (compact-design.css): in a window it draws its stroke here, as there. */
+.sending-mark .vicon,
 .transfer-attention-dismiss .vicon,
 .notice-dismiss .vicon {
   display: inline-block;

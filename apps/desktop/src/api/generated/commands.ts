@@ -3271,8 +3271,9 @@ export function shieldPayment(walletId: string, to: string, amountDuffs: number,
  * The earlier payments of the Dash wallet to the person at the Shielded
  * address `to` (`payee`: the username it belongs to) that stand between
  * them and a new payment, oldest first; empty where none does. For one
- * whose result is not known it asks Platform and scans, 30 seconds at
- * most.
+ * whose result is not known it asks Platform and scans. That takes 30
+ * seconds at most, once another Shielded payment of the wallet that
+ * runs has ended.
  */
 export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
   return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
@@ -5373,9 +5374,10 @@ export function cardsrelayGiftCardBroadcast(orderId: string, draft: number, prep
  * Pays a CardsRelay order's Shielded invoice, once, under a
  * `platformOp` grant of its quote. `invoice` is the one the user
  * reviewed: refused, the grant unused, unless the order still asks for it.
+ * `progress_id`: the payment's steps are told as `moveProgress` events.
  */
-export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string): Promise<BroadcastOutcome> {
-  return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant });
+export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId: number | null): Promise<BroadcastOutcome> {
+  return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant, progressId });
 }
 
 /**
@@ -6475,7 +6477,7 @@ export type CommandArgs = {
   cardsrelay_gift_card_delete_order: { walletId: string; orderId: string };
   cardsrelay_gift_card_draft: { walletId: string; orderId: string };
   cardsrelay_gift_card_broadcast: { orderId: string; draft: number; prepared: number };
-  cardsrelay_gift_card_pay_shielded: { walletId: string; orderId: string; invoice: GiftInvoice; grant: string };
+  cardsrelay_gift_card_pay_shielded: { walletId: string; orderId: string; invoice: GiftInvoice; grant: string; progressId: number | null };
   bitrefill_gift_card_account: { walletId: string };
   bitrefill_gift_card_resume: { walletId: string };
   bitrefill_gift_card_sign_in: { walletId: string };
@@ -8224,6 +8226,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.earlier_unconfirmed",
   "shielded.earlier_arrived",
   "shielded.earlier_unchecked",
+  "shielded.paid_since",
+  "shielded.paid_since_unread",
   "shielded.spend_pending",
   "shielded.spend_refused",
   "shielded.mixing_active",

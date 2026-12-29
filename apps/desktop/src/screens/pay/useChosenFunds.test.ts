@@ -90,11 +90,13 @@ async function closedWhileWaiting(prepare: DraftApi["prepare"], estimate: DraftA
   const shown = await draft.estimate(SPEC);
   const funding = draft.funding!(shown, SPEC)!;
   w.land();
-  const running = funding.run("grant");
+  const shieldedMove = vi.spyOn(w.b as Backend, "shieldedMove");
+  const running = funding.run("grant", 5);
   running.catch(() => undefined);
   await act(async () => root!.unmount());
   root = null;
   await running;
+  expect(shieldedMove.mock.calls.map((args) => args[5])).toEqual([5]);
   return { draft, funding };
 }
 
@@ -217,16 +219,17 @@ async function fromBoth(move?: () => Promise<unknown>) {
     },
     coinjoinStatus: async () => ({ balances: { fullyMixed: 0 } }),
   });
-  const pay = async () => draft().funding!(await draft().estimate(spec), spec)!.run("grant");
+  const pay = async () => draft().funding!(await draft().estimate(spec), spec)!.run("grant", 5);
   return { spec, estimate, shieldedMove, answered, draft, pay };
 }
 
 it("a payment both balances make is ended by a lock too, and never estimated on another draft after it", async () => {
   vi.useFakeTimers();
   try {
-    const { estimate, pay } = await fromBoth();
+    const { estimate, pay, shieldedMove } = await fromBoth();
     const refused = expect(pay()).rejects.toMatchObject({ text: "Dash moved.", moved: true });
     await vi.advanceTimersByTimeAsync(10);
+    expect(shieldedMove.mock.calls.map((args) => args[5])).toEqual([5]);
     const asked = estimate.mock.calls.length;
     resetWalletGate(true);
     resetWalletGate(false);

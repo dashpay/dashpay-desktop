@@ -382,9 +382,23 @@ export function PinKeys({ entry, disabled = false, biometric, testId }: { entry:
   );
 }
 
+/** Which PIN a pad asks for, said to a screen reader as it changes, also where focus doesn't move. Nothing is said of the
+ * first: its heading is read. It stands outside what is drawn anew for the next PIN. */
+export function PinAsked({ children }: { children: string }) {
+  const [first] = useState(children);
+  const [changed, setChanged] = useState(false);
+  if (!changed && children !== first) setChanged(true);
+  return (
+    <span className="sr-only" role="status" data-testid="pin-asked">
+      {changed ? children : ""}
+    </span>
+  );
+}
+
 /** Dots over keys, for a sheet or a step; the caller keeps the entry. */
 export function PinPadView({
   title,
+  asks = false,
   testId,
   entry,
   disabled = false,
@@ -398,6 +412,8 @@ export function PinPadView({
   verifying?: boolean;
   /** The pad's own heading; leave it out where the screen's title says it. */
   title?: ReactNode;
+  /** It is one of several PINs asked for in a row: only the heading says which, so a short phone keeps it (pin.css). */
+  asks?: boolean;
   testId: string;
   entry: PinEntry;
   disabled?: boolean;
@@ -410,7 +426,7 @@ export function PinPadView({
 }) {
   return (
     <div ref={entry.root} className="pin-pad" data-testid={testId}>
-      {title !== undefined && <h2 className="pin-title">{title}</h2>}
+      {title !== undefined && <h2 className="pin-title" data-asks={asks || undefined}>{title}</h2>}
       <PinDots entry={entry} testId={testId} />
       <PinStatus testId={`${testId}-status`} status={status} attemptsLeft={attemptsLeft} waitSecs={waitSecs} wrong={verifying && entry.refused} refusal={entry.shake} />
       <PinKeys entry={entry} disabled={disabled} biometric={biometric} testId={testId} />
@@ -489,10 +505,13 @@ export function NewPin({
 }) {
   const t = useT();
   const { entry, confirming, mismatch, choose } = useNewPin({ disabled: busy, onPin });
+  const asked = confirming ? t("lock.pin.confirm") : (title ?? t("lock.pin.set"));
   return (
     <>
+      <PinAsked>{asked}</PinAsked>
       <PinPadView
-        title={confirming ? t("lock.pin.confirm") : (title ?? t("lock.pin.set"))}
+        title={asked}
+        asks
         testId={testId}
         entry={entry}
         disabled={busy}

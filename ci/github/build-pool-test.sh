@@ -52,12 +52,18 @@ expect "waiting jobs take the idle runners" false
 queue "$now" 2
 expect "waiting jobs leave room" true
 pools "$now" "$(pool 12 12)"
-queue "$now" 12 40
-expect "a full pool with a short queue, hosted runners backed up" true
-queue "$now" 12 39
-expect "a full pool, hosted runners with a shorter queue" false
-queue "$now" 13 90
-expect "a full pool with a long queue, hosted runners backed up" false
+queue "$now" 12 60
+expect "a full pool with a job waiting for each runner, hosted runners backed up further" true
+queue "$now" 12 59
+expect "the same pool, hosted runners the shorter wait" false
+queue "$now" 0 20
+expect "a full pool where no job waits, a short hosted queue" true
+queue "$now" 0 19
+expect "a full pool where no job waits, a shorter hosted queue" false
+queue "$now" 17 90
+expect "a pool with a queue longer than its runners, hosted runners backed up" true
+queue "$now" 30 90
+expect "a pool with a queue longer than the hosted one" false
 pools "$now" "$(pool 5 5)"
 queue "$now" 1 90
 expect "a small full pool, hosted runners backed up" false
@@ -75,6 +81,8 @@ expect "no pool" false
 pools "$now" "$(pool 12 2)"
 queue "$now" "\"online[\$(touch\${IFS}$work/ran)]\"" 90
 expect "a command in place of a number" false
+queue "$now" 0 9999999999999999999
+expect "a number too large to compute with" false
 if [[ -e $work/ran ]]; then echo "FAIL: a command from the board ran"; fail=1; fi
 queue "$now" 0
 echo '<html>' > "$work/pools"

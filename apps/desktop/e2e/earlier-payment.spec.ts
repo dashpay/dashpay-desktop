@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { EARLIER as X, seedEarlier, sendAgain as fill, type EarlierWorld } from "./earlierPayment";
-import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, openPaySection, type Theme } from "./helpers";
 
 // An earlier payment from the Dash wallet to the same person, with no result: what Send asks, what an answer frees, and
 // that nothing is sent by it.
@@ -140,6 +140,8 @@ for (const theme of FUNCTIONAL_THEMES) {
       await expect(page.getByTestId("pay-continue")).toBeDisabled();
       await page.getByTestId("earlier-not-arrived").click();
       await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      if (look) await expect(page.getByTestId("earlier-shown")).toHaveText("Your earlier payment arrived.");
+      else await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
       await expect(page.getByTestId("pay-continue")).toBeEnabled();
       await expect(page.getByTestId("pay-continue")).toBeFocused();
     });
@@ -309,7 +311,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     });
   }
 
-  for (const change of ["recipient", "amount", "page"] as const)
+  for (const change of ["recipient", "amount", "memo", "page"] as const)
     test(`the way back to a review ends when the ${change} changes meanwhile · ${theme}`, async ({ page }) => {
       const address = await opened(page, theme);
       await fill(page, "shielded", address);
@@ -328,6 +330,7 @@ for (const theme of FUNCTIONAL_THEMES) {
         await page.getByRole("button", { name: "Clear recipient" }).click();
         await page.getByRole("combobox", { name: "Send to" }).fill(address);
       } else if (change === "amount") await page.getByTestId("pay-amount").fill("0.015");
+      else if (change === "memo") await page.getByTestId("pay-shielded-memo").fill("Lunch");
       else await page.getByTestId("sidebar-home").click();
       await release.evaluate((go) => go());
       if (change === "page") {
@@ -339,6 +342,48 @@ for (const theme of FUNCTIONAL_THEMES) {
       await page.waitForTimeout(300);
       await expect(page.getByRole("dialog")).toHaveCount(0);
     });
+
+  test(`the way back to a review ends when other coins are chosen meanwhile · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme);
+    const coin = (n: number) => page.getByTestId("coin-table").locator("tbody tr").nth(n).locator("input");
+    await page.getByTestId("sidebar-pay").click();
+    await openPaySection(page, "pay-more-options");
+    await page.getByTestId("coin-choice-selected").check();
+    await coin(0).check();
+    await page.getByTestId("coins-done").click();
+    await fill(page, "core", address);
+    await page.getByTestId("pay-continue").click();
+    await page.getByTestId("earlier-go").click();
+    await page.evaluate(() => {
+      const s = window.__dwFixture!.world.pending.shielded!;
+      s.pendingShields = [...s.pendingShields, { ...s.pendingShields[0], txid: "ab".repeat(32) }];
+    });
+    await authorize(page, page.getByTestId("pay-route-go"));
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("earlier_payments", undefined, true));
+    await page.getByTestId("pay-route-review-again").click();
+    await expect(page.getByTestId("earlier-payment")).toHaveText("Checking your earlier payment…");
+    await page.getByTestId("pay-route-coins").getByTestId("coin-choose").click();
+    await coin(1).check();
+    await page.getByTestId("coins-done").click();
+    await release.evaluate((go) => go());
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test(`one the user was warned of arrived meanwhile: the next payment is refused until that was seen · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme);
+    await fill(page, "shielded", address);
+    await page.getByTestId("pay-continue").click();
+    await page.getByTestId("earlier-go").click();
+    await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.look = "arrived"; });
+    await authorize(page, page.getByTestId("shielded-go"));
+    await expect(page.getByTestId("shielded-refusal")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+    expect(await calls(page)).toContain("shielded_send");
+    await page.getByTestId("shielded-review-again").click();
+    await authorize(page, page.getByTestId("shielded-go"));
+    await expect(page.getByTestId("shielded-done")).toBeVisible();
+  });
 
   test(`the next question takes no focus from a field in use · ${theme}`, async ({ page }) => {
     await opened(page, theme, { used: true, more: 1 });

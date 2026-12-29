@@ -1349,6 +1349,13 @@ fn error_codes_match_the_contract() {
             ShieldedError::EarlierUnconfirmed { txid: s() },
             ShieldedError::EarlierArrived { txid: s() },
             ShieldedError::EarlierUnchecked { txid: s() },
+            ShieldedError::PaidSince(Box::new(FinishReview {
+                txid: s(),
+                delivers: None,
+                paid_since: None,
+                payment_plan: [0; 32],
+            })),
+            ShieldedError::PaidSinceUnread { txid: s() },
             ShieldedError::SpendPending,
             ShieldedError::SpendRefused,
             ShieldedError::MixingActive,
@@ -1959,7 +1966,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.stuck_shield_fundings().await.map(drop),
             dp.shield_mixed_coins(s()).await.map(drop),
             dp.shielded_send_quote(s(), 1).await.map(drop),
-            dp.shielded_send(s(), 1, None, s(), Default::default())
+            dp.shielded_send(s(), 1, None, s(), Default::default(), None)
                 .await
                 .map(drop),
             dp.unshield_quote(1, None).await.map(drop),

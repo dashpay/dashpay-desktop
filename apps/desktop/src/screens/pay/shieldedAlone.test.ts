@@ -1,3 +1,4 @@
+import { watchSendSteps } from "../../payments/sendSteps";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OutPoint, PurchaseIntent, PurchaseMove, ShieldedMoveOutcome, ShieldedSpendQuote, ShieldedStatus, SyncStatus, TxEstimate, Utxo } from "../../api/generated/types";
 import { appError, WALLET_A } from "../../onboarding/testWorld";
@@ -84,7 +85,7 @@ const leaves = async (duffs: number, lands: Utxo[][] = []) => asideCovers(WALLET
 const said = (e: unknown) => `refused: ${(e as { code?: string }).code ?? "?"}`;
 const noWait = () => Promise.resolve();
 const plan = { credits: "50200000000", arrives: AMOUNT + FEE_ROOM, cost: 275_000, grant: { maxDuffs: 0, maxCredits: "1" }, alone: true as const };
-const run = (w: ReturnType<typeof world>, p: Parameters<typeof runAlone>[4] = plan, until = Date.now() + 600_000) => runAlone(w.api, WALLET_A, w.draft, spec, p, "g", until, said, "Dash moved.", noWait);
+const run = (w: ReturnType<typeof world>, p: Parameters<typeof runAlone>[4] = plan, until = Date.now() + 600_000) => runAlone(w.api, WALLET_A, w.draft, spec, p, "g", until, said, "Dash moved.", noWait, 5);
 /** A payment that waits for its Dash and never hears of it. */
 const neverEnds = (w: ReturnType<typeof world>) => runAlone(w.api, WALLET_A, w.draft, spec, plan, "g", Infinity, said, "Dash moved.", () => new Promise(() => undefined));
 
@@ -253,7 +254,7 @@ describe("paying from Shielded alone", () => {
     const landed = coin(0, AMOUNT + FEE_ROOM);
     const w = world([[], [landed]]);
     await expect(run(w)).resolves.toMatchObject({ estimate: paid, cost: 275_000 });
-    expect(w.api.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", plan.credits, "g", false, undefined, { ...ALONE, duffs: AMOUNT }, "payment");
+    expect(w.api.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", plan.credits, "g", false, 5, { ...ALONE, duffs: AMOUNT }, "payment");
     expect(w.draft.spendOnly).toHaveBeenCalledExactlyOnceWith([landed.outpoint]);
     // Held to its coins before it is estimated.
     expect(w.draft.spendOnly.mock.invocationCallOrder[0]).toBeLessThan(w.draft.estimate.mock.invocationCallOrder[0]);
@@ -310,6 +311,31 @@ describe("paying from Shielded alone", () => {
     expect(next.draft.spendOnly).toHaveBeenCalledWith([landed.outpoint]);
     // Paid: its coin is gone, and the next payment moves again.
     expect((await estimateAlone(world().api, WALLET_A, spec))?.fundedBy?.credits).not.toBeNull();
+  });
+
+  it("says that it waits only while its Dash is not there: after its own move, and for an earlier one's", async () => {
+    const landed = coin(0, AMOUNT + FEE_ROOM);
+    const steps: string[] = [];
+    const { id, end } = watchSendSteps((step) => steps.push(step));
+    const pays = (w: ReturnType<typeof world>) => runAlone(w.api, WALLET_A, w.draft, spec, plan, "g", Date.now() + 600_000, said, "Dash moved.", noWait, id);
+    const own = world([[], [], [landed]]);
+    own.api.shieldedMove.mockImplementationOnce(async (...args) => {
+      steps.push("handed over");
+      return own.api.shieldedMove.getMockImplementation()!(...args);
+    });
+    (await pays(own)).release();
+    expect(steps[0]).toBe("handed over");
+    expect(steps).toContain("arrive");
+    // Reviewed as a move, and at Send the earlier one's Dash covers it: all there, then not all there yet.
+    steps.length = 0;
+    const there = world([[landed]]);
+    (await pays(there)).release();
+    expect(steps).toEqual([]);
+    const coming = world([[landed], [], [landed]]);
+    (await pays(coming)).release();
+    expect(new Set(steps)).toEqual(new Set(["arrive"]));
+    expect([there.api.shieldedMove.mock.calls, coming.api.shieldedMove.mock.calls]).toEqual([[], []]);
+    end();
   });
 
   it("whose move got no answer: the next one waits for that Dash and moves nothing", async () => {

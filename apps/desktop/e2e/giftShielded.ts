@@ -57,10 +57,11 @@ export async function pricesOn(page: Page, price: string) {
   }, price);
 }
 
-/** CardsRelay on and its $25 card picked, the Dash wallet holding `duffs`. */
-export async function cardsrelayCard(page: Page, theme: Theme, duffs: number, price: string | null = null, network: "testnet" | "mainnet" = "testnet") {
+/** CardsRelay on and its $25 card picked, the Dash wallet holding `duffs`. `coreOnly`: its orders can't be paid from Shielded. */
+export async function cardsrelayCard(page: Page, theme: Theme, duffs: number, price: string | null = null, { network = "testnet", coreOnly = false }: { network?: "testnet" | "mainnet"; coreOnly?: boolean } = {}) {
   await page.goto(fixtureUrl("funded", theme, `&network=${network}`));
   await expect(page.getByTestId("sidebar-home")).toBeVisible();
+  if (coreOnly) await page.evaluate(() => void (window.__dwFixture!.world.cardsrelayCoreOnly = true));
   await page.getByTestId("sidebar-settings").click();
   await page.getByRole("checkbox", { name: "CardsRelay", exact: true }).check({ timeout: 3000 });
   await toStores(page);

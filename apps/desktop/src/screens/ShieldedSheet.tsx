@@ -27,6 +27,7 @@ import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, sh
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
 import { ArrivalSeen } from "./pay/ArrivalSeen";
+import { FinishReview } from "./pay/FinishReview";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
@@ -303,7 +304,21 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
   const phone = usePhoneAmount();
   const common = { kind: network.kind, prefix: "shielded", details: progress, fees: line && { line, duffs: fmt.duffs } };
   if (flow.request?.kind === "resume" && flow.request.recipient) {
+    const { recipientName, amountDuffs } = flow.request;
     const sent = result?.kind === "shield" && result.outcome.state.kind === "applied";
+    // Its Dash had been used before: nothing was sent now, and this is what that showed.
+    if (!running && amountDuffs !== undefined && result?.kind === "shield" && result.outcome.usedBefore) {
+      const name = recipientName && <bdi className="verbatim" dir="ltr">{recipientName}</bdi>;
+      const dash = amountDuffs !== null && <bdi dir="ltr">{fmt.duffs(amountDuffs)}</bdi>;
+      const unconfirmed = () => {
+        if (dash) return name ? t.rich("transfer.pending.unconfirmed.line", { name, amount: dash }) : t.rich("transfer.pending.unconfirmed.lineAddress", { amount: dash });
+        return name ? t.rich("transfer.pending.unconfirmed.advice", { name }) : t("transfer.pending.unconfirmed.adviceAddress");
+      };
+      return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
+        title={sent ? t("pay.result.title.sent") : t("transfer.pending.unconfirmed.status")}
+        text={!sent ? unconfirmed() : dash ? t.rich("pay.earlier.shown", { amount: dash }) : t("pay.earlier.shownNoAmount")}
+        onDone={close} />;
+    }
     return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
       title={running ? t("pay.route.card.finishing") : sent ? t("pay.result.title.sent") : t("pay.route.pendingTitle")}
       text={<bdi className={flow.request.recipientName ? "verbatim" : "withdraw-to"} dir="ltr">{flow.request.recipientName ?? flow.request.recipient}</bdi>}
@@ -370,7 +385,8 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
     : undefined;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
-      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={fmt} />}
+      {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
+      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={fmt} />}
       {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={fmt} network={network} />}
       {(step === "checkActivity" || step === "balanceUnavailable") && (
         <>

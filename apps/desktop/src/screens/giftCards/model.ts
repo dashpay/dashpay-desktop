@@ -173,7 +173,7 @@ export type ProviderOffer =
       provider: "cardsrelay";
       merchantId: string;
       currency: string;
-      /** An order for it can ask to be paid from Shielded (off on mainnet for now). */
+      /** An order for it can ask to be paid from Shielded. */
       shielded: boolean;
       discountBps: number;
       paymentCents: number;
@@ -273,6 +273,14 @@ export function findMerchantForOrder(
     }
   }
   return best;
+}
+
+/** The merchant an order's card can be bought from again: the order's own, sold in the order's currency. */
+export function merchantToBuyAgain(orderName: string, currency: string, merchants: readonly UnifiedMerchant[]): UnifiedMerchant | null {
+  const own = findMerchantForOrder(orderName, merchants);
+  if (!own) return null;
+  const name = withoutBeside(own.key);
+  return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
 }
 
 export function merchantMatchKey(raw: string): string {

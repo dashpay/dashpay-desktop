@@ -17,12 +17,16 @@
 #   Vite inlines percent-encoded, spaces as %20 and `"` as `'`) or a plain JSON import (an object in
 #   a chunk).
 #   `@ts-ignore` keeps tsc from standing in for the guard.
-# Run by ci.yml (desktop-renderer) and nightly.yml.
+# Run by ci.yml (desktop-renderer) and nightly.yml. The controls run side by side, one per CPU and at most four: each is
+# a build of its own, and most of a build is one thread. Each one's output is printed whole, in the order below.
 #
 #   scripts/guard-negative-control.sh
 set -euo pipefail
 
 app="$(cd "$(dirname "$0")/.." && pwd)"
+# The copies share the app's node_modules. pnpm would see each one as a project that moved and link the packages anew,
+# from under the builds beside it.
+export pnpm_config_verify_deps_before_run=false
 work=
 
 unmarked() { # <fixture source> <copy>
@@ -97,12 +101,34 @@ control() { # <name> <fixture module the found literals come from> <expected lit
   work=
 }
 
-trap '[[ -z $work ]] || rm -rf "$work"' EXIT
-control wallet src/fixture/wallet.ts '"Coffee refund"'
-control mts src/fixture/guard-extra.mts '"guard extra fixture literal, a module of type .mts"'
-control errors src/fixture/errors.ts '"Block height out of range"'
+logs="$(mktemp -d)"
+trap 'jobs -p | xargs -r kill 2>/dev/null || true; wait; rm -rf "$logs"' EXIT
+slots=$(nproc 2>/dev/null || echo 2)
+((slots <= 4)) || slots=4
+names=() pids=()
+start() { # control's arguments
+  while (($(jobs -rp | wc -l) >= slots)); do sleep 0.2; done
+  (
+    trap '[[ -z $work ]] || rm -rf "$work"' EXIT
+    trap 'exit 143' TERM
+    control "$@"
+  ) >"$logs/$1" 2>&1 &
+  names+=("$1") pids+=($!)
+}
+start wallet src/fixture/wallet.ts '"Coffee refund"'
+start mts src/fixture/guard-extra.mts '"guard extra fixture literal, a module of type .mts"'
+start errors src/fixture/errors.ts '"Block height out of range"'
 for query in raw url inline url-inline json; do
-  control "data-$query" src/fixture/vectors/accept.json '"lease-0123456789abcdef0123456789abcdef"'
+  start "data-$query" src/fixture/vectors/accept.json '"lease-0123456789abcdef0123456789abcdef"'
 done
 # A literal with spaces, which the SVG holds only percent-encoded.
-control data-svg src/fixture/vectors/accept.json '"a missing grant"'
+start data-svg src/fixture/vectors/accept.json '"a missing grant"'
+
+failed=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[i]}" || rc=$?
+  cat "$logs/${names[i]}"
+  ((rc == 0)) || { echo "guard-negative-control: ${names[i]} ended $rc" >&2; failed=1; }
+done
+exit "$failed"

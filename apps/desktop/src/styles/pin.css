@@ -151,8 +151,8 @@
   direction: ltr;
 }
 
-/* Its sheet still slides in (components/sheetArrival.ts): no key is where a finger expects it. */
-.sheet[data-arriving] .pin-key {
+/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it. */
+.sheet[data-arriving] :is(.pin-key, .amount-key) {
   pointer-events: none;
 }
 
@@ -412,10 +412,17 @@ html .lock-screen[data-unlock="pin"] {
   line-height: var(--dw-type-headline-line);
 }
 
-/* A short phone (360 × 640): a sheet's pad drops its heading; the dots and keys say what it is. */
+/* A short phone (360 × 640): a sheet's pad drops its heading; the dots and keys say what it is. Not where it asks for
+   several PINs in a row, as only the heading says which. */
 @media (max-height: 680px) {
-  .sheet .pin-title {
+  .sheet .pin-title:not([data-asks]) {
     display: none;
+  }
+
+  /* The new-PIN sheet's sentence gives the heading its room. */
+  .sheet .lost-pin-why > .sheet-text {
+    font-size: var(--dw-type-footnote-size);
+    line-height: var(--dw-type-footnote-line);
   }
 }
 

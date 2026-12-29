@@ -139,15 +139,9 @@ for (const [name, { pad, to, open }] of Object.entries(PIN_SHEETS)) {
   });
 }
 
-test("a dragged sheet takes no PIN digit while it goes back", async ({ page }) => {
-  test.skip(test.info().project.name === "iphone-webkit", "no Touch constructor in desktop WebKit");
-  await openPhone(page, "funded", "light", "&unlock=pin-nobio", "ios");
-  await fromMore(page, "settings-security");
-  await page.getByTestId("settings-change-pin").tap();
-  await page.getByTestId("settings-pin-keys").waitFor();
-  await settle(page);
-  const sheet = page.locator(".sheet", { has: page.getByTestId("settings-pin-keys") });
-  const back = await sheet.evaluate(async (sheet) => {
+/** Drags the sheet that holds `key` a little and lets it go: whether `key` takes a tap in each frame on its way back. */
+const goesBack = (page: Page, key: string) =>
+  page.locator(".sheet", { has: page.locator(key) }).evaluate(async (sheet, key) => {
     const header = sheet.querySelector(".sheet-header")!;
     const top = header.getBoundingClientRect().top + 8;
     const finger = (type: string, clientY: number) => {
@@ -156,7 +150,7 @@ test("a dragged sheet takes no PIN digit while it goes back", async ({ page }) =
       header.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, targetTouches: touches, changedTouches: [touch] }));
     };
     const frame = () => new Promise((r) => requestAnimationFrame(r));
-    const live = () => getComputedStyle(sheet.querySelector(".pin-key")!).pointerEvents !== "none";
+    const live = () => getComputedStyle(sheet.querySelector(key)!).pointerEvents !== "none";
     finger("touchstart", top);
     for (const y of [30, 60, 80]) {
       await frame();
@@ -168,13 +162,41 @@ test("a dragged sheet takes no PIN digit while it goes back", async ({ page }) =
     const taken = [];
     for (;;) {
       const at = new DOMMatrixReadOnly(getComputedStyle(sheet).transform).m42;
-      if (at < 0.5) return { taken, frames: taken.length };
+      if (at < 0.5) return taken;
       taken.push(live());
       await frame();
     }
-  });
-  expect(back.frames).toBeGreaterThan(0);
-  expect(back.taken).not.toContain(true);
+  }, key);
+
+test("a dragged sheet takes no PIN digit while it goes back", async ({ page }) => {
+  test.skip(test.info().project.name === "iphone-webkit", "no Touch constructor in desktop WebKit");
+  await openPhone(page, "funded", "light", "&unlock=pin-nobio", "ios");
+  await fromMore(page, "settings-security");
+  await page.getByTestId("settings-change-pin").tap();
+  await page.getByTestId("settings-pin-keys").waitFor();
+  await settle(page);
+  const taken = await goesBack(page, ".pin-key");
+  expect(taken.length).toBeGreaterThan(0);
+  expect(taken).not.toContain(true);
   await page.getByTestId(`settings-pin-key-${FIXTURE_PIN_DIGITS[0]}`).tap();
   await expect.poll(() => count(page, "settings-pin")).toBe("1");
+});
+
+test("a dragged sheet takes no digit of its amount while it goes back", async ({ page }) => {
+  test.skip(test.info().project.name === "iphone-webkit", "no Touch constructor in desktop WebKit");
+  await openPhone(page, "funded", "light", "", "ios");
+  await settle(page);
+  await page.getByTestId("tab-money").tap();
+  await settle(page);
+  await page.getByTestId("money-transfer").tap();
+  await page.getByTestId("transfer-sheet").waitFor();
+  await settle(page);
+  if ((await page.getByTestId("amount-keypad").count()) === 0) await page.getByTestId("transfer-amount").tap();
+  await page.getByTestId("amount-keypad").waitFor();
+  await settle(page);
+  const taken = await goesBack(page, ".amount-key");
+  expect(taken.length).toBeGreaterThan(0);
+  expect(taken).not.toContain(true);
+  await page.getByTestId("amount-key-7").tap();
+  await expect(page.getByTestId("transfer-amount")).toHaveValue("7");
 });
