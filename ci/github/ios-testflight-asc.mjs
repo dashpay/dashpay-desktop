@@ -265,11 +265,9 @@ async function setNotes(build, version) {
 }
 
 const betaDetail = async (build) => (await api('GET', `/v1/builds/${build.id}/buildBetaDetail`)).data;
-// Returns true when the build was not in the group before.
 async function addToGroup(appId, group, build) {
-  if ((await builds(appId, `&filter[betaGroups]=${group.id}&filter[id]=${build.id}`, 1)).length > 0) return false;
+  if ((await builds(appId, `&filter[betaGroups]=${group.id}&filter[id]=${build.id}`, 1)).length > 0) return;
   await api('POST', `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: build.id }] });
-  return true;
 }
 
 async function internalTesters(app, build) {
@@ -347,8 +345,7 @@ async function publicTesters(app, build, version) {
     return;
   }
   const detail = await betaDetail(build);
-  const notify = detail.attributes.autoNotifyEnabled !== true;
-  if (notify) {
+  if (detail.attributes.autoNotifyEnabled !== true) {
     await api('PATCH', `/v1/buildBetaDetails/${detail.id}`, {
       data: { type: 'buildBetaDetails', id: detail.id, attributes: { autoNotifyEnabled: true } },
     });
@@ -361,12 +358,12 @@ async function publicTesters(app, build, version) {
   if (![...WAITING, ...APPROVED].includes(state)) {
     throw new Error(`the public testers cannot get this build: Apple says ${state}. See the build in App Store Connect, TestFlight`);
   }
-  const added = await addToGroup(app.id, group, build);
+  await addToGroup(app.id, group, build);
   if (APPROVED.includes(state)) {
     state = await settle(build, (now) => now === 'IN_BETA_TESTING');
-    // Approved before the notice was switched on, or before the group had it: Apple starts the test on this request.
-    // The hourly run never repeats it; a run for one named build does, in case the first request got lost.
-    if (state !== 'IN_BETA_TESTING' && (added || notify || mode === 'post')) {
+    // Approved, but not started: nobody has the build yet, and Apple starts the test on this request. The hourly run asks
+    // again as long as that lasts, since an earlier request can have been lost.
+    if (state !== 'IN_BETA_TESTING') {
       try {
         await api('POST', '/v1/buildBetaNotifications', {
           data: { type: 'buildBetaNotifications', relationships: { build: { data: { type: 'builds', id: build.id } } } },

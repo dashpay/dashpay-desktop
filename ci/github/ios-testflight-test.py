@@ -219,18 +219,18 @@ class Testers(Case):
         self.assertIn("testers have it", self.post(10003001))
         self.assertEqual((self.submissions(), build["external"]), (0, "IN_BETA_TESTING"))
 
-    def test_approved_and_never_started_fails_without_a_second_notice(self):
-        self.apple.add(10003001, external="BETA_APPROVED", groups={"int", "ext"}, notify=True)
-        self.assertIn("did not start the test", self.asc("latest", ok=False))
-        self.assertNotIn("POST /v1/buildBetaNotifications", self.apple.writes)
-
-    def test_a_lost_notice_is_sent_by_a_repeated_run(self):
+    def test_the_hourly_run_sends_a_lost_notice(self):
         build = self.apple.add(10003001, external="BETA_APPROVED")
         self.apple.settle = lambda _: None
         self.apple.faults = {("POST", "/v1/buildBetaNotifications"): [(503, False)]}
         self.assertIn("-> 503", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
-        self.assertIn("testers have it", self.post(10003001))
+        self.assertIn("testers have it", self.asc("latest", KEEP_NOTES="true"))
         self.assertEqual(build["external"], "IN_BETA_TESTING")
+
+    def test_approved_and_never_started_fails(self):
+        self.apple.add(10003001, external="BETA_APPROVED", groups={"int", "ext"}, notify=True)
+        self.apple.faults = {("POST", "/v1/buildBetaNotifications"): [(409, False)]}
+        self.assertIn("did not start the test", self.asc("latest", ok=False))
 
     def test_a_refused_text_does_not_hold_the_build(self):
         build = self.apple.add(10003001, notes="")
@@ -384,44 +384,128 @@ class Notes(Case):
         self.assertEqual(self.notes("1.0.2", WHAT_TO_TEST="Try this"), "Try this")
 
 
-class Workflow(Case):
-    def guard(self, named, ref, upload, compared):
+class Tag(unittest.TestCase):
+    """ci/github/ios-testflight-tag.sh, with a stand-in for GitHub's API."""
+
+    COMMIT, TAG_OBJECT = "c" * 40, "a" * 40
+
+    def check(self, event="workflow_run", ok=True, broken=False, tags=None, main="behind", **env):
+        tags = {"v1.0.3": ("commit", self.COMMIT)} if tags is None else tags
         with tempfile.TemporaryDirectory() as temp:
-            gh = Path(temp) / "gh"
-            gh.write_text(f"#!/bin/sh\n[ \"$2\" = repos/o/r/compare/main...abc ] && echo {compared}\n")
-            gh.chmod(0o755)
-            return subprocess.run(["bash", "-c", named["Ref guard"]["run"]], capture_output=True, env={
-                "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_REF": ref, "GITHUB_REF_NAME": ref, "UPLOAD": upload,
-                "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc"}).returncode == 0
+            temp = Path(temp)
+            answers = {f"git/ref/tags/{name}": {"object": {"type": kind, "sha": sha}} for name, (kind, sha) in tags.items()}
+            answers[f"git/tags/{self.TAG_OBJECT}"] = {"object": {"type": "tag", "sha": "b" * 40}}
+            answers["git/tags/" + "b" * 40] = {"object": {"type": "commit", "sha": self.COMMIT}}
+            answers[f"compare/refs/heads/main...{self.COMMIT}"] = {"status": main}
+            for path, answer in answers.items():
+                (temp / ("repos/o/r/" + path).replace("/", "_")).write_text(json.dumps(answer))
+            (temp / "gh").write_text(f"""#!/bin/sh
+echo "$2" >> {temp}/calls
+{"echo 'gh: busy (HTTP 503)' >&2; exit 1" if broken else ""}
+file={temp}/$(echo "$2" | tr / _)
+[ -f "$file" ] || {{ echo '{{"message":"Not Found"}}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }}
+jq -r "$4" "$file"
+""")
+            (temp / "gh").chmod(0o755)
+            done = subprocess.run([str(ROOT / "ci/github/ios-testflight-tag.sh")], capture_output=True, text=True, env={
+                "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(temp / "out"), "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main", "GITHUB_SHA": "d" * 40,
+                "GITHUB_RUN_NUMBER": "7", "RETRY_SECONDS": "0", "EVENT": event, "RUN_EVENT": "push", "RUN_SHA": self.COMMIT,
+                "TAG": "v1.0.3", "DRY_RUN": "", **env})
+            self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+            written = (temp / "out").read_text().splitlines() if (temp / "out").exists() else []
+            return dict(line.split("=", 1) for line in written)
 
-    def test_a_tag_must_be_on_main(self):
-        _, named = steps("ios-testflight.yml", "build")
-        for compared, want in (("behind", True), ("identical", True), ("ahead", False), ("diverged", False), ("", False)):
-            with self.subTest(compared):
-                self.assertEqual(self.guard(named, "refs/tags/v1.0.3", "true", compared), want)
+    def test_a_release_tag_is_uploaded(self):
+        self.assertEqual(self.check(), {"go": "true", "upload": "true", "tag": "v1.0.3", "sha": self.COMMIT, "version": "1.0.3",
+                                        "short": "1.0.3", "code": "10003999"})
+        out = self.check(TAG="v1.0.3-rc.12", tags={"v1.0.3-rc.12": ("commit", self.COMMIT)}, main="identical")
+        self.assertEqual((out["version"], out["short"], out["code"]), ("1.0.3-rc.12", "1.0.3", "10003012"))
 
-    def test_only_release_tags_upload(self):
-        doc, named = steps("ios-testflight.yml", "build")
-        globs = [re.compile(g.replace(".", r"\.")) for g in doc["on"]["push"]["tags"]]
-        for ref, upload, want in (
-            ("refs/tags/v1.0.3", "true", True), ("refs/tags/v1.0.3-rc.12", "true", True), ("refs/heads/main", "false", True),
-            ("refs/heads/main", "true", False), ("refs/heads/main", "", False), ("refs/heads/feat/x", "false", False),
-            ("refs/tags/v1.0", "true", False), ("refs/tags/v1.0.3-signcheck.1", "true", False), ("refs/tags/v0.0.0-rel1", "true", False),
-            ("refs/tags/v0.1.0-dev.102+4f2f03d", "true", False), ("refs/tags/v1.0.3-rc.1x", "true", False),
-            ("refs/tags/v1.0.3-rc.", "true", False), ("refs/tags/xv1.0.3", "true", False), ("refs/tags/continuous", "true", False),
-        ):
-            with self.subTest(ref=ref, upload=upload):
-                self.assertEqual(self.guard(named, ref, upload, "behind"), want)
-                if ref.startswith("refs/tags/"):
-                    self.assertEqual(any(g.fullmatch(ref.removeprefix("refs/tags/")) for g in globs), want)
+    def test_an_annotated_tag_is_followed_to_its_commit(self):
+        self.assertEqual(self.check(tags={"v1.0.3": ("tag", self.TAG_OBJECT)})["sha"], self.COMMIT)
+
+    def test_other_release_runs_end_quietly(self):
+        for name, case in {
+            "a pull request from a branch named like the tag": {"RUN_EVENT": "pull_request"},
+            "the schedule": {"RUN_EVENT": "schedule", "TAG": "main"},
+            "a branch named like a tag": {"tags": {}},
+            "a tag that points elsewhere": {"tags": {"v1.0.3": ("commit", "e" * 40)}},
+            "an annotated tag of another commit": {"tags": {"v1.0.3": ("tag", self.TAG_OBJECT)}, "RUN_SHA": self.TAG_OBJECT},
+            "a commit ahead of main": {"main": "ahead"},
+            "a commit beside main": {"main": "diverged"},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(**case), {"go": "false"})
+
+    def test_only_release_tags_count(self):
+        for tag in ("v1.0", "v1.0.3-signcheck.1", "v0.0.0-rel1", "v0.1.0-dev.102+4f2f03d", "v1.0.3-rc.1x", "v1.0.3-rc.", "xv1.0.3",
+                    "continuous", "v1.0.3/../../x", "v1.0.3;id", ""):
+            with self.subTest(tag):
+                self.assertEqual(self.check(TAG=tag, tags={tag.replace("/", "_"): ("commit", self.COMMIT)}), {"go": "false"})
+
+    def test_no_answer_from_github_is_a_failure(self):
+        self.assertEqual(self.check(ok=False, broken=True), {})
+
+    def test_a_manual_run(self):
+        manual = {"event": "workflow_dispatch", "RUN_EVENT": "", "RUN_SHA": ""}
+        self.assertEqual(self.check(**manual, DRY_RUN="false")["upload"], "true")
+        self.assertEqual(self.check(**manual, DRY_RUN="true")["upload"], "false")
+        out = self.check(**manual, DRY_RUN="true", TAG="")
+        self.assertEqual((out["go"], out["upload"], out["tag"], out["sha"]), ("true", "false", "", "d" * 40))
+        self.assertRegex(out["version"], r"^\d+\.\d+\.\d+-dev\.7\.gddddddd$")
+        for name, case in {
+            "an upload of main": {"TAG": ""}, "from a branch": {"GITHUB_REF": "refs/heads/feat/x"},
+            "from a tag": {"GITHUB_REF": "refs/tags/v1.0.3"}, "no such tag": {"tags": {}}, "outside main": {"main": "diverged"},
+            "a rehearsal tag": {"TAG": "v0.0.0-rel1"},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(**manual, ok=False, DRY_RUN="false", **case), {})
+
+
+class Workflow(Case):
+    def test_it_runs_from_main_and_only_the_build_uses_the_tag(self):
+        doc, named = steps("ios-testflight.yml", "sign")
+        self.assertEqual(doc["on"]["workflow_run"], {"workflows": ["Release"], "types": ["requested"]})
+        self.assertEqual(set(doc["on"]), {"workflow_run", "workflow_dispatch"})
+        refs = {name: [step.get("with", {}).get("ref", "") for step in job["steps"] if "actions/checkout@" in step.get("uses", "")]
+                for name, job in doc["jobs"].items()}
+        self.assertEqual({name: len(found) for name, found in refs.items()}, dict.fromkeys(refs, 1))
+        self.assertEqual({name for name, found in refs.items() if "needs.check.outputs" in found[0]}, {"build"})
+        self.assertTrue(refs["sign"][0].startswith("${{ github.sha }}"))
+        self.assertNotIn("environment", doc["jobs"]["build"])
+        self.assertIn('DashPay.xcarchive.tar" DashPay.xcarchive ', named["Sign the archive"]["run"])
+
+    def test_only_a_tag_or_a_failed_check_is_reported(self):
+        doc, _ = steps("ios-testflight.yml", "report")
+        self.assertEqual(" ".join(doc["jobs"]["report"]["if"].split()), "${{ always() && github.event_name == 'workflow_run' "
+                         "&& (needs.check.result == 'failure' || needs.check.outputs.go == 'true') }}")
+
+    def test_names_never_go_straight_into_a_script(self):
+        for workflow in ("ios-testflight.yml", "ios-testflight-testers.yml"):
+            doc, _ = steps(workflow, "report")
+            for job in doc["jobs"].values():
+                for step in job["steps"]:
+                    self.assertNotIn("${{", step.get("run", ""))
 
     def test_a_dry_run_writes_nothing(self):
         doc, named = steps("ios-testflight.yml", "sign")
-        self.assertEqual(doc["env"]["UPLOAD"], "${{ github.event_name == 'push' || "
-                         "(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}")
         self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "true")
         for name in ("Upload to TestFlight", "Internal and public testers"):
-            self.assertEqual(named[name]["if"], "${{ env.UPLOAD == 'true' }}")
+            self.assertEqual(named[name]["if"], "${{ needs.check.outputs.upload == 'true' }}")
+
+    def test_a_second_release_run_of_a_tag_uploads_nothing(self):
+        doc, _ = steps("ios-testflight.yml", "sign")
+        group = doc["jobs"]["sign"]["concurrency"]
+        self.assertIn("needs.check.outputs.tag", group["group"])
+        self.assertEqual(group["cancel-in-progress"], "false")
+        self.assertTrue(self.upload("exit 0")[0])
+        self.apple.add(10003001)
+        self.post(10003001, WHAT_TO_TEST="Text")
+        state = dict(self.apple.builds[0])
+        self.assertFalse(self.upload("exit 1")[0])
+        self.post(10003001, WHAT_TO_TEST="Text")
+        self.assertEqual((len(self.apple.builds), self.apple.builds[0], self.submissions()), (1, state, 1))
 
     def test_the_signing_secrets_stay_in_the_sign_job(self):
         doc, _ = steps("ios-testflight-testers.yml", "testers")

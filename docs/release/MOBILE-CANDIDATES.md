@@ -195,24 +195,33 @@ Every release tag, candidate or stable, reaches the TestFlight testers by itself
 [public link](https://testflight.apple.com/join/paJDbEfq) lets anyone join. A desktop release doesn't wait for TestFlight,
 and a failed upload doesn't stop it.
 
-`.github/workflows/ios-testflight.yml` runs when a tag `vX.Y.Z` or `vX.Y.Z-rc.N` is pushed. A manual run is a dry run
+`.github/workflows/ios-testflight.yml` starts together with `release.yml`'s run of a tag and doesn't wait for its result.
+It always runs from `main`, so it also works for a tag that doesn't contain it. A manual run, on `main`, is a dry run
 unless `dry_run` is switched off. Its jobs:
 
-1. `build` has no environment and no secret. It builds the unsigned archive with `ci/github/ios-release-build.sh`, as
-   `release.yml` does.
-2. `sign` builds nothing and is the only job with the signing secrets. From a temporary keychain it signs that archive
+1. `check` decides on `main` whether there is anything to do (`ci/github/ios-testflight-tag.sh`): a push started the
+   Release run, its ref is a tag `vX.Y.Z` or `vX.Y.Z-rc.N` that points to the run's commit, and `main` contains that commit.
+   Every other Release run (pull requests, the schedule, rehearsal tags) ends here without a failure.
+2. `build` has no environment and no secret. It builds the unsigned archive of the tag's commit with that commit's
+   `ci/github/ios-release-build.sh`, as `release.yml` does.
+3. `sign` builds nothing and is the only job with the signing secrets. It uses `main`'s scripts and takes only the archive
+   from `build`. From a temporary keychain it signs that archive
    (`ci/github/ios-sign-archive.sh`), exports the `.ipa`, runs the gates (`ci/github/ios-signing-gate.sh`) and reads the
    App Store Connect records. Unless it is a dry run, it then uploads, waits for processing, sets "What to Test" and brings
    the build to the testers (`ci/github/ios-testflight-asc.mjs`).
-3. `report` opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails. The next tag that
+4. `report` opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails. The next tag that
    goes through closes it.
 
 The gates check the organization, team, bundle id, version, build number, App Store profile, entitlements and the
 `Apple Distribution` authority. A failed gate stops the run before the upload. The release's unsigned IPA is unaffected.
 
-**Which ref.** An upload runs from a release tag, `vX.Y.Z` or `vX.Y.Z-rc.N`: `mobile-version.sh` makes the tag's number
-the build number, and App Store Connect refuses a number twice. Every build from `main` has the same number, so `main`
-takes dry runs only. The tag must contain the workflow, and its commit must be on `main`.
+**What is uploaded.** Only a release tag: `mobile-version.sh` makes the tag's number the build number, and App Store Connect
+refuses a number twice. Every build of `main` has the same number, so `main` takes dry runs only. By hand:
+
+```sh
+gh workflow run ios-testflight.yml -R dashpay/dashpay-desktop                                     # dry run of main
+gh workflow run ios-testflight.yml -R dashpay/dashpay-desktop -f tag=v1.0.3-rc.1 -f dry_run=false  # upload a tag
+```
 
 **The testers.** The build goes to two groups:
 
@@ -235,15 +244,16 @@ key but no signing secret. When it fails, it opens the issue "Nightly failure: T
 when it works again. An older build is never submitted once a newer one of its version is uploaded, and
 the hourly run looks only at the newest build of all: a build that still waits when the next version arrives is skipped.
 
-**What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md`, as plain text and without the entries that
+**What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
 name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
 
 **When a run failed,** run it again ("Re-run failed jobs"): an upload that App Store Connect already has is skipped, and
 the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". The hourly run also finishes what
-an upload left open, but the tag's issue stays open until the next tag or a repeated run goes through.
+an upload left open, but the tag's issue stays open until the next tag or a repeated run goes through. A repeated run uses
+the same scripts of `main` as before. After a fix on `main`, start a new run with the tag, as above, and close the issue.
 
-A build whose tag doesn't contain these steps gets to the testers with a manual run of `ios-testflight-testers.yml` on
-`main`:
+A build that was uploaded before this worked, or any other that App Store Connect already has, gets to the testers with a
+manual run of `ios-testflight-testers.yml` on `main`:
 
 ```sh
 gh workflow run ios-testflight-testers.yml -R dashpay/dashpay-desktop -f version=1.0.2 -f build_number=10002003
