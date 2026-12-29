@@ -3,7 +3,7 @@
 // files as they are (type stripping); no other dependency.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCaptureAllowed } from "./flow-secrets.ts";
 
@@ -35,11 +35,12 @@ export const tid = (id: string) => `[data-testid="${id}"]`;
 
 /** `APP`'s processes on this run's session bus. */
 function appProcesses(): string[] {
+  const app = realpathSync(APP);
   const bus = `DBUS_SESSION_BUS_ADDRESS=${process.env.DBUS_SESSION_BUS_ADDRESS ?? ""}`;
   return readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
-      return readlinkSync(`/proc/${pid}/exe`) === APP && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(bus);
+      return readlinkSync(`/proc/${pid}/exe`) === app && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(bus);
     } catch {
       return false; // another user's, or gone
     }
