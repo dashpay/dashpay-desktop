@@ -6,6 +6,7 @@ import { CHECKOUT_KINDS } from "./giftCheckoutUnit";
 import { cardsrelayCard, cardsrelayOrder, dashWalletHolds, giftRow, openGift, pricesOn, reaches, toStores } from "./giftShielded";
 import { fixtureUrl, FUNCTIONAL_THEMES, type Theme } from "./helpers";
 import { expectLanguagesFit } from "./languageFit";
+import { hold, release } from "./transfer";
 
 // A gift card bought by a wallet whose Dash wallet can't pay for it and whose Shielded balance can.
 // To the buyer it is the same purchase: the same quote, the same review, one Send. Underneath, what
@@ -93,7 +94,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 
     // One authorization for both, then the move, with the review saying the send takes a while.
     await expect.poll(() => made(page, ["unshield_to_core", ...AUTH])).toEqual(["authorize_set", "unshield_to_core"]);
-    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     await noMoveSheet(page);
     expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
 
@@ -136,6 +137,59 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(await shieldedOrder(page)).toMatchObject({ kind: "sent", credits: "12345678000", memo: null });
   });
 }
+
+const steps = (page: Page) => page.getByTestId("pay-sending-steps").getByRole("listitem").evaluateAll((all) => all.map((li) => `${li.dataset.step} ${li.dataset.state}`));
+
+/** How far the bar is filled, from 0 to 1. */
+const filled = (page: Page) => page.getByTestId("pay-sending-steps").locator(".sending-bar-fill").evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+
+for (const { at, says, price, stage, done, expected } of [
+  { at: "its proof", says: "Preparing the payment", price: "200", stage: "shieldedProof", done: 2 / 19, expected: ["check done", "prepare current", "confirm upcoming"] },
+  { at: "its confirmation", says: "Confirming on the network", price: "200", stage: "platformSubmission", done: 14 / 19, expected: ["check done", "prepare done", "confirm current"] },
+  { at: "its Dash on the way", says: "Getting your DASH ready", price: null, stage: null, done: 14 / 29, expected: ["check done", "prepare done", "arrive current", "send upcoming"] },
+] as const) {
+  test(`a payment from Shielded shows how far it is, in the room its approval had: ${at}`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await cardsrelayOrder(page, "light", 0, price);
+    await page.getByRole("button", { name: "Continue to Pay" }).click();
+    const sheet = page.getByTestId("pay-confirm");
+    await expect(page.getByTestId("pay-confirm-passphrase")).toBeVisible();
+    await expect(page.getByTestId("pay-confirm-send")).toBeEnabled();
+    const before = (await sheet.boundingBox())!;
+    if (stage) await hold(page, "cardsrelay_gift_card_pay_shielded", stage);
+    await confirm(page);
+    await expect.poll(() => steps(page)).toEqual(expected);
+    await expect(page.getByTestId("pay-confirm-passphrase")).toHaveCount(0);
+    await expect(sheet.getByRole("status").filter({ hasText: says })).toHaveCount(1);
+    // One step more than the approval's room holds: the sheet may grow by it, and by no more.
+    const grown = (await sheet.boundingBox())!.height - before.height;
+    expect(Math.abs(grown)).toBeLessThanOrEqual(expected.length > 3 ? 24 : 0.5);
+    // The bar shows the steps done, goes on by itself within one, and never says the payment is done.
+    await expect.poll(() => filled(page)).toBeGreaterThan(done);
+    const was = await filled(page);
+    await expect.poll(() => filled(page)).toBeGreaterThan(was);
+    await page.getByTestId("pay-sending-steps").locator(".sending-bar-fill").evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
+    expect(await filled(page)).toBeLessThan(1);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    // The last two hold every text between them.
+    if (at !== "its proof") await expectLanguagesFit(page);
+    await page.evaluate(() => window.__dwFixture!.setLanguage("en"));
+    if (stage) await release(page);
+    else await reaches(page, 12_545_678);
+    await expect(page.getByText("TEST-6A3A-36D8-F87E")).toBeVisible({ timeout: 15_000 });
+  });
+}
+
+test("a payment that takes over a minute says so", async ({ page }) => {
+  await page.clock.install();
+  await cardsrelayOrder(page, "light", 0, "200");
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await hold(page, "cardsrelay_gift_card_pay_shielded", "shieldedProof");
+  await confirm(page);
+  await expect(page.getByTestId("pay-sending-hint")).toHaveText("Usually takes less than a minute.");
+  await page.clock.fastForward(61_000);
+  await expect(page.getByTestId("pay-sending-hint")).toHaveText("This is taking longer than usual. Keep the app open.");
+});
 
 test("a Shielded payment not confirmed yet is never offered a second time", async ({ page }) => {
   await cardsrelayOrder(page, "light", 0, "200");
@@ -573,7 +627,7 @@ test("a payment whose Dash came too late is not sent, and the next one waits for
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
   await confirm(page);
-  await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+  await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
   await reaches(page, 12_545_678);
   await page.clock.fastForward(3_000);
   await expect(page.getByText("TEST-6A3A-36D8-F87E")).toBeVisible({ timeout: 15_000 });
@@ -680,7 +734,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     // The payment's own fee alone: the move is made and paid for.
     await expect(page.getByTestId("pay-confirm-fee")).toContainText(/0\.002\s*DASH/);
     await confirm(page);
-    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     await reaches(page, 12_545_678);
     await expect.poll(async () => (await made(page, ["ctx_gift_card_broadcast"])).length, { timeout: 15_000 }).toBe(1);
     expect(await movesMade(page)).toBe(1);
@@ -766,7 +820,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByRole("button", { name: "Continue to Pay" }).click();
     await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002192");
     await confirm(page);
-    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     expect(await movesMade(page)).toBe(1);
     await reaches(page, more);
     await expect.poll(async () => (await made(page, ["ctx_gift_card_broadcast"])).length, { timeout: 15_000 }).toBe(1);

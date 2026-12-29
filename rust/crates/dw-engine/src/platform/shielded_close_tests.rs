@@ -1226,6 +1226,7 @@ fn marked_spend_after_a_relaunch(on: bool, want: impl Fn(bool) -> (&'static str,
                 invoice: None,
                 accept_earlier: Vec::new(),
             },
+            None,
         ));
         let unshielded = engine.block_on(dp.unshield_to_core(
             1_000,

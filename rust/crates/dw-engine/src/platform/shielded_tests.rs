@@ -7299,7 +7299,8 @@ fn the_spends_off_refusals_wait_for_no_pass() {
                     tip: None,
                     invoice: None,
                     accept_earlier: Vec::new(),
-                }
+                },
+                None,
             )),
             refused!(dp.unshield_to_core(
                 1,
@@ -8349,7 +8350,8 @@ fn shielded_spends_respect_the_runtime_disable_override() {
     const CREDITS: u64 = 1_000_000;
     for network in [DashNetwork::Mainnet, DashNetwork::Testnet] {
         let dir = dw_testutil::private_tempdir();
-        let engine = engine(dir.path(), Arc::new(Recorder::default()));
+        let events = Arc::new(Recorder::default());
+        let engine = engine(dir.path(), Arc::clone(&events) as _);
         let s = engine
             .block_on(engine.open_network(network.clone(), options()))
             .unwrap();
@@ -8395,6 +8397,7 @@ fn shielded_spends_respect_the_runtime_disable_override() {
                 None,
                 grant.clone(),
                 Default::default(),
+                Some(7),
             ));
             let unshielded = engine.block_on(dp.unshield_to_core(
                 CREDITS,
@@ -8418,6 +8421,28 @@ fn shielded_spends_respect_the_runtime_disable_override() {
             (sent, unshielded, kept),
             ("platform.unavailable", "platform.unavailable", true),
             "{network:?}"
+        );
+        let told: Vec<_> = (events.0.lock().unwrap().iter())
+            .filter_map(|event| match event {
+                crate::EngineEvent::MoveProgress {
+                    progress_id: 7,
+                    stage,
+                    status,
+                    ..
+                } => Some((*stage, status.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                crate::MoveProgressStatus::Running,
+                crate::MoveProgressStatus::Failed {
+                    code: "platform.unavailable".into()
+                },
+            ]
+            .map(|status| (crate::MoveStage::CheckTransfer, status)),
+            "{network:?}: a send tells its steps under the host's id"
         );
         let to_platform =
             engine.block_on(dp.unshield_to_platform(CREDITS, None, "g".into(), false, None, None));

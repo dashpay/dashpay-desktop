@@ -17,6 +17,7 @@ import { onWithdrawSettled } from "../dashpay/withdraw";
 import { HeldNews } from "../payments/heldNews";
 import { forgetUnsent } from "../screens/pay/unsent";
 import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, sealReceived } from "../payments/received";
+import { recordSendProgress } from "../payments/sendSteps";
 import { recordPlatformFundProgress } from "../platform/fund";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
 import { onRecoverySettled } from "../recovery/model";
@@ -293,6 +294,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     }
     if (event.kind === "moveProgress") {
       recordMoveProgress(event);
+      recordSendProgress(event);
       recordPlatformFundProgress(event);
       recordPlatformWithdrawalProgress(event);
       return;

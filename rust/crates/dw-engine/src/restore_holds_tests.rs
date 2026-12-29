@@ -1517,7 +1517,14 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
             .err()
             .map(|e| e.code()),
         engine
-            .block_on(dp.shielded_send("x".into(), 1000, None, g2.clone(), Default::default()))
+            .block_on(dp.shielded_send(
+                "x".into(),
+                1000,
+                None,
+                g2.clone(),
+                Default::default(),
+                None,
+            ))
             .err()
             .map(|e| e.code()),
         engine
@@ -1805,7 +1812,8 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
         1000,
         None,
         g.clone(),
-        Default::default()
+        Default::default(),
+        None,
     ));
     call!("unshield_to_core", |g| dp.unshield_to_core(
         1000,
