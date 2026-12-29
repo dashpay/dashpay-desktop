@@ -597,6 +597,27 @@ describe("a move into Shielded that waits for the user's Finish", () => {
     expect(has(html, "join-receive")).toBe(false);
   });
 
+  for (const late of [false, true])
+    for (const [name, landed, open, says] of [
+      ["enough by itself: that is waited for, not the Finish", 3_190_000, 2_000_000, "unknown"],
+      ["enough only together: the Finish", 1_990_000, 2_000_000, "finish"],
+      ["the one to finish enough by itself: the Finish", 100_000, 5_000_000, "finish"],
+      ["too little together: Dash to add", 100_000, 1_000_000, "add"],
+    ] as const)
+      it(`beside an earlier move that landed${late ? ", late" : ""}, ${name}`, async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const app = await asks(open);
+        await app.settled();
+        if (late) vi.setSystemTime(Date.now() + LATE_MS);
+        shieldSending(walletId, landed)({ txid: "e".repeat(64), state: { kind: "applied", balance: "0" } });
+        const html = app.page();
+        expect(["join-create", "join-finish", "join-receive"].filter((id) => has(html, id))).toEqual([{ unknown: "join-create", finish: "join-finish", add: "join-receive" }[says]]);
+        app.step();
+        const step = await app.settled();
+        expect(has(step, "privacy-finish")).toBe(says === "finish");
+        expect(step.includes("on its way to Shielded")).toBe(says === "unknown");
+      });
+
   it("never where finishing it would still be too little, nor beside a Dash wallet that pays", async () => {
     const small = await asks(1_000_000);
     expect(has(await small.settled(), "join-receive")).toBe(true);
