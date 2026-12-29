@@ -25,7 +25,7 @@ import { VectorBadge, VectorIcon, type VectorName } from "../components/icons/ve
 import { HideSwap } from "../components/HideSwap";
 import { POOL_ICON } from "../components/poolIcon";
 import { historyEmptyCopy, listDisplay, optionalHistorySource, sourceGap, type ListArrival, type ListSource } from "../components/emptyStates";
-import { EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
+import { type RowDecor, EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
 import { Sheet } from "../components/sheet";
 import { useContactsOwner } from "../contacts/queries";
 import { dashpayKeys, useStatusInputs } from "../dashpay/queries";
@@ -1281,7 +1281,8 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   const pendingFunds = useMemo(() => pendingFundTxids(fundsRead.data, fundsRead.isError), [fundsRead.data, fundsRead.isError]);
   // While balances are hidden History says what kind of payment each was, not with whom (DP3-07 D8).
   const shownRows = useMemo(() => (discreet ? rows.map(withoutNames) : rows), [discreet, rows]);
-  const decorate = (row: TxRow) => (discreet ? undefined : routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  const withoutRecipient = (decor: RowDecor | undefined) => (discreet && decor ? { title: tr("pay.route.pendingTitle") } : decor);
+  const decorate = (row: TxRow) => withoutRecipient(routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   const platformCount = extra.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extra.filter((r) => rowSource(r) === "shielded").length;

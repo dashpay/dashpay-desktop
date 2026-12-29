@@ -186,13 +186,18 @@ export function contactLetters(c: TxCounterparty | undefined): string | null {
 /** The label the engine itself gives the address an own unshield pays into (dw-engine `shielded_pool.rs`). */
 export const UNSHIELD_LABEL = "Unshield";
 
+/** What a row's markup calls it: its txid. What Platform saw at an address has the address in its id
+ * (dw-engine `platform_moves.rs`, `seen-<height>-<address>`): a number stands for it there. */
+export const rowMark = (txid: string): string =>
+  txid.replace(/(seen-\d+-)(.+)$/, (_, seen: string, address: string) => seen + [...address].reduce((n, c) => (Math.imul(n, 31) + c.charCodeAt(0)) >>> 0, 7));
+
 /** `row` without who it is with, any address, and what the user wrote about it: it then reads by what kind of
  * payment it is (Home's History while balances are hidden, DP3-07 D8). */
-export function withoutNames<T extends Pick<TxRow, "address" | "label" | "counterparty" | "purpose">>(row: T): T {
+export function withoutNames<T extends Pick<TxRow, "txType" | "address" | "label" | "counterparty" | "purpose">>(row: T): T {
   return {
     ...row,
     address: null,
-    label: row.label === UNSHIELD_LABEL ? row.label : null,
+    label: isUnshieldLabel(row) ? row.label : null,
     counterparty: undefined,
     purpose: row.purpose?.kind === "usernameRegistration" ? { kind: "identityRegistration" } : row.purpose,
   };

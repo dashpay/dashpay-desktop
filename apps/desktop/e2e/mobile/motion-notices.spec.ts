@@ -388,7 +388,7 @@ for (const hidden of [false, true])
       document.querySelector<HTMLElement>('[data-testid="history-gap-not-now"]')!.click();
       setTimeout(() => document.querySelector<HTMLElement>('[data-testid="compact-discreet"]')!.click(), 60);
     });
-    await expect(page.getByTestId("overview-group-0")).toHaveCount(1);
+    await expect(page.getByTestId("hero-amount")).toContainText(hidden ? /\d/ : "••••");
     const shots = await homeShots(page);
     expect((await lefts(page)).length).toBe(1);
     neverDown(shots, from);

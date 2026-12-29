@@ -21,21 +21,37 @@ export const places = (page: Page) =>
     return rows.map((r) => ({ txid: (r as HTMLElement).dataset.txid, top: Math.round(r.getBoundingClientRect().top - top), height: Math.round(r.getBoundingClientRect().height) }));
   });
 
-/** What History's markup holds (its texts and every attribute) of a figure, or of a name, address or label in the wallet. */
+/** What History's markup holds (its texts and every attribute) of a figure, a name, a label, a memo or an address the
+ * wallet knows, whole or cut short, and of a contact's avatar. */
 export const giveAways = (page: Page) =>
   page.evaluate(() => {
     const { world } = window.__dwFixture!;
-    const names = new Set<string>();
-    for (const r of world.wallets[0].rows) {
-      const c = r.counterparty as { displayName?: string | null; username?: string | null } | undefined;
-      for (const s of [r.address, r.label, c?.displayName, c?.username, r.purpose?.kind === "usernameRegistration" ? r.purpose.username : null]) if (s && s.length > 2) names.add(s);
-    }
-    for (const route of Object.values(world.sendRoutes ?? {}).flat()) names.add(route.recipient);
-    const said = [...document.querySelectorAll('.page-overview [data-testid^="overview-group"]')].flatMap((g) =>
+    const secrets = new Set<string>();
+    const take = (o: unknown) => {
+      if (typeof o !== "object" || o === null) return;
+      for (const [key, v] of Object.entries(o)) {
+        if (typeof v !== "string") take(v);
+        else if (["label", "memo", "displayName", "username"].includes(key) && v.length > 2) secrets.add(v);
+        else if (["address", "recipient", "counterparty", "to"].includes(key) && v.length > 20) for (const part of [v.slice(0, 8), v.slice(-6)]) secrets.add(part);
+      }
+    };
+    take(world.wallets[0].rows);
+    take(world.sendRoutes ?? {});
+    take(world.pending.shielded?.activity ?? []);
+    take(world.pending.platform?.activity ?? []);
+    const groups = [...document.querySelectorAll('.page-overview [data-testid^="overview-group"]')];
+    const said = groups.flatMap((g) =>
       [g, ...g.querySelectorAll("*")].flatMap((el) => [
         ...[...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? ""),
-        ...[...el.attributes].filter((a) => a.name !== "data-txid" && a.name !== "d" && a.name !== "style").map((a) => a.value),
+        ...[...el.attributes].filter((a) => !["d", "style", "class"].includes(a.name)).map((a) => a.value),
       ]),
     );
-    return [...new Set(said.filter((s) => /\d[.,]\d/.test(s) || [...names].some((n) => s.includes(n))))];
+    const found = said.filter((s) => /\d[.,]\d|\d\s?t?DASH/.test(s) || [...secrets].some((x) => s.includes(x)));
+    if (groups.some((g) => g.querySelector(".contact-avatar, .identity-chip-avatar"))) found.push("an avatar");
+    return [...new Set(found)];
   });
+
+/** Opens every group of mixing rows. */
+export async function openGroups(page: Page) {
+  for (const group of await page.locator('.page-overview [data-testid^="overview-group"] button[aria-expanded="false"]').all()) await group.click();
+}

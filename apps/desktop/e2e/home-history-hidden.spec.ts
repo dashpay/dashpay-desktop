@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { giveAways, openHome, places, SCENARIOS } from "./hiddenHistory";
+import { giveAways, openGroups, openHome, places, SCENARIOS } from "./hiddenHistory";
 
 for (const scenario of SCENARIOS)
   test(`hidden balances: Home lists the same payments in place, without an amount or a name (${scenario})`, async ({ page }) => {
@@ -11,6 +11,8 @@ for (const scenario of SCENARIOS)
     await expect(page.getByTestId("hero-amount")).toContainText("#.##");
     expect(await giveAways(page)).toEqual([]);
     expect(await places(page)).toEqual(shown);
+    await openGroups(page);
+    expect(await giveAways(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 
