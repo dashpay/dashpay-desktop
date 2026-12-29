@@ -2102,6 +2102,8 @@ fn an_abandoned_fee_that_can_not_be_stored_as_sent_can_be_submitted_again() {
     let mine = f.p.gov.my_proposals(f.p.f.wallet).unwrap();
     // Submit is offered.
     assert_eq!(mine[0].state, MyProposalState::FeePaid { confirmations: 0 });
+    let why = f.p.row(&f.hash).last_error.expect("it says why");
+    assert!(why.contains("not stored"), "{why}");
     let _ = (f.p.f.engine).block_on(f.p.gov.submit_proposal(f.p.f.wallet, display_hex(&f.hash)));
     assert_eq!((f.sent(), f.abandoned()), (sent + 1, (false, false)));
 }
