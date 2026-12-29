@@ -111,18 +111,16 @@ export function AnswerButtons({ txid, answer, waits = false, focus = false }: {
 export function EarlierNotice({ earlier, walletId, network, tip, amount, next, ready, focus }: { earlier: Earlier; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; /** Takes the focus once an answer took its buttons away. */ next: RefObject<HTMLButtonElement | null>; /** Review waits for nothing else. */ ready: boolean; /** The user came back to it from a refusal. */ focus: boolean }) {
   const t = useT();
   // The payment that arrived, as an answer or a look found, for whom: said until the form pays someone else.
-  const [came, setCame] = useState<{ txid: string; who: string | null; duffs: number | null } | null>(null);
-  // The username, whichever address of theirs the form pays.
-  const who = tip?.identity ?? earlier.to;
+  const [came, setCame] = useState<{ txid: string; to: string | null; duffs: number | null } | null>(null);
   const { asks, looking, holds, again, tells } = earlier;
   useEffect(() => {
-    if (tells) setCame({ txid: tells.txid, who, duffs: tells.duffs });
+    if (tells) setCame({ txid: tells.txid, to: earlier.to, duffs: tells.duffs });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tells?.txid]);
   // The answered payment, until what it left behind has the focus: Review, or the next question.
   const [answered, setAnswered] = useState<string | null>(null);
   const answer = useAnswer(walletId, (shown) => {
-    if (shown && asks) setCame({ txid: asks.txid, who, duffs: asks.duffs });
+    if (shown && asks) setCame({ txid: asks.txid, to: earlier.to, duffs: asks.duffs });
     setAnswered(asks?.txid ?? null);
   });
   const moved = answered !== null && asks?.txid !== answered && !again.busy && answer.busy === null;
@@ -143,7 +141,8 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     );
   }
   if (!asks) {
-    return came && came.who === who ? (
+    // To a username whichever address of theirs the form pays.
+    return came && (tip || came.to === earlier.to) ? (
       <p className="earlier-payment field-hint" role="status" data-testid="earlier-shown">
         <span>{came.duffs === null ? t("pay.earlier.shownNoAmount") : t.rich("pay.earlier.shown", { amount: amount(came.duffs) })}</span>
         <ArrivalSeen walletId={walletId} txid={came.txid} />
