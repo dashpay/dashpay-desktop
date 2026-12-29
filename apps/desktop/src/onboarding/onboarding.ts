@@ -12,6 +12,7 @@ import { noteBip39Restore } from "../app/bip39Restore";
 import { forgetCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import type { CoreP2pkOmission, LockStateName, NetworkInfo, PhraseCheck, TrezorAccount } from "../api/generated/types";
 import { t } from "../i18n";
+import { normalizeShortYear } from "../components/date";
 import { ImportFileModel, p2pkOmissionLine, type ImportApi } from "../settings/files";
 import { AnswerNotKept, downloadFailureText, LARGE_DOWNLOAD, type Download } from "../app/downloadAnswer";
 import { birthHeightFor, checkpointTime, scanDownload } from "./birthHeight";
@@ -550,18 +551,20 @@ export class OnboardingModel extends Model {
    * does not have, is refused: it would scan from the first block without saying so. */
   setScanDate(text: string, validate = true) {
     this.scanDate = text;
-    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    const normalized = normalizeShortYear(text);
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalized);
     const date = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : null;
     if (date && date.getMonth() === Number(ymd![2]) - 1 && date.getDate() === Number(ymd![3])) this.setBirthDate(date, validate);
     else {
       this.options = { ...this.options, birthHeight: 0 };
       this.birthDateValid = false;
-      this.birthDateError = validate ? OnboardingText.birthDateMissing : null;
+      this.birthDateError = validate && !text.startsWith("0") ? OnboardingText.birthDateMissing : null;
       this.changed();
     }
   }
 
   validateScanDate() {
+    if (this.scanStart !== "date") return;
     this.setScanDate(this.scanDate);
   }
 

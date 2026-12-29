@@ -6,9 +6,9 @@ import { fixtureUrl, trackPageErrors } from "./helpers";
 // In WebKitGTK a flex fieldset's legend was sized twice when the step mounted; the first click's
 // blur of the passphrase field relaid the step 14px lower, so its mouseup missed the option.
 
-async function restoreOptions(page: Page) {
+async function restoreOptions(page: Page, scenario = "no-wallet") {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("no-wallet", "light"));
+  await page.goto(fixtureUrl(scenario, "light"));
   await page.getByTestId("onboarding-restore").click();
   const input = page.getByTestId("restore-input");
   await expect(input).toBeFocused();
@@ -147,7 +147,18 @@ test("normalizes short years when the date field is left", async ({ page }) => {
 
   await date.fill("0027-01-01");
   await date.blur();
-  await expect(date).toHaveValue("2027-01-01");
+  await expect(date).toHaveValue("0027-01-01");
   await expect(page.getByRole("alert")).toHaveText("The wallet creation date cannot be in the future.");
   await expect(page.getByTestId("restore-finish")).toBeDisabled();
+});
+
+test("a short year enables Continue before the date field is left", async ({ page }) => {
+  await restoreOptions(page, "no-wallet-mainnet");
+  await page.getByTestId("restore-scan-date").check();
+  const date = page.getByTestId("restore-date");
+  await date.fill("0018-03-03");
+  await expect(page.getByTestId("restore-scan-start")).toHaveText("The scan starts at block 800,000.");
+  await expect(page.getByTestId("restore-finish")).toBeEnabled();
+  await page.getByTestId("restore-finish").click();
+  await expect(page.getByTestId("onboarding-passphrase-form").or(page.getByTestId("restore-download"))).toBeVisible();
 });

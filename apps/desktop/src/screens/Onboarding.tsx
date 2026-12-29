@@ -1278,7 +1278,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
             // A tablet's own field can be emptied: that is "I don't know" again.
             if (picked === "") return model.setScanStart("genesis");
             model.setScanStart("date", false);
-            model.setScanDate(picked, compact);
+            model.setScanDate(picked);
           }}
         />
         {/* Its place is kept: the field does not change width with a date in it. */}
@@ -1371,7 +1371,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
               max={localToday()}
               onChange={(day) => {
                 setDateTouched(true);
-                model.setScanDate(day, compact);
+                model.setScanDate(day);
               }}
             />
           </span>

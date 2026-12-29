@@ -16,6 +16,8 @@ import { useT } from "../i18n";
 import { DropdownChevron } from "./Dropdown";
 import { VectorIcon } from "./icons/vector";
 import { Sheet } from "./sheet";
+import { normalizeShortYear } from "./date";
+export { normalizeShortYear } from "./date";
 
 /** A day as numbers: month 1–12. */
 export interface Day {
@@ -139,11 +141,8 @@ export function DateField({
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
         onBlur={(e) => {
-          const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(e.currentTarget.value);
-          if (!match) return;
-          const year = Number(match[1]);
-          if (year < 1 || year > 99) return;
-          onChange(`20${String(year).padStart(2, "0")}-${match[2]}-${match[3]}`);
+          const normalized = normalizeShortYear(e.currentTarget.value);
+          if (normalized !== e.currentTarget.value && (!max || normalized <= max)) onChange(normalized);
         }}
       />
     );
