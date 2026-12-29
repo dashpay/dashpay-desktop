@@ -121,6 +121,8 @@ for (const [finish, says] of [
     await page.evaluate((f) => { window.__dwFixture!.world.pending.shielded!.finish = f; }, finish);
     await authorize(page, page.getByTestId("finish-go"));
     await expect(page.getByTestId("transfer-sheet")).toContainText(says);
+    expect(await page.evaluate(() => window.__dwFixture!.calls.includes("answer_earlier_payment"))).toBe(false);
+    await page.getByTestId("transfer-sheet").getByText(says).last().click();
     // An arrival read here is not said once more.
     const seen = () => page.evaluate(() => window.__dwFixture!.calls.includes("answer_earlier_payment"));
     if (finish === "arrived") await expect.poll(seen).toBe(true);

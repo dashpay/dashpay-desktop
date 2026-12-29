@@ -84,14 +84,14 @@ test("an arrival is said before the next payment to them, also after Send was cl
   await page.getByTestId("pay-continue").tap();
   await authorize(page, page.getByTestId("shielded-go"));
   await expect(page.getByTestId("shielded-refusal")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
-  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
   await page.getByTestId("shielded-review-again").tap();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
   await authorize(page, page.getByTestId("shielded-go"));
   await expect(page.getByTestId("shielded-done")).toBeVisible();
 });
 
 for (const then of ["a lock", "the return"] as const)
-  test(`an arrival under the return's cover is ${then === "a lock" ? "said again after a lock" : "seen once the cover is gone"}`, async ({ page }) => {
+  test(`an arrival under the return's cover is ${then === "a lock" ? "said again after a lock" : "seen once the user goes on without it"}`, async ({ page }) => {
     const presence = (state: "away" | "front") => page.evaluate((s) => window.__dwFixture!.shellEvent({ kind: "presence", state: s }), state);
     const uncovered = () => page.evaluate(() => (window as unknown as { __dwUncovered?: number }).__dwUncovered ?? 0);
     const untold = () => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold ?? []);
@@ -106,6 +106,7 @@ for (const then of ["a lock", "the return"] as const)
     await presence("away");
     await release.evaluate((go) => go());
     await expect(page.getByTestId("earlier-shown")).toBeAttached();
+    await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(300);
     expect(await untold()).toHaveLength(1);
     if (then === "a lock") {
@@ -118,6 +119,7 @@ for (const then of ["a lock", "the return"] as const)
     }
     await presence("front");
     await expect.poll(uncovered).toBe(2);
+    await page.getByTestId("earlier-shown").tap();
     await expect.poll(untold).toEqual([]);
   });
 

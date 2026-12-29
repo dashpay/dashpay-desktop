@@ -1,34 +1,34 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 import { isAppError } from "../../api/backend";
 import { SHIELDED_CODES } from "../../api/pending";
 import { useBackend } from "../../api/queries";
-import { isShellCovered, useShellCovered } from "../../app/returnCover";
-import { exposedNow, useExposed } from "../../components/exposed";
+import { isShellCovered } from "../../app/returnCover";
+import { exposedNow } from "../../components/exposed";
 
 /** The payment that the refusal `error` says arrived after all. */
 export const arrivedAfterAll = (error: unknown): string | null => (isAppError(error) && error.code === SHIELDED_CODES.earlierArrived && error.data?.kind === "txid" ? error.data.txid : null);
 
-const pageShown = () => document.visibilityState === "visible";
-const watchPage = (changed: () => void) => {
-  document.addEventListener("visibilitychange", changed);
-  return () => document.removeEventListener("visibilitychange", changed);
-};
+const MODIFIERS = ["Shift", "Control", "Alt", "AltGraph", "Meta"];
 
-/** Within the text that says so: once the user can see that the earlier payment `txid` arrived, the engine needn't say it
- * again. Not while the page is hidden, nor under a dialog, a lock or a phone's return cover. */
+/** Within the text that says so: once the user goes on with it before them, the engine needn't say again that the
+ * earlier payment `txid` arrived. On screen alone is not enough: they may be elsewhere. A press or a key while the page
+ * is hidden, or under a dialog, a lock or a phone's return cover, is not meant for it. */
 export function ArrivalSeen({ walletId, txid }: { walletId: string; txid: string | null }) {
   const b = useBackend();
-  const [mark, setMark] = useState<HTMLElement | null>(null);
-  const exposed = useExposed(mark);
-  const covered = useShellCovered();
-  const shown = useSyncExternalStore(watchPage, pageShown);
+  const mark = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    if (txid === null || !exposed || covered || !shown) return;
-    // What covers it can come in the same step as the text, and is known one later: asked again then.
-    const seen = setTimeout(() => {
-      if (exposedNow(mark) && pageShown() && !isShellCovered()) void b.answerEarlierPayment(walletId, txid, true).catch(() => undefined);
-    });
-    return () => clearTimeout(seen);
-  }, [b, walletId, txid, mark, exposed, covered, shown]);
-  return <span ref={setMark} hidden />;
+    if (txid === null) return;
+    const goesOn = new AbortController();
+    const went = (event: Event) => {
+      // A modifier alone may be the way to another window. A click of its own comes from assistive technology; the
+      // others follow a press or a key, which counted.
+      if (event instanceof KeyboardEvent ? event.repeat || MODIFIERS.includes(event.key) : event.type === "click" && (event as MouseEvent).detail > 0) return;
+      if (!exposedNow(mark.current) || document.visibilityState !== "visible" || isShellCovered()) return;
+      goesOn.abort();
+      void b.answerEarlierPayment(walletId, txid, true).catch(() => undefined);
+    };
+    for (const type of ["pointerdown", "keydown", "click"]) window.addEventListener(type, went, { capture: true, signal: goesOn.signal });
+    return () => goesOn.abort();
+  }, [b, walletId, txid]);
+  return <span ref={mark} hidden />;
 }
