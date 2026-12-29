@@ -356,12 +356,18 @@ impl Shell {
 
     /// Sends `event` to the renderer (a launcher shortcut, a tapped
     /// notification), or keeps it until the renderer has started.
+    ///
+    /// Presence never waits: a phone's cover stays up until the page hears
+    /// `front`, and Welcome and the screens of a network that did not open
+    /// take no links. A page that was not listening yet gets it again
+    /// ([`Shell::page_loaded`]).
     pub fn send(&self, event: ShellEvent) {
-        if let Some(waiting) = self
-            .deferred
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
+        if !matches!(event, ShellEvent::Presence { .. })
+            && let Some(waiting) = self
+                .deferred
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
         {
             waiting.push(event);
             return;
@@ -823,6 +829,31 @@ mod tests {
             LinkSource::Launch,
             start + secs(11)
         ));
+    }
+
+    /// A first run's Welcome never takes links: a phone's `front` must reach it all the same, or
+    /// the cover laid as the app was left never lifts. What needs the wallet's pages still waits.
+    #[test]
+    fn presence_reaches_a_page_that_has_taken_no_links() {
+        let shell = Shell::new(None);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&sent);
+        shell.set_emitter(Box::new(move |event| {
+            heard
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(event).unwrap()["kind"].clone());
+        }));
+        let presence = |state| ShellEvent::Presence {
+            state,
+            away_ms: None,
+        };
+        shell.command(ShellCommand::OpenUri);
+        shell.send(presence(Presence::Away));
+        shell.send(presence(Presence::Front));
+        assert_eq!(*sent.lock().unwrap(), ["presence", "presence"]);
+        shell.renderer_ready();
+        assert_eq!(*sent.lock().unwrap(), ["presence", "presence", "command"]);
     }
 
     #[test]
