@@ -279,7 +279,7 @@ jobs:
   decide:
     name: What this run builds and publishes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -297,6 +297,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The history alone is enough here. All the old file contents, 3.7 GB, took more than five minutes at times.
+          filter: blob:none
           persist-credentials: false
       - id: defer
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}

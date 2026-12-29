@@ -39,7 +39,7 @@ let held: { status: (() => void)[]; quote: (() => void)[] } | null;
 function Page() {
   const pools = usePoolBalances("w");
   const readiness = useShieldedReadiness("w");
-  const arriving = useShieldArriving("w");
+  const { arriving } = useShieldArriving("w");
   const funds = shieldedFunds(readiness, pools.shieldedHold, typeof pools.shielded === "number" ? pools.shielded : null, arriving);
   if (funds !== "unread" && said.at(-1) !== funds) said.push(funds);
   return null;

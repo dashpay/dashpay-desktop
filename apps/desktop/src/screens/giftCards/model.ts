@@ -278,13 +278,24 @@ export function findMerchantForOrder(
 /** What sellers add to a brand's name for a card of it, as `merchantMatchKey` writes it: "digital gift card 5 usd". A bare number may be part of the name: "Forever 21". */
 const CARD_WORDS_RE = /^(?! \d)(?: (?:e|egift|gift|digital|physical|cards?|vouchers?|usa?|uk|usd|gbp|eur|instant|delivery|\d+))+$/;
 
+/** An amount with its currency: "Amazon 25 USD", "Amazon £10", "Amazon 10-500 EUR". */
+const NAMED_AMOUNT_RE = /\s(?:[$£€] ?\d[\d.,]*(?: ?[-–] ?[$£€]?\d[\d.,]*)?|\d[\d.,]*(?:[-–]\d[\d.,]*)? ?(?:USD|GBP|EUR|[£€]))(?![\p{L}\p{N}])/giu;
+
+/** An order's name without the last amount in it. */
+function withoutNamedAmount(orderName: string): string {
+  const last = [...orderName.matchAll(NAMED_AMOUNT_RE)].at(-1);
+  return last ? orderName.slice(0, last.index) + orderName.slice(last.index + last[0].length) : orderName;
+}
+
 /** The merchant an order's card can be bought from again: the order's own brand, sold in the order's currency. */
 export function merchantToBuyAgain(orderName: string, currency: string, merchants: readonly UnifiedMerchant[]): UnifiedMerchant | null {
   const found = findMerchantForOrder(orderName, merchants);
   if (!found) return null;
   const name = withoutBeside(found.key);
-  const added = merchantMatchKey(cleanOrderMerchantName(orderName)).slice(name.length);
-  if (added && !CARD_WORDS_RE.test(added)) return null;
+  // The amount can be the brand's own: "Forever 21 USD" at Forever 21.
+  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => merchantMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
+  const added = ordered?.slice(name.length);
+  if (added === undefined || (added && !CARD_WORDS_RE.test(added))) return null;
   return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
 }
 

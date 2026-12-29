@@ -450,6 +450,10 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
     expect(open(3_002_260, 0, { shielded: "unknown", platform: "unread" })).toBe("unknown");
     expect(open(3_002_260, 0, { ...none, platform: "unknown" })).toBe("unknown");
     expect(open(3_002_260, 0, none)).toBeNull();
+    // A move to finish: said, unless Platform may still pay; that read decides first.
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unknown" })).toBe("unknown");
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unread" })).toBe("reading");
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 0, { shielded: "finish", platform: "no" }, NOTHING_ELSEWHERE, true)).toMatchObject({ shortfall: { kind: "finish" }, open: null });
     // The coins say whether there is Dash to add at all, once no other balance may pay.
     expect(open(3_002_260, 0, none, true, "unread")).toBe("reading");
     expect(open(3_002_260, 0, { ...none, platform: "unknown" }, true, "unread")).toBe("unknown");
