@@ -235,7 +235,7 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/This quote (may pay much less than it shows|asks for far more DASH than the amount is worth)/, "errors.swap.poorQuote"],
   [/This swap quote has expired/, "errors.swap.expired"],
   [/No swap route is currently available/, "errors.swap.noRoute"],
-  [/The amount is below the Maya swap minimum/, "errors.swap.belowMinimum"],
+  [/The amount is below the (?:Maya )?swap minimum/, "errors.swap.belowMinimum"],
   [/Selected swap asset is not available|Buying Dash with this asset is not supported|This asset is not routable/, "errors.swap.assetOff"],
   [/DASH is temporarily unavailable on NEAR Intents/, "errors.swap.dashOff"],
   [/Fixed receive amounts require|A fixed receive amount requires/, "errors.swap.dashAmount"],

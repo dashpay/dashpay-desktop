@@ -19,12 +19,18 @@ This swap quote changed. Review the swap again.
     This swap changed since you reviewed it. Review it again.
 The swap couldn't be saved, so nothing was sent.
     —
+No swap route is currently available for this amount.
+    This amount can't be swapped right now.
+The amount is below the swap minimum.
+    The amount is below the swap minimum.
+Amount is too large.
+    The amount is too large.
+NEAR Intents can't quote this swap right now. Try another amount or coin.
+    NEAR Intents can't quote this swap right now. Try another amount or coin.
 The minimum for this swap is {} {symbol}.
     The minimum for this swap is 12 12.
 The maximum for this swap is {} {symbol}.
     The swap maximum is 12 12.
-NEAR Intents can't quote this swap right now. Try another amount or coin.
-    NEAR Intents can't quote this swap right now. Try another amount or coin.
 No quote for this XRP address. It may need a destination tag, which swaps can't send.
     This XRP address may need a destination tag, which swaps can't send.
 Swaps can't send to an exchange's Stellar address.
@@ -35,8 +41,6 @@ That {role} address isn't a valid {} address. Check it and try again.
     The refund address isn't a valid 12 address. Check it and try again. / The destination address isn't a valid 12 address. Check it and try again.
 Too many decimal places for the receive asset.
     This coin takes fewer decimal places.
-Amount is too large.
-    The amount is too large.
 The quote does not guarantee the requested receive amount.
     This swap changed since you reviewed it. Review it again.
 The quote has no valid DASH deposit amount.
@@ -75,8 +79,6 @@ Maya Protocol declined the request.
     Maya Protocol declined the request. Check the details and try again.
 The amount is below the Maya swap minimum.
     The amount is below the swap minimum.
-No swap route is currently available for this amount.
-    This amount can't be swapped right now.
 Could not load swap markets from NEAR Intents or Maya Protocol.
     The coins to swap could not be loaded. Check your connection and try again.
 Invalid explorer URL.
