@@ -1427,6 +1427,44 @@ describe("a payment while the app locks", () => {
     }
   });
 
+  it.each(["first", "last"])("keeps live payments above the unlock backlog when the live lookup answers %s", async (when) => {
+    const p = await page();
+    const answers = new Map<string, () => void>();
+    p.engine.lookup = (txid) => new Promise<void>((done) => answers.set(txid, done));
+    p.locks();
+    p.paid("a");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+    p.unlock();
+    await soon();
+    p.paid("c");
+    for (const txid of when === "first" ? ["c", "a", "b"] : ["a", "b", "c"]) {
+      answers.get(txid)!();
+      await soon();
+    }
+    expect(p.bell()).toEqual(["c", "b", "a"]);
+    expect(p.toasts).toEqual(["c"]);
+  });
+
+  it("keeps the bell newest first when three failed-lock lookups finish in reverse order", async () => {
+    const p = await page();
+    vi.useFakeTimers();
+    const answers: (() => void)[] = [];
+    p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+    p.lock();
+    p.paid("a", "b");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["c"], catchUp: false });
+    p.paid("d", "e");
+    p.engine.fail();
+    await vi.advanceTimersByTimeAsync(2 * LOOKUP_TIMEOUT_MS + 20);
+    expect(p.engine.asked).toEqual(["b", "a", "c", "e", "d"]);
+    for (const answer of answers.reverse()) {
+      answer();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(p.bell()).toEqual(["e", "d", "c", "b", "a"]);
+    expect(p.toasts).toEqual(["e", "d", "c", "b", "a"]);
+  });
+
   it("one that is answered late is announced all the same, or in the bell after the unlock when the app locked meanwhile", async () => {
     for (const how of ["open", "locked"] as const) {
       const p = await page();
@@ -1448,7 +1486,7 @@ describe("a payment while the app locks", () => {
         p.unlock();
         await vi.advanceTimersByTimeAsync(20);
       }
-      expect(p.bell(), how).toEqual(["a", "b"]);
+      expect(p.bell(), how).toEqual(how === "open" ? ["b", "a"] : ["a", "b"]);
       expect(p.toasts, how).toEqual(how === "open" ? ["b", "a"] : ["b"]);
       vi.useRealTimers();
       bridges.splice(0).forEach((stop) => stop());
