@@ -57,6 +57,17 @@ test("Activity: one search line; the filters live in a sheet and show as chips t
   expect(errors).toEqual([]);
 });
 
+test("Activity: an overlong search is an ordinary empty result and makes no history request", async ({ page }) => {
+  await openPhone(page);
+  await openActivity(page);
+  const before = await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "history_page").length);
+  await page.getByTestId("tx-search").fill("x".repeat(257));
+  await expect(page.getByTestId("tx-empty")).toBeVisible();
+  await expect(page.getByTestId("tx-error")).toHaveCount(0);
+  await expect(page.getByTestId("tx-export-open")).toHaveAttribute("aria-disabled", "true");
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "history_page").length)).toBe(before);
+});
+
 test("Activity: the minimum amount filters in the sheet, and Clear all takes every filter off", async ({ page }) => {
   await openPhone(page);
   await openActivity(page);

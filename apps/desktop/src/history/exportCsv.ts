@@ -7,6 +7,7 @@ import type { CsvUnitName, HistoryRequest } from "../api/generated/types";
 import { device } from "../app/device";
 import { saveText } from "../app/files";
 import { productName } from "../i18n/deviceCopy";
+import { historyFilterCannotMatch } from "./filter";
 
 export type CsvFilter = Omit<HistoryRequest, "cursor" | "limit">;
 
@@ -34,6 +35,7 @@ export async function exportHistory(
   unit: CsvUnitName,
   now: Date,
 ): Promise<string | null> {
+  if (historyFilterCannotMatch(filter)) return null;
   const { sort, ...request } = filter;
   const csv = await b.exportHistoryCsv(walletId, request, sort, unit, [], utcOffsetSecs(now));
   return saveText(b, "historyCsv", csvFileName(now), csv);

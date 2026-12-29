@@ -38,6 +38,7 @@ import { DATE_CHOICES, dateRange, type DateChoice } from "../format/tx";
 import { Page } from "./Routes";
 import { ownShieldedRows, typesSeen, useOfferedTypes } from "../history/activityTypes";
 import { useCoinJoinStatus } from "../coinjoin/queries";
+import { historySearchTooLong } from "../history/filter";
 
 const PAGE_SIZE = 200;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -78,6 +79,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const [tax, setTax] = useState<TaxClass | "all">("all");
   const filterId = useId();
   const text = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
+  const searchTooLong = historySearchTooLong(text);
   const min = useDebounced(minText.trim(), SEARCH_DEBOUNCE_MS);
   const shown = useDisplay(network);
   const parsedMin = useQuery({
@@ -99,7 +101,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const filter: HistoryFilter = { categories: category.categories, text: text || null, sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
   // "Shielded" lists Shielded's own records alone: it reads no Core page.
   const shieldedOnly = category.shielded;
-  const history = useHistory(walletId, filter, PAGE_SIZE, !shieldedOnly);
+  const history = useHistory(walletId, filter, PAGE_SIZE, !shieldedOnly && !searchTooLong);
   const routeFilter = useUi((s) => s.activityFilter);
   const notes = useTxNotes(walletId);
   const keepTax = (r: TxRow, n: ReadonlyMap<string, TxNote> | undefined = notes.data) => tax === "all" || taxClassOf(r, n) === tax;
@@ -219,7 +221,9 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   // Under "Shielded" its history is the list's one source; a build without it lists nothing.
   const shieldedSource: ListSource = optionalHistorySource(shielded, shieldedCount) ?? { pending: false, failed: false, hasSnapshot: true, rowCount: 0 };
   const coreSource: ListSource = { pending: history.isPending, failed: history.isError, hasSnapshot: history.data !== undefined, rowCount: coreRows.length, refreshing: history.isFetching };
-  const historyList = listDisplay({ ...(shieldedOnly ? shieldedSource : coreSource), arrival, settled, extras: optional.map((x) => x.source) });
+  const historyList = searchTooLong
+    ? ({ kind: "empty" } as const)
+    : listDisplay({ ...(shieldedOnly ? shieldedSource : coreSource), arrival, settled, extras: optional.map((x) => x.source) });
   const gaps: Retryable[] = shieldedOnly
     ? sourceGap(shieldedSource) ? [shielded as Retryable] : []
     : [...(sourceGap(coreSource) ? [history] : []), ...optional.filter((x) => sourceGap(x.source)).map((x) => x.query)];
@@ -231,7 +235,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const searchOnly = text !== "" && !activityFiltersApplied({ categoryId: category.id, text: "", date, minAmount }) && !localFilter;
   const emptyTitle = compact && historyList.kind === "empty" && searchOnly ? t("components.empty.activitySearch.title", { query: text }) : null;
   const empty = historyList.kind === "empty" && filtered ? EMPTY.activityFiltered : historyEmptyCopy({ arrival: historyList.kind === "arriving" && historyList.why !== "pending" ? historyList.why : "settled", home: false });
-  const coreTotal = shieldedOnly ? 0 : (history.data?.pages[0]?.totalMatching ?? null);
+  const coreTotal = shieldedOnly ? 0 : searchTooLong ? 0 : (history.data?.pages[0]?.totalMatching ?? null);
   // Every extra row the filters keep counts, loaded or not; Export is the Core history only.
   const total = localFilter ? (hasNextPage ? null : coreRows.length) : coreTotal === null ? null : coreTotal - (coreRows.length - shownCore.length) + extraShown.length;
   const ctx = useRowContext(network);

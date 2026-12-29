@@ -26,6 +26,7 @@ import { catchUpArrival, keepsSettled } from "../components/emptyStates";
 import { resetUnderway } from "../tools/repair";
 import { useServiceAgreed } from "../services/agreed";
 import { device } from "../app/device";
+import { historyFilterCannotMatch } from "../history/filter";
 
 /** A history query without its paging fields. */
 export type HistoryFilter = Omit<HistoryRequest, "cursor" | "limit">;
@@ -1032,7 +1033,7 @@ export function useHistory(walletId: string, filter: HistoryFilter, limit: numbe
     queryFn: ({ pageParam }) => b.historyPage(walletId, { ...filter, cursor: pageParam, limit }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled,
+    enabled: enabled && !historyFilterCannotMatch(filter),
   });
 }
 
