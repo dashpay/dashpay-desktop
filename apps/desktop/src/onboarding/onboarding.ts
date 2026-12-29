@@ -538,10 +538,10 @@ export class OnboardingModel extends Model {
     this.changed();
   }
 
-  setScanStart(start: ScanStart) {
+  setScanStart(start: ScanStart, validate = true) {
     this.scanStart = start;
     if (start === "genesis") this.setBirthHeight(null);
-    else if (start === "date") this.setScanDate(this.scanDate);
+    else if (start === "date") this.setScanDate(this.scanDate, validate);
     else this.setScanHeight(this.scanHeight);
   }
 

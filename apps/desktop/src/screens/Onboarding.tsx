@@ -1259,12 +1259,13 @@ function RestoreAdvanced({ model }: { model: OnboardingModel }) {
 function FirstUsed({ model }: { model: OnboardingModel }) {
   const t = useT();
   const id = useId();
+  const compact = useCompact();
   if (!model.phone) return null;
   const day = model.scanStart === "date" ? model.scanDate : "";
   return (
     <div className="form-field first-used">
       <span id={id}>{t("onboarding.options.firstUsed")}</span>
-      <span className="first-used-field">
+      <span className="first-used-field" onBlur={compact ? undefined : () => model.validateScanDate()}>
         <DateField
           label={t("onboarding.options.firstUsed")}
           labelledBy={id}
@@ -1276,8 +1277,8 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
           onChange={(picked) => {
             // A tablet's own field can be emptied: that is "I don't know" again.
             if (picked === "") return model.setScanStart("genesis");
-            model.setScanDate(picked);
-            model.setScanStart("date");
+            model.setScanStart("date", false);
+            model.setScanDate(picked, compact);
           }}
         />
         {/* Its place is kept: the field does not change width with a date in it. */}
@@ -1288,7 +1289,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       <p className="form-hint" id={`${id}-hint`}>
         {t("onboarding.options.firstUsedHint")}
       </p>
-      {model.birthDateError && <p className="form-problem" role="alert">{model.birthDateError}</p>}
+      {compact && model.birthDateError && <p className="form-problem" role="alert">{model.birthDateError}</p>}
     </div>
   );
 }
