@@ -14,7 +14,7 @@ use super::earlier::{AMOUNT, BOTH, By, answer, journaled, pay, standing, unanswe
 use super::*;
 
 /// The open payment by `at` as the status lists it.
-fn listed(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint) -> PendingShield {
+pub(super) fn listed(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint) -> PendingShield {
     let wallet = fx.wallet;
     let status = run(fx, lib, move |s, lib| async move {
         let status = pool::status(&*lib).await.unwrap();

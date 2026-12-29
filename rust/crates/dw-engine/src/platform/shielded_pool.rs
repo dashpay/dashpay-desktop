@@ -1035,7 +1035,7 @@ pub(crate) async fn marked_status(
     lib: &impl ShieldedLib,
     mut status: ShieldedStatus,
 ) -> Result<ShieldedStatus, ShieldedError> {
-    use super::earlier_payment::{GLANCE, payments};
+    use super::earlier_payment::{Doubt, GLANCE, note_doubt, payments};
     // Unread here, a finish reads them itself, and refuses.
     let paid = match status.pending_shields.is_empty() {
         true => None,
@@ -1055,7 +1055,12 @@ pub(crate) async fn marked_status(
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
                 if pending.used {
                     pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
-                    super::earlier_payment::note_unconfirmed(session, wallet, txid).await;
+                }
+                // What Home says of it: "Not confirmed", or "Can't confirm".
+                if pending.used {
+                    note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                } else if pending.consumption_unknown {
+                    note_doubt(session, wallet, txid, Doubt::Open).await;
                 }
             }
             Ok(None) => {}
@@ -4044,12 +4049,22 @@ pub(super) async fn apply(
             lib.mark_unknown(outpoint.txid).await;
             // A shield refused after a penalty leaves the lock partly used:
             // only a recover moves what is left (#402).
+            use super::earlier_payment::{Doubt, note_doubt};
             use super::shield_used::{Scan, check};
+            use super::unfinished_locks::SpentRead;
             match check(session, wallet, lib, outpoint, Scan::Later).await {
                 (_, true) => ShieldState::Applied {
                     balance: refresh_balance(lib).await,
                 },
-                (_, false) => ShieldState::ConsumptionUnknown,
+                (read, false) => {
+                    // The user is told that it may have arrived, also of one
+                    // that went past a warning before. A refused one did not.
+                    let to = payment_recipient(session, wallet, outpoint.txid).await;
+                    if !matches!(read, SpentRead::Remaining { .. }) && matches!(to, Ok(Some(_))) {
+                        note_doubt(session, wallet, outpoint.txid, Doubt::Unconfirmed).await;
+                    }
+                    ShieldState::ConsumptionUnknown
+                }
             }
         }
         // Refused before the lock's key signed a transition: nothing
@@ -4143,6 +4158,7 @@ pub(crate) async fn resume(
         return Ok(outcome(ShieldState::ProofWaiting));
     }
     // Used up, or partly: no apply of it can succeed, so none is signed.
+    use super::earlier_payment::{Doubt, forget, note_doubt};
     use super::shield_used::{Scan, check};
     use super::unfinished_locks::SpentRead;
     match check(session, wallet, lib, pending.outpoint, Scan::Now).await {
@@ -4152,12 +4168,15 @@ pub(crate) async fn resume(
             }));
         }
         (read @ (SpentRead::Consumed | SpentRead::Remaining { .. }), false) => {
-            // The user is told that it isn't confirmed, whatever the check
-            // could read. A refused one did not arrive.
-            if read == SpentRead::Consumed
-                && payment_recipient(session, wallet, txid).await?.is_some()
-            {
-                super::earlier_payment::note_unconfirmed(session, wallet, txid).await;
+            if let Ok(Some(_)) = payment_recipient(session, wallet, txid).await {
+                match read {
+                    // The user is told that it isn't confirmed, whatever the
+                    // check could read.
+                    SpentRead::Consumed => {
+                        note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                    }
+                    _ => forget(session, wallet, txid).await,
+                }
             }
             lib.mark_unknown(txid).await;
             return Ok(used_before(ShieldState::ConsumptionUnknown));
@@ -4204,7 +4223,10 @@ pub(crate) async fn resume(
         .uncounted_funding_signer()
         .map_err(PlatformError::from)?;
     let state = apply(session, wallet, lib, &lease, &signer, pending.outpoint).await;
-    if matches!(state, ShieldState::Applied { .. }) {
+    // Recorded as arrived, it is never listed again.
+    if matches!(state, ShieldState::Applied { .. })
+        && (lib.recorded_settled().await).is_ok_and(|settled| settled.contains(&txid))
+    {
         super::earlier_payment::went(session, wallet, &[txid]).await;
     }
     Ok(outcome(state))

@@ -5036,7 +5036,7 @@ impl Again {
 }
 
 /// A payment to someone of 1,000,000 duffs whose apply went unanswered and
-/// whose lock Platform then proves used.
+/// whose lock Platform then proves used, with no doubt noted about it.
 fn used_payment(fx: &Fixture, lib: &Arc<FakeShielded>) -> OutPoint {
     used_payment_to(fx, lib, stranger())
 }
@@ -5073,6 +5073,7 @@ fn used_payment_to(fx: &Fixture, lib: &Arc<FakeShielded>, to: OrchardAddress) ->
     });
     again.done(lib);
     (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+    earlier::untell(fx, at);
     at
 }
 

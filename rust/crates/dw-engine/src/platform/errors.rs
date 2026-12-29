@@ -1038,8 +1038,8 @@ pub enum ShieldedError {
     /// it arrived: the user says whether it did (`answer_earlier_payment`).
     #[error("whether the earlier payment {txid} to them arrived is not known")]
     EarlierUnconfirmed { txid: String },
-    /// The user was told that its arrival is not known, said that it did not
-    /// arrive, or was warned of it, and it did.
+    /// The user was told that it may still go through or isn't confirmed, or
+    /// said that it did not arrive, and it did.
     /// Refused until they were shown that (`answer_earlier_payment`).
     #[error("the earlier payment {txid} to them arrived")]
     EarlierArrived { txid: String },
