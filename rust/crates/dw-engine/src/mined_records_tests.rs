@@ -413,11 +413,32 @@ fn a_start_puts_locks_stored_without_their_block_back_into_it() {
     fx.reopen().assert_in_their_blocks("a restart later");
 }
 
-/// One of the whole balance, without change, too: it shows in its block at every start,
-/// and is known before a resume, so that nothing sends it again.
-#[test]
-fn a_start_puts_a_lock_without_change_back_into_its_block() {
-    let (_dir, engine, session, id) = engine_wallet();
+/// The block `tx` is stored in: its height, hash and time.
+fn stored_block(
+    session: &NetworkSession,
+    id: WalletId,
+    tx: &Transaction,
+) -> Option<(u32, BlockHash, u32)> {
+    let persister = Arc::clone(&session.live().unwrap().persister);
+    persister.flush(id.0).unwrap();
+    let record = persister.get_core_tx_record(id.0, &tx.txid());
+    let context = record.unwrap().expect("stored").context;
+    (context.block_info()).map(|b| (b.height(), b.block_hash(), b.timestamp()))
+}
+
+type Whole = (
+    tempfile::TempDir,
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    Transaction,
+    (u32, BlockHash, u32),
+);
+
+/// A Shield transfer of the whole balance, without change, which an earlier version
+/// stored without its block; that block's header is saved.
+fn whole_lock() -> Whole {
+    let (dir, engine, session, id) = engine_wallet();
     let to = fresh_address(&engine, &session, id);
     let credit = credit_address(&engine, &session, id);
     let paid = funding(9, std::slice::from_ref(&to), COIN);
@@ -437,21 +458,30 @@ fn a_start_puts_a_lock_without_change_back_into_its_block() {
     mined(&engine, &session, id, TIP, vec![foreign()]);
     wait_stored(&session, id, &[whole.txid()]);
     let session = reopen(&engine, session);
-    let stored = |session: &NetworkSession| {
-        let persister = Arc::clone(&session.live().unwrap().persister);
-        persister.flush(id.0).unwrap();
-        let record = persister.get_core_tx_record(id.0, &whole.txid());
-        let context = record.unwrap().expect("stored").context;
-        (context.block_info()).map(|b| (b.height(), b.block_hash(), b.timestamp()))
-    };
-    let there = stored(&session).expect("in a block");
+    let there = stored_block(&session, id, &whole).expect("in a block");
     relay(&engine, &session, id, &whole);
-    let mut session = reopen(&engine, session);
-    assert_eq!(stored(&session), None, "what an earlier version left");
+    let session = reopen(&engine, session);
+    assert_eq!(
+        stored_block(&session, id, &whole),
+        None,
+        "what an earlier version left"
+    );
     crate::chain_gaps::tests::write_headers_of(session.data_dir(), &[there]);
+    (dir, engine, session, id, whole, there)
+}
+
+/// One of the whole balance, without change, too: it shows in its block at every start,
+/// and is known before a resume, so that nothing sends it again.
+#[test]
+fn a_start_puts_a_lock_without_change_back_into_its_block() {
+    let (_dir, engine, mut session, id, whole, there) = whole_lock();
     for start in 1..=2 {
         session = reopen(&engine, session);
-        assert_eq!(stored(&session), Some(there), "start {start}");
+        assert_eq!(
+            stored_block(&session, id, &whole),
+            Some(there),
+            "start {start}"
+        );
         let rows = rows(&engine, &session, id);
         let kind = rows.iter().find(|r| r.0 == whole.txid().to_string());
         assert_ne!(kind.expect("listed").1, TxStatusKind::Unconfirmed);
@@ -468,6 +498,45 @@ fn a_start_puts_a_lock_without_change_back_into_its_block() {
         }));
         assert!(known.unwrap(), "start {start}");
     }
+}
+
+/// Out of its block after a start it stays listed, unconfirmed and with its coin out,
+/// until a block has it.
+#[test]
+fn a_lock_without_change_out_of_its_block_stays_listed() {
+    let (_dir, engine, session, id, whole, there) = whole_lock();
+    let session = reopen(&engine, session);
+    let kind = |session: &Arc<NetworkSession>| {
+        let rows = rows(&engine, session, id);
+        let row = rows.iter().find(|r| r.0 == whole.txid().to_string());
+        row.map(|r| r.1)
+    };
+    assert_ne!(kind(&session).expect("listed"), TxStatusKind::Unconfirmed);
+    let manager = session.manager().unwrap();
+    engine.block_on(async {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wm = manager.wallet_manager_arc();
+        wm.write().await.truncate_above(there.0 - 1).unwrap();
+    });
+    drop(manager);
+    engine.block_on(session.reread_balances(id));
+    eventually("out of its block", || {
+        kind(&session) == Some(TxStatusKind::Unconfirmed)
+    });
+    assert_eq!(balances(&session, id).total, 0, "its coin is out");
+    let block = block_with(vec![foreign(), whole.clone()]).block_hash();
+    header_chain(&session, &[(there.0, block)]);
+    mined(
+        &engine,
+        &session,
+        id,
+        there.0,
+        vec![foreign(), whole.clone()],
+    );
+    eventually("in the next block", || {
+        kind(&session).is_some_and(|k| k != TxStatusKind::Unconfirmed)
+    });
+    assert_eq!(balances(&session, id).total, 0, "mined again");
 }
 
 /// So does the opening of a wallet the start left closed.
@@ -847,4 +916,47 @@ fn a_record_that_does_not_read_is_left_out_of_the_repair() {
     assert_eq!(fx.stored(), [None, Some(fx.blocks[1])]);
     assert_eq!(fx.put_back().unwrap(), 1);
     assert_eq!(fx.stored(), fx.blocks.map(Some));
+}
+
+/// Where the coins blocks spent do not read, a lock and a payment with change go back into
+/// their block all the same. One without change waits: whether another transaction spent
+/// one of its coins is not known.
+#[test]
+fn records_are_put_back_where_the_spends_do_not_read() {
+    use super::own_spend_balance_tests::{coins_not_mined_yet, store_spend};
+    let change = |session: &NetworkSession, id: WalletId, sql: &str, damaged: bool| {
+        let live = session.live().unwrap();
+        live.persister.flush(id.0).unwrap();
+        let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
+        let conn = rusqlite::Connection::open(db).unwrap();
+        assert_eq!(conn.execute(sql, [&id.0[..]]).unwrap(), 1);
+        let spends = live.persister.block_spent_outpoints(&id.0);
+        assert_eq!(spends.is_err(), damaged);
+    };
+    let damage = "INSERT INTO core_block_spends \
+                  (wallet_id, outpoint, height, block_hash, spender_txid) \
+                  VALUES (?1, x'01', 1, x'02', x'03')";
+    let mend = "DELETE FROM core_block_spends WHERE wallet_id = ?1 AND outpoint = x'01'";
+
+    let fx = Fx::with([0, 1], true).lose_their_blocks();
+    fx.save_headers();
+    change(&fx.session, fx.id, damage, true);
+    assert_eq!(fx.put_back().unwrap(), 2);
+    assert_eq!(fx.stored(), fx.blocks.map(Some));
+
+    let (_dir, engine, session, id, paid, p) = coins_not_mined_yet(2);
+    let there = (TIP - 1, block_with(vec![p.clone()]).block_hash(), 1);
+    crate::chain_gaps::tests::write_headers_of(session.data_dir(), &[there]);
+    let coin = OutPoint::new(paid.txid(), 0);
+    store_spend(&session, id, coin, (there.0, there.1), p.txid());
+    change(&session, id, damage, true);
+    let session = reopen(&engine, session);
+    assert_eq!(
+        stored_block(&session, id, &p),
+        None,
+        "the spends do not read"
+    );
+    change(&session, id, mend, false);
+    let session = reopen(&engine, session);
+    assert_eq!(stored_block(&session, id, &p), Some(there), "a later start");
 }

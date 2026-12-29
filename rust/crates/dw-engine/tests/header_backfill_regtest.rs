@@ -35,8 +35,8 @@ use dash_spv::types::HashedBlockHeader;
 use dashcore::Network;
 use dw_engine::{
     CoinFilter, DashNetwork, Engine, EngineConfig, EngineEvent, EventSink, HistoryGap,
-    HistoryQuery, ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, SyncPhase,
-    TxStatusKind, WalletId,
+    HistoryQuery, ImportOptions, NetworkSession, NoticeCode, RescanFrom, SessionOptions, SpvState,
+    SyncPhase, TxStatusKind, WalletId,
 };
 use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
 use key_wallet::Wallet;
@@ -1132,6 +1132,116 @@ fn the_scan_stands_below_a_block_that_does_not_come() {
     f.wait_scanned(id, 304);
     assert_eq!(f.holdings(id), (vec![paid], COIN));
     f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
+/// Eleven payments another wallet with the same phrase made hold their fifteen coins
+/// while they are out of their blocks: in the open session, when the blocks that paid
+/// the coins are scanned again and after a restart, as Dash Core counts them. In a block
+/// again, their change counts.
+#[test]
+fn payments_of_another_wallet_out_of_their_blocks_hold_their_coins() {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    std::fs::create_dir(&node_dir).unwrap();
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["createwallet", "miner"]);
+    node.cli(&["createwallet", "other", "false", "true"]);
+    let other = |args: &[&str]| node.cli(&[&["-rpcwallet=other"], args].concat());
+    other(&["upgradetohd", HISTORY_PHRASE]);
+    let elsewhere = node.cli(&["-rpcwallet=miner", "getnewaddress"]);
+    node.mine(280);
+    for _ in 0..16 {
+        let to = other(&["getnewaddress"]);
+        node.cli(&["-rpcwallet=miner", "sendtoaddress", &to, "1.0"]);
+    }
+    node.mine(290 - node.height());
+    let coins: serde_json::Value = other(&["listunspent"]).parse().unwrap();
+    let coins: Vec<_> = (coins.as_array().unwrap().iter())
+        .map(|c| serde_json::json!({"txid": c["txid"], "vout": c["vout"]}))
+        .collect();
+    assert_eq!(coins.len(), 16);
+    let (two, one) = coins[1..].split_at(8);
+    let payments: Vec<String> = (two.chunks(2).chain(one.chunks(1)))
+        .map(|coins| {
+            let change = other(&["getrawchangeaddress"]);
+            let back = format!("{}.599", coins.len() - 1);
+            // Not valid in a shorter branch, which drops it.
+            let raw = node.cli(&[
+                "createrawtransaction",
+                &serde_json::json!(coins).to_string(),
+                &format!("{{\"{elsewhere}\":0.4,\"{change}\":{back}}}"),
+                &node.height().to_string(),
+            ]);
+            let raw = node.hex(&["-rpcwallet=other", "signrawtransactionwithwallet", &raw]);
+            node.cli(&["sendrawtransaction", &raw]);
+            raw
+        })
+        .collect();
+    assert_eq!(payments.len(), 11);
+    node.mine(300 - node.height());
+    let counts = || {
+        let mine: serde_json::Value = other(&["getbalances"]).parse().unwrap();
+        (mine["mine"]["trusted"].as_f64().unwrap() * COIN as f64).round() as u64
+    };
+    let all = COIN + 4 * COIN / 1_000 * 1_599 + 7 * COIN / 1_000 * 599;
+    assert_eq!(counts(), all);
+
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(id, 300);
+    let has = |f: &Fixture, expected: u64, state: &str| {
+        let counted = |f: &Fixture| f.session.balances(&id).unwrap().unwrap().total;
+        let deadline = Instant::now() + LOAD_WAIT;
+        while counted(f) != expected {
+            assert!(Instant::now() < deadline, "{state}: {}", counted(f));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    has(&f, all, "synced");
+    f.wait_caught_up();
+    f.reopen_after(&node, |_| {
+        node.replace_blocks(286, 305, &[&elsewhere]);
+    });
+    assert_eq!(counts(), COIN);
+    f.start_spv();
+    f.wait_scanned(id, 305);
+    f.wait_caught_up();
+    has(&f, COIN, "in the open session");
+    let rescan = |f: &Fixture, state: &str| {
+        (f.engine)
+            .block_on(f.session.rescan(RescanFrom::Height(281)))
+            .unwrap();
+        let deadline = Instant::now() + LOAD_WAIT;
+        while f.session.rescan_progress().unwrap().is_some() {
+            assert!(Instant::now() < deadline, "{state}: the scan never ends");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        f.wait_scanned(id, 305);
+        has(f, COIN, state);
+        std::thread::sleep(Duration::from_secs(1));
+        has(f, COIN, state);
+    };
+    rescan(&f, "scanned again");
+    f.reopen(&node);
+    has(&f, COIN, "a restart");
+    f.start_spv();
+    f.wait_scanned(id, 305);
+    f.wait_caught_up();
+    rescan(&f, "scanned again after a restart");
+    for raw in &payments {
+        node.cli(&["sendrawtransaction", raw]);
+    }
+    node.mine(1);
+    f.wait_scanned(id, 306);
+    has(&f, all, "mined again");
+    assert_eq!(counts(), all);
+    f.reopen(&node);
+    has(&f, all, "mined again, a restart");
 }
 
 /// A wallet opened later has the payments in the chain's blocks and no others, in

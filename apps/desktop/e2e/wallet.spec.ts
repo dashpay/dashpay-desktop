@@ -1289,14 +1289,23 @@ test.describe("Activity", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a rescanFirst refusal shows the catalog's steps", async ({ page }) => {
+  test("a rescanFirst refusal shows the catalog's steps, and leaves the payment as it is", async ({ page }) => {
     const errors = await open(page, "abandon-rescan-first");
     await page.getByTestId("sidebar-activity").click();
-    await page.locator(`.tx-row[data-txid="${"5e".repeat(32)}"]`).first().click();
+    const row = page.locator(`.tx-row[data-txid="${"5e".repeat(32)}"]`).first();
+    const before = await row.innerText();
+    await row.click();
     await page.getByTestId("tx-abandon").click();
+    await expect(page.getByTestId("tx-detail-actions")).toContainText("Abandon this transaction?");
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("Restart DashPay Desktop, run Rescan from the wallet's birth, then try Abandon again.");
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
+    await expect(page.getByTestId("tx-abandon-confirm")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("tx-detail")).toHaveCount(0);
+    expect(await row.innerText()).toBe(before);
+    await row.click();
+    await expect(page.getByTestId("tx-abandon")).toBeEnabled();
     expect(errors).toEqual([]);
   });
 
