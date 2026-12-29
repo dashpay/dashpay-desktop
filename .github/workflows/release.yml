@@ -210,6 +210,7 @@ jobs:
       - run: python3 -I ci/github/download-retries-test.py
       - run: ci/github/tauri-bundler-tools-test.sh
       - run: python3 -I ci/github/appimage-runtime-test.py
+      - run: python3 -I ci/github/macos-rpath-check-test.py
       - run: ci/github/release-build-facts-test.sh
       - run: ci/github/release-preempt-test.sh
       - run: python3 -I ci/github/android-registrar-check-test.py
@@ -369,12 +370,14 @@ jobs:
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
-      - name: Check the binary's architecture
+      # No check starts the Intel half on its own machine, so a library it can't find has to show here (#3146).
+      - name: Check the binary's architecture, and that it finds its libraries
         run: |
           bin=rust/target/$TARGET/release/dashpay-desktop
           archs=$(lipo -archs "$bin")
           echo "$bin: $archs"
           [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, not $ARCH" >&2; exit 1; }
+          python3 -I ci/github/macos-rpath-check.py "$bin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-bin-${{ matrix.target }}
