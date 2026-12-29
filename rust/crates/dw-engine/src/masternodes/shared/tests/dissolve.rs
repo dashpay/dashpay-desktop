@@ -742,6 +742,44 @@ fn test_a_reward_change_in_a_block_a_fork_replaced_holds_dissolve_after_a_restar
     dissolve_now(&f, txid, 0).unwrap();
 }
 
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Wallet `w` hears `tx` from the network.
+fn heard(f: &Fx, w: usize, tx: &Transaction) {
+    use key_wallet::transaction_checking::{TransactionContext, WalletTransactionChecker};
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    let manager = Arc::clone(&f.session.live().unwrap().manager);
+    let (id, heard) = (f.wallets[w], tx.clone());
+    let record = f.run(async move {
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let (wallet, info) = wm.get_wallet_and_info_mut(&id.0).unwrap();
+        let mut wallet = wallet.clone();
+        info.core_wallet
+            .check_core_transaction(&heard, TransactionContext::Mempool, &mut wallet, true, true)
+            .await;
+        (info.core_wallet.transaction_history().into_iter())
+            .find(|r| r.txid == heard.txid())
+            .cloned()
+    });
+    let record = record.expect("key-wallet records it");
+    f.session
+        .hub
+        .history
+        .with_wallet(id, |h| h.upsert(&record, None));
+}
+
+/// Wallet `w` abandons `txid`, with nothing holding it up.
+fn abandon(f: &Fx, w: usize, txid: Txid) {
+    let (s, id) = (Arc::clone(&f.session), f.wallets[w]);
+    let abandoned = f.run(async move {
+        let manager = s.manager()?;
+        let abandon = s.abandon_inner(&manager, id, txid);
+        Ok::<_, crate::EngineError>(tokio::time::timeout(LIMIT, abandon).await)
+    });
+    abandoned.unwrap().expect("the abandon ends").unwrap();
+}
+
 #[test]
 fn test_563_abandoning_update_share_releases_fee_locks_and_still_confirms_if_mined() {
     let f = fx(3, true);
@@ -762,38 +800,8 @@ fn test_563_abandoning_update_share_releases_fee_locks_and_still_confirms_if_min
     assert_eq!(op_state_of(&f, &update.id), ProTxOperationState::Sent);
     assert!(!f.locked(0).is_empty(), "fee coin locked while sent");
 
-    {
-        use key_wallet::transaction_checking::{TransactionContext, WalletTransactionChecker};
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-        let manager = Arc::clone(&f.session.live().unwrap().manager);
-        let id = f.wallets[0];
-        let tx = u.clone();
-        let record = f.run(async move {
-            let wm = manager.wallet_manager_arc();
-            let mut wm = wm.write().await;
-            let (wallet, info) = wm.get_wallet_and_info_mut(&id.0).unwrap();
-            let mut wallet = wallet.clone();
-            info.core_wallet
-                .check_core_transaction(&tx, TransactionContext::Mempool, &mut wallet, true, true)
-                .await;
-            (info.core_wallet.transaction_history().into_iter())
-                .find(|r| r.txid == tx.txid())
-                .cloned()
-        });
-        let record = record.expect("key-wallet records update_share");
-        f.session
-            .hub
-            .history
-            .with_wallet(f.wallets[0], |h| h.upsert(&record, None));
-    }
-    {
-        let (s, id, txid) = (Arc::clone(&f.session), f.wallets[0], u.txid());
-        f.run(async move {
-            let manager = s.manager()?;
-            s.abandon_inner(&manager, id, txid).await
-        })
-        .unwrap();
-    }
+    heard(&f, 0, &u);
+    abandon(&f, 0, u.txid());
 
     assert_eq!(op_state_of(&f, &update.id), ProTxOperationState::Abandoned);
     assert!(
@@ -817,4 +825,71 @@ fn test_563_abandoning_update_share_releases_fee_locks_and_still_confirms_if_min
         op_state_of(&f, &update.id),
         ProTxOperationState::Confirmed { height: 105 }
     );
+}
+
+/// When the app stops while a dissolution is sent again after an abandon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stops {
+    Never,
+    Before,
+    /// Between the hand-off and the return.
+    Within,
+}
+
+/// A dissolution sent again after an abandon waits as before it, and holds nothing up.
+#[test]
+fn a_dissolution_sent_again_after_an_abandon_waits() {
+    for stops in [Stops::Never, Stops::Before, Stops::Within] {
+        let mut f = fx(3, true);
+        let (_, txid) = listed(&f);
+        let op = dissolve_now(&f, txid, 0).unwrap();
+        let tx = f.net.sent()[0].clone();
+        let state = |f: &Fx| {
+            f.session.hub.settle_rereads();
+            let id = f.wallets[0];
+            let entry = f.session.hub.history.get(&id, &tx.txid()).unwrap();
+            let marks = crate::tx_actions::abandoned_txids(&f.db(), id).unwrap();
+            (entry.is_abandoned(), marks.contains(&tx.txid()))
+        };
+        heard(&f, 0, &tx);
+        heard(&f, 1, &tx);
+        for round in 1..=2 {
+            let case = format!("stops {stops:?}, {round}");
+            abandon(&f, 0, tx.txid());
+            assert_eq!(state(&f), (true, true), "{case}: abandoned");
+            if stops == Stops::Before {
+                f.restart();
+                assert_eq!(state(&f), (true, true), "{case}: a start later");
+            }
+            if stops == Stops::Within {
+                *f.seam.crash.lock().unwrap() = Some(CrashPoint::HandedOff);
+            }
+            let before = f.net.sent().len();
+            let (mn, grant) = (f.mn(), f.grant(0, 2 * COIN));
+            let again = f.run(async {
+                let resend = mn.resend_operation(f.wallets[0], op.id.clone(), grant);
+                tokio::time::timeout(LIMIT, resend).await
+            });
+            let again = again.expect("sending it again ends");
+            assert_eq!(f.net.sent().len(), before + 1, "{case}");
+            if stops == Stops::Within {
+                again.unwrap_err();
+                f.restart();
+                assert_eq!(op_state_of(&f, &op.id), ProTxOperationState::Sent, "{case}");
+            } else {
+                assert_eq!(again.unwrap().state, ProTxOperationState::Sent, "{case}");
+            }
+            assert_eq!(state(&f), (false, false), "{case}: sent again");
+        }
+        if stops == Stops::Never {
+            abandon(&f, 1, tx.txid());
+            assert_eq!(state(&f), (false, false), "abandoned in another wallet");
+        }
+        abandon(&f, 0, tx.txid());
+        assert_eq!(
+            state(&f),
+            (true, true),
+            "stops {stops:?}: abandoned at last"
+        );
+    }
 }

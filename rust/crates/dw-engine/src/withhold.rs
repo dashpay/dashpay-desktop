@@ -484,7 +484,7 @@ impl SessionHub {
                 let all = (!its.is_empty()).then(|| holds(&BTreeSet::new()));
                 (holds(&its), all)
             });
-        let rescan = self.rescan_held(&wallet);
+        let rescan = self.rescan_held_but(&wallet, again.map(|a| a.tx.txid()).as_ref());
         let lock_only = if unknown.is_some() {
             BTreeSet::new()
         } else {

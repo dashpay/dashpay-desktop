@@ -473,6 +473,7 @@ export function useStatusInputs(walletId: string, network: NetworkInfo): { input
       registration,
       lock: lock?.state,
       deviceUnlocked: lock?.deviceUnlocked,
+      syncing,
       syncPercent: syncing ? syncPercent(sync) : null,
       networkStopped: !sync?.running,
       date: (secs) => new Date(secs * 1000).toLocaleDateString(b.locale, { year: "numeric", month: "short", day: "numeric" }),

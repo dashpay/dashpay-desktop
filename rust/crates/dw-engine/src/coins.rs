@@ -1617,7 +1617,8 @@ impl NetworkSession {
         self.spends.retain_unspent(&wallet_id, &unspent);
         let (mut reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id, exempt);
         // The payment sent again, where it holds a coin.
-        let again = again.map(|tx| tx.txid()).filter(|_| !own.is_empty());
+        let sent_again = again.map(|tx| tx.txid());
+        let again = sent_again.filter(|_| !own.is_empty());
         if let Some(txid) = again {
             let mut its = vec![crate::send::SpendOwner::Tx(txid)];
             its.extend(exempt);
@@ -1676,7 +1677,7 @@ impl NetworkSession {
                 )
             });
         // A sweep publishes its retry hold before removing the old history.
-        for outpoint in self.hub.rebroadcast_held(&wallet_id) {
+        for outpoint in (self.hub).rebroadcast_held_but(&wallet_id, sent_again.as_ref()) {
             use crate::withhold::ExclusionReason;
             let reason = excluded
                 .entry(outpoint)
