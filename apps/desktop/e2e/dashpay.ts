@@ -245,6 +245,34 @@ export async function lockFinishesAndIsFound(page: Page, duffs: number) {
   });
 }
 
+/** A move into Shielded that the wallet can't finish by itself: a payment asks for the passphrase. It has the wallet's
+ * Dash, so nothing else pays for a username. */
+export async function shieldAsksForFinish(page: Page) {
+  await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    world.lock = { ...world.lock, encrypted: true, state: "unlocked" };
+    world.paymentAuth = true;
+    const s = world.pending.shielded!;
+    s.shield = "applied";
+    s.pendingShields = [{ txid: "c".repeat(64), duffs: 5_000_000, proved: true, consumptionUnknown: false }];
+  });
+  await shieldedEvent(page);
+}
+
+/** What Platform names as the end of a vote whose winner it could not settle, in seconds (i64::MAX ms). */
+export const LEFT_OPEN = 9_223_372_036_854_775;
+
+/** The wallet's own open vote is one Platform left open for good. */
+export async function voteLeftOpen(page: Page) {
+  await page.evaluate((endsAt) => {
+    const f = window.__dwFixture!;
+    const d = f.world.dashpay;
+    if (d.status.kind !== "contestPending") throw new Error("no open vote");
+    d.status = { ...d.status, endsAt };
+    f.emit({ kind: "eventsOverflowed" } as never);
+  }, LEFT_OPEN);
+}
+
 /** Runs `check` while every registration quote is asked again, as each pass over the Platform addresses
  * asks them, and none has answered. */
 export async function whileQuotesAreRead(page: Page, check: () => Promise<void>) {

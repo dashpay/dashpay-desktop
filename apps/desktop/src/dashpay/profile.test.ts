@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { ContestStatus, CostTable, DashPayEventInfo, IdentitySummary, PendingTopUp } from "../api/generated/types";
 import { creditBalance, creditsModel, estimateText, headerModel, holdsTopUp, outcomeRows, pageModel, PROFILE_COPY, requestModel, tallyRows, type CreditsInputs } from "./profile";
-import { homeCard, joinModel, type StatusInputs } from "./status";
+import { COPY, homeCard, joinModel, type StatusInputs } from "./status";
 import { outcomeText } from "./topup";
 import { INSTANT_COPY, registrationOffered, VOTE_COPY, type InstantInputs } from "./instantOffer";
 
@@ -249,10 +249,11 @@ describe("the request card (IOS-068, AND-071)", () => {
   it("R1, R2: open, the end or a notice, and the temporary name or an instant one (D13)", () => {
     const open = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ mainName: "al2025", names: ["al2025"] }), date, ON);
     expect(open).toMatchObject({ state: "open", title: "Voting – @al", temporary: "al2025", instant: false, readFailed: false });
-    expect(open.lines).toEqual([PROFILE_COPY.request.deciding, "Results on day 1900000000.", "Until then you are @al2025."]);
+    expect(open.lines).toEqual([COPY.voting.deciding, "Results on day 1900000000.", "Until then you are @al2025."]);
     const noEnd = requestModel("al", null, undefined, false, alice({ mainName: null, names: [] }), date, ON);
     expect(noEnd).toMatchObject({ tally: null, temporary: null, instant: true });
-    expect(noEnd.lines).toEqual([PROFILE_COPY.request.deciding, PROFILE_COPY.request.notify]);
+    expect(noEnd.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
+    expect(requestModel("al", 9_223_372_036_854_775, undefined, false, alice({ mainName: null, names: [] }), date).lines).toEqual(["Voting has ended without a result."]);
     // The contest reads the last temporary name registered, also one from an earlier vote: the main name goes first.
     const other = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ names: ["al2025", "alice"] }), date, ON);
     expect(other).toMatchObject({ temporary: "alice", instant: false });

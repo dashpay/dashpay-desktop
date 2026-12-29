@@ -1947,7 +1947,8 @@
   max-width: none;
 }
 
-[data-layout="compact"] .registration-cost:has(+ .registration-pay-with-row) {
+/* Details, the card's last row, brings its own room; a reason under it, or alone, has the card's. */
+[data-layout="compact"] .registration-cost:has(+ .registration-pay-with-row):not(:has(> .registration-problem:last-child)) {
   padding-bottom: 0;
 }
 
