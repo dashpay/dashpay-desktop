@@ -116,6 +116,87 @@ test("a list pasted between two typed keys keeps every line, and its keys are im
   expect(errors).toEqual([]);
 });
 
+test("a list pasted into the middle keeps the lines around it, and typing goes on where it ends", async ({ page }) => {
+  await open(page, "K1\r\nK2");
+  for (const [i, line] of ["aa", "bb", "cc"].entries()) {
+    if (i > 0) await page.keyboard.press("Enter");
+    await page.keyboard.type(line);
+  }
+  const select = (from: number, to: number) => box(page).evaluate((el, [from, to]) => (el as HTMLTextAreaElement).setSelectionRange(from!, to!), [from, to]);
+  await select(2, 2);
+  await paste(page);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("K3");
+  await expect(box(page)).toHaveValue("aaK1\nK2\nK3\nbb\ncc");
+  // Over a selected line.
+  await select(11, 13);
+  await paste(page);
+  await page.keyboard.type("z");
+  await expect(box(page)).toHaveValue("aaK1\nK2\nK3\nK1\nK2z\ncc");
+  await select(0, 0);
+  await paste(page);
+  await expect(box(page)).toHaveValue("K1\nK2aaK1\nK2\nK3\nK1\nK2z\ncc");
+  expect(await drawnRows(page)).toBe(7);
+  await expect(count(page)).toHaveText("7 keys");
+});
+
+test("deleting from an empty line into the last one takes only what is selected", async ({ page }) => {
+  await open(page, "K1\n\nK2\nK3");
+  await paste(page);
+  await box(page).evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(3, 7));
+  await page.keyboard.press("Backspace");
+  await expect(box(page)).toHaveValue("K1\nK3");
+  await expect(count(page)).toHaveText("2 keys");
+  await page.keyboard.type("z");
+  await expect(box(page)).toHaveValue("K1\nzK3");
+});
+
+test("a dropped list keeps its blank lines", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const source = document.createElement("div");
+    source.id = "dragged";
+    source.draggable = true;
+    source.textContent = "list";
+    source.style.cssText = "position: fixed; inset: 0 auto auto 0; z-index: 99999; pointer-events: auto";
+    source.addEventListener("dragstart", (e) => e.dataTransfer!.setData("text/plain", "K1\n\n# two\nK2"));
+    document.querySelector('[data-testid="mn-import-keys-sheet"]')!.append(source);
+  });
+  await page.locator("#dragged").dragTo(box(page));
+  await expect(box(page)).toHaveValue("K1\n\n# two\nK2");
+  expect(await drawnRows(page)).toBe(4);
+  await expect(count(page)).toHaveText("2 keys");
+});
+
+test("an edit within a long list with blank lines joins no keys", async ({ page }) => {
+  const keys = Array.from({ length: 150 }, (_, i) => `k${i}`);
+  await open(page, keys.join("\n\n"));
+  await paste(page);
+  await expect(count(page)).toHaveText("150 keys");
+  await box(page).evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(2, 2));
+  await page.keyboard.type("z");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(box(page)).toHaveValue(["k0z", ...keys.slice(1)].join("\n\n"));
+  await expect(count(page)).toHaveText("150 keys");
+  // Emptied, brought back by undo and edited again.
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Delete");
+  await expect(count(page)).toHaveText("");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(count(page)).toHaveText("150 keys");
+  await box(page).evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(3, 3));
+  await page.keyboard.type("y");
+  await expect(box(page)).toHaveValue(["k0zy", ...keys.slice(1)].join("\n\n"));
+  // Once it is empty, a line is a line again.
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Delete");
+  await page.keyboard.type("a");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("b");
+  expect(await drawnRows(page)).toBe(2);
+});
+
 test("500 keys are taken and 501 are refused, with blank lines or without", async ({ page }) => {
   const list = (n: number, between: string) => Array.from({ length: n }, (_, i) => `k${i}`).join(between);
   const errors = await open(page, list(500, "\n\n"));

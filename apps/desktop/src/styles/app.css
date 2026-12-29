@@ -12034,7 +12034,7 @@ details[open]:not(.row-menu) > summary::before,
 }
 
 /* WebKit masks a line break held in text as one more dot. Without `pre-wrap` it keeps line breaks as elements, which
-   it leaves alone (masternodes/keyPaste.ts has the rest). Only WebKit knows `hanging-punctuation`. */
+   it leaves alone (masternodes/keyLines.ts has the rest). Only WebKit knows `hanging-punctuation`. */
 @supports (hanging-punctuation: first) {
   .mg-secret-lines {
     white-space: normal;
