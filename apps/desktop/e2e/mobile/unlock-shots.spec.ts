@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test, type Page } from "./base";
-import { THEMES, type Theme } from "../helpers";
+import { THEMES, type Theme, sendFromDash } from "../helpers";
 import { backUpNow, fromMore, leaveAndReturn, openPhone, protectWallet, settle } from "./phone";
 
 // Unlocking, locking and first set-up on a phone, light and dark: DW_UNLOCK_SHOTS=<dir> writes
@@ -49,6 +49,7 @@ const toReview = async (p: Page) => {
   await p.getByTestId("tab-money").tap();
   await p.getByTestId("money-send").tap();
   await p.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(p);
   await p.getByTestId("pay-amount").fill("0.25");
   await p.getByTestId("pay-fee-line").waitFor();
   await p.getByTestId("pay-continue").tap();

@@ -1,0 +1,58 @@
+import { expect, test, type Page } from "./base";
+import { dashWalletHolds, made } from "../sendFunds";
+import { authorize } from "../helpers";
+import { horizontalOverflow, openPhone, settle } from "./phone";
+
+// A phone's Send with no balance picked: From reads "Any balance", Shielded pays where it can, and a balance picked
+// that is too small says so, with the way back to any balance under Options, where it moves nothing.
+
+const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
+const os = (name: string) => (name.startsWith("android") ? "android" : "ios");
+
+async function open(page: Page, project: string, amount: string, duffs: number) {
+  await openPhone(page, "funded", "light", "", os(project));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, duffs);
+  await page.getByTestId("shortcut-send").tap();
+  await page.getByTestId("pay-address").fill(ADDRESS);
+  await expect(page.getByTestId("amount-keypad")).toBeVisible();
+  for (const k of amount) await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
+}
+
+test("nothing picked: Shielded pays, whatever the Dash wallet holds", async ({ page }, info) => {
+  await open(page, info.project.name, "0.5", 200_000_000);
+  await expect(page.getByTestId("pay-from-fold")).toContainText("Any balance");
+  await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();
+  await expect(page.getByTestId("pay-route-confirm-from")).toHaveText("Shielded balance");
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect.poll(() => made(page, ["unshield_to_core", "send_route_start", "draft_broadcast"])).toEqual(["send_route_start"]);
+});
+
+test("both pay: the review names each with its part, on lines of their own", async ({ page }, info) => {
+  await open(page, info.project.name, "2", 100_000_000);
+  await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();
+  const [shielded, core] = [page.getByTestId("pay-confirm-from-shielded"), page.getByTestId("pay-confirm-from-core")];
+  await expect(shielded).toContainText(/Shielded balance.*\d/);
+  await expect(core).toContainText(/Dash wallet.*\d/);
+  await settle(page);
+  expect((await core.boundingBox())!.y).toBeGreaterThan((await shielded.boundingBox())!.y);
+  expect(await horizontalOverflow(page)).toEqual([]);
+});
+
+test("a picked balance that is too small moves nothing on the form, and Use any balance goes back", async ({ page }, info) => {
+  await open(page, info.project.name, "2", 100_000_000);
+  await page.getByTestId("pay-from-fold").tap();
+  await page.getByTestId("pay-from-core").tap();
+  await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
+  await page.getByTestId("compact-title").tap();
+  await expect(page.getByTestId("pay-from-use-any")).toBeVisible();
+  await expect(page.getByTestId("pay-continue")).toBeDisabled();
+  await settle(page);
+  const tops = async () => [(await page.getByTestId("pay-from-fold").boundingBox())!.y, (await page.getByTestId("pay-options-fold").boundingBox())!.y];
+  const before = await tops();
+  await page.getByTestId("pay-from-use-any").tap();
+  await expect(page.getByTestId("pay-from-fold")).toContainText("Any balance");
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  await settle(page);
+  expect(await tops()).toEqual(before);
+});

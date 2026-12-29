@@ -1,0 +1,49 @@
+import type { Page } from "@playwright/test";
+import { fixtureUrl } from "./helpers";
+
+/** How long a payment may take once what moved for it has reached the Dash wallet. */
+export const REACHED = 15_000;
+
+/** The Dash wallet holds one coin of `duffs` it can spend (0: nothing); the Shielded balance stays. */
+export async function dashWalletHolds(page: Page, duffs: number) {
+  await page.evaluate((duffs) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    w.coins = w.coins.map((c, i) => (i === 0 && duffs > 0 ? { ...c, amount: duffs, spendable: true, reserved: false, userLocked: false } : { ...c, spendable: false }));
+    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: null });
+  }, duffs);
+}
+
+/** The balance the user picks under From; `auto` is the wallet's own choice. */
+export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform") => page.getByTestId(`pay-from-${source}`).click();
+
+export const made = (page: Page, of: string[]) => page.evaluate((of) => window.__dwFixture!.calls.filter((c) => of.includes(c)), of);
+
+/** What the last move brought reaches the Dash wallet, at the address it paid. */
+export async function landed(page: Page) {
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    const move = f.world.pending.shielded!.activity[0];
+    const amount = Number(BigInt(move.credits) / 1000n);
+    const txid = "5d".repeat(32);
+    const unconfirmed = w.rows.find((r) => r.status.kind === "unconfirmed")!;
+    w.rows.unshift({ ...unconfirmed, txid, txType: "platformTransfer", category: "platform", amount, label: null });
+    w.coins = [...w.coins, { ...w.coins[0], outpoint: { txid, vout: 0 }, address: move.counterparty!, amount, confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, isChange: false, spendable: true, reserved: false, userLocked: false }];
+    for (const p of f.world.pending.shielded!.purchases ?? []) p.arrived = true;
+    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: null });
+  });
+}
+
+/** Send, open with `to` and `amount` entered; the Dash wallet holds `duffs` (`null`: the page and its wallet as they are). */
+export async function sendTo(page: Page, to: string, amount: string, duffs: number | null) {
+  if (duffs !== null) {
+    await page.goto(fixtureUrl("funded", "light"));
+    await page.getByTestId("hero").waitFor();
+    await dashWalletHolds(page, duffs);
+  }
+  await page.getByTestId("sidebar-home").click();
+  await page.getByTestId("shortcut-send").click();
+  await page.getByTestId("pay-address").fill(to);
+  if (amount !== "") await page.getByTestId("pay-amount").fill(amount);
+}

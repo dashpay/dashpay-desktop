@@ -2,7 +2,7 @@ import { expect, test, type Page } from "./base";
 import { FIXTURE_PASSPHRASE, SECOND_WALLET_ID } from "../../src/fixture/scenarios";
 import { FIXTURE_FILES, FIXTURE_RESTORE_BACKUP, FIXTURE_RESTORE_BACKUP_PASSPHRASE } from "../../src/fixture/settings";
 import { MAIN_PHRASE, SECOND_PHRASE } from "../../src/fixture/vault";
-import { fixtureUrl, trackPageErrors } from "../helpers";
+import { fixtureUrl, trackPageErrors, sendFromDash } from "../helpers";
 import { backUpNow, fromMore, leaveAndReturn, openPhone, protectWallet, pickDate } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS } from "./pin";
 
@@ -324,6 +324,7 @@ test("Send on a device-protected wallet: no passphrase field; a cancelled prompt
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

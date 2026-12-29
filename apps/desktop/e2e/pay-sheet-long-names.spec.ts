@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl } from "./helpers";
+import { authorize, fixtureUrl, sendFromDash } from "./helpers";
 import { LONG_MALLORY_LINK, LONG_NAME, longBob, longBobNamed, longGrace, longMallory, namesCut, sheetOverruns } from "./sheetFits";
 
 // In a window, as on a phone: a contact shown by a 63-character username keeps it inside every pay sheet that names it.
@@ -26,6 +26,7 @@ async function payUsername(page: Page, width: number, height: number, from: "cor
   await page.getByRole("combobox", { name: "Send to" }).fill(LONG_MALLORY_LINK);
   await page.getByTestId("pay-recipient-note").waitFor();
   await page.getByTestId("pay-from-" + from).getByRole("radio").check();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
 }
@@ -48,6 +49,7 @@ async function acceptReview(page: Page, width: number, height: number, lang = "e
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-contacts").click();
   await page.getByTestId("pay-picker-row").filter({ hasText: LONG_NAME.slice(0, 12) }).first().click();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.02");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
@@ -58,6 +60,7 @@ async function acceptReview(page: Page, width: number, height: number, lang = "e
 for (const [width, height] of [[920, 600], [1280, 820]] as const) {
   test(`from the Dash wallet in a ${width} × ${height} window: the review and the result keep the name inside`, async ({ page }) => {
     await openPay(page, width, height);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.25");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").click();

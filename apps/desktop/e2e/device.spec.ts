@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { armed, fixtureUrl, fontsReady, lockEnrolled, openPaySection, openToolsTab, FUNCTIONAL_THEMES, type Theme } from "./helpers";
+import { armed, fixtureUrl, fontsReady, lockEnrolled, openPaySection, openToolsTab, FUNCTIONAL_THEMES, type Theme, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 async function capture(page: Page, theme: Theme, id: string, state = id) {
@@ -61,6 +61,7 @@ test("one stable unlock action, with device prompts only on explicit activation"
 async function review(page: Page) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await openPaySection(page, "pay-add-note");
   await page.getByTestId("pay-label").fill("Alice");
@@ -224,6 +225,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await lockEnrolled(page);
     await page.getByTestId("lock-device").click();
     await page.getByTestId("sidebar-pay").click();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill(amount);
     await page.getByTestId("pay-address").fill(PAYEE);
     await page.getByTestId("pay-from-platform").getByRole("radio").check();

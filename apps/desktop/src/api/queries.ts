@@ -25,6 +25,7 @@ import { isChangingUsernameInRequests } from "./username";
 import { catchUpArrival, keepsSettled } from "../components/emptyStates";
 import { resetUnderway } from "../tools/repair";
 import { useServiceAgreed } from "../services/agreed";
+import { quoteLessFee } from "../shielded/lessFee";
 import { device } from "../app/device";
 
 /** A history query without its paging fields. */
@@ -430,8 +431,9 @@ export function usePendingPlatformFunds(walletId: string) {
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.
  * `coins`: the Dash wallet pays from these coins alone (coin control), `null` from any. Its quote is asked
- * for again when a coin it goes by comes, goes or changes its state, not with each confirmation. `hold`: not now, a review shows its own copy. */
-export function useSendRouteQuote(walletId: string, source: SendRouteSource | "core" | null, recipient: string | null, duffs: number | null, coins: readonly OutPoint[] | null, hold: boolean) {
+ * for again when a coin it goes by comes, goes or changes its state, not with each confirmation. `hold`: not now, a review shows its own copy.
+ * `lessFee`: from a balance other than the Dash wallet, `duffs` is what leaves it in all, the fee out of what is paid. */
+export function useSendRouteQuote(walletId: string, source: SendRouteSource | "core" | null, recipient: string | null, duffs: number | null, coins: readonly OutPoint[] | null, hold: boolean, lessFee = false) {
   const b = useBackend();
   const chosen = source === "core" && coins ? [...coins] : null;
   const utxos = useUtxos(walletId, source === "core");
@@ -444,9 +446,12 @@ export function useSendRouteQuote(walletId: string, source: SendRouteSource | "c
     return utxos.data.filter((u) => (among ? among.has(key(u.outpoint)) : !u.coinjoinAccount)).map((u) => `${key(u.outpoint)} ${state(u)}`).join();
   }, [source, coins, utxos.data]);
   return useQuery({
-    queryKey: keys.sendRouteQuote(walletId, source ?? "", recipient ?? "", duffs ?? 0, chosen?.map((o) => `${o.txid}:${o.vout}`).sort() ?? null, funding),
+    queryKey: [...keys.sendRouteQuote(walletId, source ?? "", recipient ?? "", duffs ?? 0, chosen?.map((o) => `${o.txid}:${o.vout}`).sort() ?? null, funding), lessFee],
     queryFn: async () => {
-      if (source !== "core") return b.sendRouteQuote(walletId, source!, recipient!, duffs!);
+      if (source !== "core") {
+        const quoted = (amount: number) => b.sendRouteQuote(walletId, source!, recipient!, amount);
+        return lessFee ? quoteLessFee(duffs!, quoted, (q) => BigInt(q.step1Credits)) : quoted(duffs!);
+      }
       const quote = await b.shieldPaymentQuote(walletId, recipient!, duffs!, chosen);
       if (!quote.paymentPlan) throw new Error("missing Shielded payment plan");
       return { source, recipient: recipient!, amountDuffs: duffs!, totalDuffs: quote.totalDuffs, paymentPlan: quote.paymentPlan, grant: quote.grant, coins: chosen } as const;

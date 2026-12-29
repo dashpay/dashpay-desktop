@@ -25,6 +25,12 @@ describe("which published address a payment to a username pays", () => {
     expect(kindFrom("core", { ...none, platform: all.platform })).toBeNull();
   });
 
+  it("Shielded pays their Dash address when they publish no Shielded one", () => {
+    expect(kindFrom("shielded", { ...none, core: all.core })).toBe("core");
+    expect(kindFrom("shielded", { ...none, core: all.core, platform: all.platform })).toBe("core");
+    expect(kindFrom("shielded", { ...none, platform: all.platform })).toBeNull();
+  });
+
   it("starts on Shielded while its balance holds funds", () => {
     expect(startKind(all, { core: 5, shielded: 1, platform: 9 })).toBe("shielded");
   });

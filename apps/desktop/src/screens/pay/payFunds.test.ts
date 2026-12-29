@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { FEE_ROOM, SMALL_CHANGE } from "../giftCards/funding";
-import { fundsRefusal, fundsRows, payFunds, type FundsChoice } from "./payFunds";
+import { FEE_ROOM, SMALL_CHANGE, type FundedEstimate } from "../giftCards/funding";
+import { fundsRefusal, fundsRows, lessFee, paidParts, payFunds, type FundsChoice } from "./payFunds";
+import type { DraftSpec } from "./useDraft";
 
 const DASH = 100_000_000;
 /** What Shielded pays of `reach` alone, and beside the Dash wallet, whose coins' fee comes on top. */
@@ -121,5 +122,51 @@ describe("From's tiles", () => {
 
   it("are the Dash wallet's alone where Shielded is not offered", () => {
     expect(fundsRows({ ...funds("auto", DASH, null), offered: false }, core, amount, DASH)).toEqual([{ ...core, source: "core" }]);
+  });
+});
+
+describe("a payment with its fee taken out of an amount", () => {
+  const to = (address: string, amount: number, subtractFeeFromAmount = false) => ({ address, amount, subtractFeeFromAmount, label: null, message: null });
+  const spec = (first: ReturnType<typeof to>, ...more: ReturnType<typeof to>[]) => ({ recipient: first, more }) as unknown as DraftSpec;
+  const sum = (s: DraftSpec) => [s.recipient, ...s.more].reduce((n, r) => n + r.amount, 0);
+  /** A balance that pays up to `most` at a fee of 1,000. */
+  const pays = (most: number) => async (s: DraftSpec): Promise<FundedEstimate | null> =>
+    sum(s) > most ? null : ({ fee: 1_000, totalSent: sum(s), fundedBy: { credits: "1", arrives: 1, cost: 1, grant: null } } as FundedEstimate);
+  const never = () => Promise.reject(new Error("not asked"));
+
+  it("pays that recipient the rest and the others in full, and takes no fee from anyone after", async () => {
+    const paid = await lessFee(spec(to("a", 20_000), to("b", 50_000, true)), pays(DASH), never);
+    expect(paid).toMatchObject({ fee: 1_000, totalSent: 69_000, feeFrom: 1 });
+    expect(paid!.reviewed!.more).toEqual([to("b", 49_000)]);
+    expect(paid!.reviewed!.recipient).toEqual(to("a", 20_000));
+  });
+
+  it("pays a contact the rest too", async () => {
+    const contact = { recipient: { identity: "i", contact: "c", amount: 50_000, subtractFee: true, note: null }, more: [] } as unknown as DraftSpec;
+    expect((await lessFee(contact, pays(DASH), never))!.reviewed!.recipient).toMatchObject({ contact: "c", amount: 49_000, subtractFee: false });
+  });
+
+  it("pays out a whole balance, but is none where the balance is too small for what was asked", async () => {
+    const all = 10 * FEE_ROOM;
+    const balance = pays(all - FEE_ROOM);
+    expect((await lessFee(spec(to("a", all, true)), balance, async () => all - FEE_ROOM))!.totalSent).toBe(all - FEE_ROOM);
+    // It would pay less than was asked by more than any fee.
+    expect(await lessFee(spec(to("a", 2 * all, true)), balance, async () => all - FEE_ROOM)).toBeNull();
+    expect(await lessFee(spec(to("a", 900, true)), pays(DASH), never)).toBeNull();
+  });
+});
+
+describe("the parts of a payment both balances make", () => {
+  const shown = (fundedBy: FundedEstimate["fundedBy"]) => ({ totalSent: 2 * DASH, fee: 300_000, fundedBy }) as FundedEstimate;
+  it("add up to its total: what leaves Shielded, the move's cost with it, and the rest from the Dash wallet", () => {
+    const parts = paidParts(shown({ credits: "1", arrives: DASH, cost: 275_000, grant: null }))!;
+    expect(parts).toEqual({ shielded: DASH + 275_000, core: DASH + 25_000 });
+    expect(parts.shielded + parts.core).toBe(2 * DASH + 300_000);
+  });
+
+  it("are none where one balance pays alone, or only Dash already on its way does", () => {
+    expect(paidParts(shown(undefined))).toBeNull();
+    expect(paidParts(shown({ credits: "1", arrives: DASH, cost: 1, grant: null, alone: true }))).toBeNull();
+    expect(paidParts(shown({ credits: null, arrives: 0, cost: 0, grant: null }))).toBeNull();
   });
 });

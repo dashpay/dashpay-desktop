@@ -4536,6 +4536,11 @@ select.verbatim,
   line-height: var(--dw-type-footnote-line);
 }
 
+/* Each balance that pays, with its part, on a line of its own. */
+.confirm-payer {
+  display: block;
+}
+
 .coin-control-body {
   display: flex;
   flex-direction: column;
@@ -4881,8 +4886,19 @@ select.verbatim,
   gap: var(--dw-space-s);
 }
 
+/* The wallet's own choice on a row of its own, over the four balances. */
+.pay-from-list[data-count="5"] {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pay-from-list[data-count="5"] > :first-child {
+  grid-column: 1 / -1;
+}
+
 @container pay-panel (inline-size < 700px) {
-  .pay-from-list {
+  .pay-from-list,
+  .pay-from-list[data-count="5"] {
     grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4990,6 +5006,13 @@ select.verbatim,
 
 .pay-from-next {
   flex: none;
+}
+
+/* The button is centred on the line kept for it: it comes and goes without moving what is below. */
+:where(:root:not([data-layout="compact"])) .pay-from-next {
+  display: flex;
+  align-items: center;
+  height: var(--dw-type-footnote-line);
 }
 
 .pay-from-held {

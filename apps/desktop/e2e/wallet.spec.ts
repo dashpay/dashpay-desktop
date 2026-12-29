@@ -3,7 +3,7 @@ import type { Utxo } from "../src/api/generated/types";
 import { qrPath } from "../src/components/qr";
 import { qrMatrix } from "../src/fixture/send";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { fixtureUrl, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 import { PAYEE, WALLET_VIEWS, showWalletView } from "./wallet";
 
 // U-03: Home's shortcuts, Pay ▸ To an address (estimate, refusals, coin control, confirm with
@@ -23,6 +23,7 @@ const world = <T>(page: Page, fn: (w: NonNullable<Window["__dwFixture"]>["world"
 async function fillPayment(page: Page, address: string, amount: string) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(address);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(amount);
 }
 
@@ -201,17 +202,21 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0002\s*tDASH/);
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.000001");
     await expect(page.locator(".field-error", { hasText: "below the dust threshold" })).toBeVisible();
     await expect(page.getByTestId("pay-problem")).toContainText("below the dust threshold");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("500");
     await expect(page.locator(".field-error", { hasText: "The amount exceeds your balance." })).toBeVisible();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("1.2.3");
     await expect(page.getByText("Enter an amount in DASH")).toBeVisible();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-address").fill("not an address");
     await expect(page.getByText("The recipient address is not valid. Please recheck.")).toBeVisible();
@@ -296,6 +301,7 @@ test.describe("Pay", () => {
     // The form starts over for the next payment, and the balance moved.
     await page.getByTestId("sidebar-pay").click();
     await expect(page.getByTestId("pay-address")).toHaveValue("");
+    await sendFromDash(page);
     await expect(page.getByTestId("pay-address-form")).toContainText(/Available: 29\.69(?!\d)/);
     expect(errors).toEqual([]);
   });
@@ -822,6 +828,7 @@ test.describe("Pay", () => {
     await page.getByTestId("coin-choice-mixed").check();
     await expect(page.getByTestId("pay-problem")).toHaveText("Not enough fully mixed funds: 0.100001 tDASH available.");
     // A refusal replaces the hint under the amount; within the funds it is back.
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.05");
     await expect(page.getByText("Available (fully mixed): 0.10 tDASH")).toBeVisible();
   });

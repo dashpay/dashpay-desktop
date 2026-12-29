@@ -183,7 +183,10 @@ export function ConfirmSheet({
   const request = draft.paymentRequest;
   const giftOrder = paysGiftOrder(draft);
   const invoice = giftOrder || draft.dexSwap === true || request !== undefined;
-  const canCreateUnsigned = !contact && !invoice;
+  // A payment another balance funds first also spends what that move takes.
+  const funding = useMemo(() => draft.funding?.(confirmed.estimate, spec) ?? null, [draft, confirmed.estimate, spec]);
+  // An unsigned transaction is the Dash wallet's alone: none of a payment whose Dash is still to move.
+  const canCreateUnsigned = !contact && !invoice && !funding;
   const watchOnlyNote = !canCreateUnsigned && watchOnlyKnown === true
     ? t(contact ? "pay.contact.watchOnly" : "pay.request.watchOnly")
     : null;
@@ -297,6 +300,8 @@ export function ConfirmSheet({
   // What the fee took from that recipient's entered amount: nothing when a dust rest paid it.
   const deducted = many && received && payer >= 0 ? many[payer].amount - received[payer] : 0;
   const subtracting = payer >= 0 && deducted > 0 ? many![payer] : null;
+  /** Whose amount the fee came out of, where the estimate took it out itself. */
+  const lessFee = (estimate as FundedEstimate).feeFrom;
   // The fee against what the payee gets (after a subtract-fee share; the change is not in it).
   const feeWarn = payFeeWarning(estimate.fee, estimate.totalSent);
   const mixed = mixedSendNotes(coins.coins, estimate, feeWarn !== null);
@@ -324,8 +329,6 @@ export function ConfirmSheet({
   const policyKnown =
     !deviceUnknown && !policy.isPending && (!windowNeeded || quick.isSuccess || quick.isError) && (!contact?.acceptsToo || acceptQuote.isSuccess || acceptQuote.isError);
   // Accept and pay also spends the quoted platform value. Until that quote is known, ask.
-  // A payment another balance funds first also spends what that move takes.
-  const funding = useMemo(() => draft.funding?.(estimate, spec) ?? null, [draft, estimate, spec]);
   // Dash still on its way pays this one: nothing sees it land while the sync is not running.
   const { held: syncHeld, text: syncHold } = usePaymentSyncHold(walletId, funding !== null);
   // The payment's own part of the total: the move's cost is the other balance's, under the move's grant.
@@ -921,6 +924,10 @@ export function ConfirmSheet({
         const fresh = await funding.run(moveGrant?.id ?? null);
         moveCost = fresh.cost;
         moved = funding.moved;
+        // They may publish another address by now.
+        if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch(() => {
+          throw new PayFundingRefused(`${t("dashpay.tips.changed")} ${funding.moved}`, true);
+        });
         const kept = fundedPromise(confirmed, fresh.estimate, funding.cost);
         if (!kept) throw new PayFundingRefused(t("pay.confirm.fundedAgain"));
         promised = kept;
@@ -1058,11 +1065,17 @@ export function ConfirmSheet({
   );
   // A window shows the fee and the coins with the other facts only where the user chose them.
   const feeShown = !compact && (spec.fee.kind !== "recommended" || spec.fee.targetBlocks !== DEFAULT_TARGET_BLOCKS);
-  const usingShown = !compact && (coins.coins !== "any" || draft.paidFrom !== undefined);
+  const payers = draft.paidParts?.(estimate);
+  const usingShown = payers !== undefined || (!compact && (coins.coins !== "any" || draft.paidFrom !== undefined));
   const waitsForMoved = (estimate as FundedEstimate).fundedBy?.waits === true;
   const usingRow = (
-    <DetailRow label={t("pay.confirm.usingLabel")} testId="pay-confirm-using">
-      {draft.paidFrom?.(estimate) ?? coinsText(coins)}
+    <DetailRow label={t(payers ? "pay.route.confirm.from" : "pay.confirm.usingLabel")} testId="pay-confirm-using">
+      {payers ? payers.map(({ source, label, duffs }) => (
+        <span key={source} className="confirm-payer" data-testid={`pay-confirm-from-${source}`}>
+          {label}
+          {duffs !== null && <> <span className="confirm-fiat"><AmountText text={shown.exact(duffs)} unitName={unit} glyph={false} /></span></>}
+        </span>
+      )) : (draft.paidFrom?.(estimate) ?? coinsText(coins))}
       {waitsForMoved && usingShown && <span className="confirm-fiat" data-testid="pay-confirm-using-waits">{t("pay.confirm.usingWaits")}</span>}
     </DetailRow>
   );
@@ -1205,17 +1218,17 @@ export function ConfirmSheet({
           </DetailsSheet>
         )}
         {many
-          ? subtracting && (
+          ? (subtracting || lessFee !== undefined) && (
               <p className="placeholder-note" data-testid="pay-confirm-subtract-many">
                 {t.rich("pay.confirm.subtractNoteMany", {
-                  amount: `${shown.exact(deducted)} ${unit}`,
-                  address: <span className="verbatim">{"address" in subtracting && subtracting.address}</span>,
+                  amount: `${shown.exact(subtracting ? deducted : estimate.fee)} ${unit}`,
+                  address: <span className="verbatim">{(subtracting ?? many[lessFee!]).address}</span>,
                 })}
               </p>
             )
-          : subtractsFee(recipient) &&
+          : (lessFee !== undefined || (subtractsFee(recipient) &&
             // Only when the fee took something: a remainder can pay it all (a fully mixed payment).
-            estimate.totalSent < recipient.amount && <p className="placeholder-note">{t("pay.confirm.subtractNote")}</p>}
+            estimate.totalSent < recipient.amount)) && <p className="placeholder-note">{t("pay.confirm.subtractNote")}</p>}
         {mixed && (
           <>
             <p className="placeholder-note" data-testid="pay-confirm-mixed-coins">

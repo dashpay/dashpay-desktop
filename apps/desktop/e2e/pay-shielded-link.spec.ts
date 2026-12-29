@@ -24,10 +24,11 @@ async function openUri(page: Page, uri: string) {
   await page.getByTestId("open-uri-open").click();
 }
 
-async function expectFilled(page: Page, amount = "0.20", memo = MEMO) {
+/** `from`: the start, left to the wallet where Shielded holds something. */
+async function expectFilled(page: Page, amount = "0.20", memo = MEMO, from: "auto" | "shielded" = "auto") {
   await expect(page.getByTestId("pay-address")).toHaveValue(SHIELDED);
   await expect(page.getByTestId("pay-amount")).toHaveValue(amount);
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await expect(page.getByTestId(`pay-from-${from}`).getByRole("radio")).toBeChecked();
   await expect(page.getByTestId("pay-shielded-memo")).toHaveValue(memo);
 }
 
@@ -98,7 +99,7 @@ test("a memo longer than a memo holds is shown whole, and Review says it is too 
 test("without a Shielded balance, or with Shielded off, the link lands on the form's own explanation", async ({ page }) => {
   await open(page, "shielded-empty");
   await openUri(page, LINK);
-  await expectFilled(page);
+  await expectFilled(page, "0.20", MEMO, "shielded");
   await expect(page.getByTestId("pay-continue")).toBeDisabled();
   await page.getByTestId("pay-from-core").getByRole("radio").check();
   await expect(page.getByTestId("pay-shielded-memo")).toHaveValue(MEMO);

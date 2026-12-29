@@ -1,0 +1,83 @@
+// Which balance pays on Send. The user picks one, and that one alone pays; or leaves it to the wallet ("auto"):
+// Shielded where it pays all of it, else the Dash wallet, else both, with only what is missing moved from Shielded.
+//
+// Shielded pays a Dash address in one of two ways. A payment that is nothing but one address and an amount is the
+// engine's two-step payment (sendRouteFlow.ts): its record outlives a lock, a quit and a restart, and the engine
+// itself sends the second step, once. One that carries more (several recipients, a note, a username's published
+// address, another of the app's wallets, or both balances' Dash), which that record can't hold, moves its Dash and is
+// then signed here (payFunds.ts): cut short, it is not sent, and says so and where its Dash is. A contact and a
+// Shielded address are paid from Shielded directly.
+
+import { isAppError, type Backend } from "../../api/backend";
+import { creditsToDuffs, SHIELDED_CODES } from "../../api/pending";
+import { useShieldedStatus, useWalletScanned } from "../../api/queries";
+import { t } from "../../i18n";
+import { spendsFrom } from "../giftCards/funding";
+import type { PaySource } from "./fromBalance";
+
+/** `auto`: left to the wallet. */
+export type SendChoice = PaySource | "auto";
+
+/** Whether Shielded can pay now, so that a payment nobody chose a balance for is left to the wallet; `undefined` while
+ * that is being read: nothing is shown or reviewed as another balance's meanwhile. Not where it is off, empty or still
+ * scanned, or before the wallet's own first scan is done. */
+export function useShieldedPays(walletId: string, wanted: boolean): boolean | undefined {
+  const status = useShieldedStatus(walletId, false, wanted);
+  const scanned = useWalletScanned(walletId, wanted);
+  if (!wanted) return false;
+  if (status.data === undefined) return status.isError ? false : undefined;
+  if (!spendsFrom(status.data) || creditsToDuffs(status.data.balance) === 0) return false;
+  return scanned;
+}
+
+/** How Shielded pays without a payment signed here; `null` where it doesn't. */
+export type DirectWay = "contact" | "route" | null;
+
+/** `bare`: nothing but one address and an amount. */
+export const directWay = (to: "contact" | "core", bare: boolean): DirectWay => (to === "contact" ? "contact" : bare ? "route" : null);
+
+/** Who pays an entered amount: Shielded directly (`direct`: also while its quote is read), or the payment signed here
+ * (`draft`), whose own estimate says which balances. `short`: Shielded holds less, or can't pay now, which takes no
+ * quote. `refused`: the quote's answer, if it was none. */
+export function payerOf(i: { way: DirectWay; choice: "auto" | "shielded"; short: boolean; refused: unknown }): "direct" | "draft" {
+  if (i.way === null || i.short) return "draft";
+  // Picked, Shielded's refusal stands, unless it is only that one transition can't carry so many notes.
+  if (i.choice === "shielded") return isCode(i.refused, SHIELDED_CODES.tooManyNotes) ? "draft" : "direct";
+  return i.refused != null ? "draft" : "direct";
+}
+
+const isCode = (e: unknown, code: string) => isAppError(e) && e.code === code;
+
+/** Shielded refused for what it holds or carries, not for the network or an earlier payment. */
+export const forItsBalance = (e: unknown): boolean =>
+  [SHIELDED_CODES.insufficientFunds, SHIELDED_CODES.tooManyNotes, SHIELDED_CODES.belowMinimum, "credits.withdrawal_out_of_range"].some((c) => isCode(e, c));
+
+/** What a refusal says `asked` duffs could have been at most: what it takes with its fee, less what is there. */
+export function mostOf(e: unknown, asked: number): number | null {
+  if (!isAppError(e)) return null;
+  const d = e.data;
+  const short = d?.kind === "credits" ? BigInt(d.needed) - BigInt(d.available) : d?.kind === "duffs" && d.needed !== null ? (BigInt(d.needed) - BigInt(d.available)) * 1000n : null;
+  return short === null ? null : Math.max(0, asked - Number((short + 999n) / 1000n));
+}
+
+/** The most the Dash wallet, which can spend `own`, pays to the Shielded address `to`: its quote's refusal says what the
+ * fees lack. */
+export async function shieldPaymentMax(api: Pick<Backend, "shieldPaymentQuote">, walletId: string, to: string, own: number): Promise<number> {
+  for (let amount = own, round = 1; ; round++) {
+    try {
+      const { totalDuffs } = await api.shieldPaymentQuote(walletId, to, amount, null);
+      if (totalDuffs <= own || round >= MAX_ROUNDS) return amount;
+      amount -= totalDuffs - own;
+    } catch (e) {
+      const less = isCode(e, SHIELDED_CODES.fundingInsufficient) ? mostOf(e, amount) : null;
+      if (less === null || less <= 0 || less >= amount || round >= MAX_ROUNDS) throw e;
+      amount = less;
+    }
+  }
+}
+const MAX_ROUNDS = 5;
+
+/** What is said of an amount no balance pays, alone or together: how much can go now, and where the rest is. */
+export function mostText(most: string, elsewhere: readonly string[]): string {
+  return elsewhere.length > 0 ? t("pay.funds.mostRest", { amount: most, rest: elsewhere.join(t("home.core.separator")) }) : t("pay.funds.most", { amount: most });
+}

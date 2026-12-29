@@ -440,13 +440,21 @@ export const pay = {
     send: "Send",
   },
   /** A payment request (BIP70): a `dash:` link whose request the merchant serves and signs. */
-  /** From on a swap and on a payment request (payFunds.ts). */
+  /** From on Send, on a swap and on a payment request (payFunds.ts, sendFunds.ts). */
   funds: {
     /** The wallet picks the balance; one of the next three says which it takes. */
     any: "Any balance",
     shielded: "Comes from your Shielded balance.",
     core: "Comes from your Dash wallet.",
     both: "Comes from your Shielded balance and Dash wallet.",
+    /** Send, where all balances that can pay together are short. `amount` with its unit. */
+    most: "You can send up to {amount} now.",
+    /** The same, naming where the rest is. `rest`: a list such as "0.20 DASH pending · 1.00 DASH in Platform balance". */
+    mostRest: "You can send up to {amount} now. The rest: {rest}.",
+    /** A part of that list, beside "0.20 DASH pending" and "2.22 DASH in CoinJoin". */
+    inPlatform: "{amount} in Platform balance",
+    /** Beside a picked balance that is too small: goes back to the wallet's own choice ("Any balance"). */
+    useAny: "Use any balance",
     /** Dash may have moved for an earlier payment that was not sent; the wallet could not read whether it did. */
     unchecked: "The wallet couldn't check whether Dash already moved for an earlier payment, so nothing was moved or paid now. Try again.",
   },

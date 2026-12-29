@@ -52,9 +52,10 @@ const PREFERRED: readonly TipKindName[] = ["shielded", "core", "platform"];
 
 export const publishedKinds = (p: Published): TipKindName[] => PREFERRED.filter((k) => !!p[k]);
 
-/** The published address `source` pays in one payment, or `null`: the address of its own kind, and
- * from the Dash wallet a Shielded one when they publish no Dash address. */
-export const kindFrom = (source: Source, p: Published): TipKindName | null => (p[PAYS[source]] ? PAYS[source] : source === "core" && p.shielded ? "shielded" : null);
+/** The published address `source` pays, or `null`: the address of its own kind; the Dash wallet pays a Shielded one
+ * when they publish no Dash address, and Shielded a Dash one when they publish no Shielded address. */
+export const kindFrom = (source: Source, p: Published): TipKindName | null =>
+  p[PAYS[source]] ? PAYS[source] : source === "core" && p.shielded ? "shielded" : source === "shielded" && p.core ? "core" : null;
 
 /** Where a payment to a username starts: the first published address whose own balance holds funds,
  * Shielded first; with no such balance, the first published one. `undefined` while a balance that

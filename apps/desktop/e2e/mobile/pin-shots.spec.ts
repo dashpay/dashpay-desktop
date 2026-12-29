@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test, type Page } from "./base";
-import { THEMES, type Theme } from "../helpers";
+import { THEMES, type Theme, sendFromDash } from "../helpers";
 import { fromMore, leaveAndReturn, openPhone, settle } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS } from "./pin";
 
@@ -40,6 +40,7 @@ const toReview = async (p: Page) => {
   // `fiat` is a Mainnet wallet, `funded` a testnet one.
   const testnet = await p.evaluate(() => window.__dwFixture!.world.launch.network.dirName === "testnet");
   await p.getByTestId("pay-address").fill(testnet ? "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf" : "XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(p);
   await p.getByTestId("pay-amount").fill("0.25");
   await p.getByTestId("pay-fee-line").waitFor();
   await p.getByTestId("pay-continue").tap();

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { authorize, fixtureUrl, trackPageErrors } from "./helpers";
+import { authorize, fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 import { bareBob, BOB, expectStill, HEIDI, holdLookup, LONG, lookups, loseBob, moveName, paid, watchPlaces } from "./payeeName";
 
 // Review writes a contact's `@username` only while Platform says it is theirs, else their short
@@ -29,6 +29,7 @@ const pick = (page: Page, name: string) => page.getByTestId("pay-picker-row").fi
 
 async function review(page: Page, from: From) {
   if (from !== "core") await page.getByTestId(`pay-from-${from}`).locator("input").check();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();

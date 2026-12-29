@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { CommandName } from "../src/api/generated/commands";
 import { seriousAxeViolations } from "./axe";
-import { authorize as answerGrant, createUnsignedFromDetails, fixtureUrl, fontsReady, openToolsTab as tools, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize as answerGrant, createUnsignedFromDetails, fixtureUrl, fontsReady, openToolsTab as tools, FUNCTIONAL_THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // U-05: Tools ▸ Information, Console, Peers, Repair, Address Book, Sign/Verify, PSBT and Coin
@@ -528,6 +528,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
@@ -545,6 +546,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
@@ -570,6 +572,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-confirm-send")).toBeEnabled();

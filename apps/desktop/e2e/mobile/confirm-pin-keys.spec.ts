@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Pay's review on a PIN wallet without biometrics (issue 2436): every key of its pad and its dots are whole,
 // on screen and take their taps, nothing drawn over them, on every phone size and text size, in every state
@@ -193,6 +194,7 @@ for (const [width, height, insets] of SIZES)
       await page.getByTestId("money-send").tap();
       await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
       await page.getByTestId("compact-title").tap();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
       await page.getByTestId("pay-fee-line").waitFor();
@@ -245,6 +247,7 @@ async function toReview(page: Page, unlock: string) {
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
@@ -305,6 +308,7 @@ async function longReview(page: Page, width: number, height: number, insets: str
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of how.amount ?? "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   if (how.mixed) {

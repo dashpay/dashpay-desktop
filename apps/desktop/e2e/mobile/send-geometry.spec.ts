@@ -4,6 +4,7 @@ import { openPhone, raiseKeyboard, settle } from "./phone";
 import { box, expectSameBox } from "./stateGeometry";
 import { amountRowBoxes, expectAmountInTrack, expectSameAmountFrame } from "./moneyGeometry";
 import { expectOneReviewLayout, expectRowReads, reviewLayout } from "./reviewGeometry";
+import { sendFromDash } from "../helpers";
 
 // Send on a phone (audit B): the recipient field draws one ring; its suggestions list each person
 // once, in one column, at body size, over the form; Options and Advanced are grouped lists on the
@@ -625,6 +626,7 @@ test("a contact payment whose prepare fails inside the engine reads as a plain n
   await page.evaluate(() => window.__dwFixture!.fail("draft_prepare", "none"));
   await page.getByTestId("pay-address").tap();
   await page.getByRole("option").filter({ hasText: "Bob Builder" }).first().tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();

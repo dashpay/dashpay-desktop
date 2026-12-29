@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { fiatText } from "../../src/format/fiat";
-import { trackPageErrors } from "../helpers";
+import { trackPageErrors, sendFromDash } from "../helpers";
 import { confirmSend, horizontalOverflow, openPhone, settle } from "./phone";
 
 // A phone's amounts and money flows (W4): shortened balances with every decimal one tap away, one
@@ -129,10 +129,12 @@ test("Send: the field says what it takes; a recipient docks the keypad with the 
   await page.getByTestId("pay-address").fill(ADDRESS);
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
   await expect(page.getByTestId("pay-amount")).toBeFocused();
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await expect(page.getByTestId("pay-amount-other-zero")).toHaveText("$0.00");
   await expect(page.getByTestId("pay-available")).toHaveText("30.19 tDASH available");
   await expect(page.locator(".pay-available-pending")).toBeHidden();
-  await expect(page.getByTestId("pay-from-value")).toContainText("Dash");
+  await expect(page.getByTestId("pay-from-value")).toContainText("Dash wallet");
   await key(page, "0.25");
   await expect(page.getByTestId("pay-amount-other")).toHaveText(fiatText(25_000_000, PRICE, "USD", "en-US")!);
   // From already shows the balance: no "available" line repeats it on a phone.
@@ -149,6 +151,7 @@ test("Send: the available line follows Home's eye", async ({ page }) => {
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await expect(page.getByTestId("pay-available")).toHaveText("•••• tDASH available");
   await expect(page.getByTestId("pay-available-info")).toHaveCount(0);
 });
@@ -156,6 +159,8 @@ test("Send: the available line follows Home's eye", async ({ page }) => {
 test("Confirm: To, the exact fee and total in DASH with fiat beside them; how the fee was set under Details", async ({ page }) => {
   await openSend(page);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await key(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -182,6 +187,8 @@ test("Sent: a check, the amount with fiat, a short recipient, haptics; the form 
   const errors = trackPageErrors(page);
   await openSend(page);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await key(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -223,6 +230,7 @@ test("Transfer: Dash by name; From and To say it, so no intro on a phone", async
 test("the phone's new controls take at least a 44 pt press", async ({ page }) => {
   await openSend(page);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await settle(page);
   for (const id of ["pay-max", "pay-amount-toggle", "pay-recipient-clear"]) {
     const box = (await page.getByTestId(id).boundingBox())!;

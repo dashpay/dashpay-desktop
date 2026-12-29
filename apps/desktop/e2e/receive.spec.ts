@@ -157,7 +157,8 @@ for (const pool of ["platform", "shielded"] as const) {
     await page.getByTestId("pay-address").fill(uri);
     await expect(page.getByTestId("pay-address")).toHaveValue(address);
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
-    await expect(page.getByTestId(`pay-from-${pool}`).getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId(pool === "platform" ? "pay-from-platform" : "pay-from-auto").getByRole("radio")).toBeChecked();
+    if (pool === "shielded") await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Shielded balance.");
   });
 }
 

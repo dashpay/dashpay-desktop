@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openActivity, openPhone, settle } from "./phone";
-import { authorize } from "../helpers";
+import { authorize, sendFromDash } from "../helpers";
 import { failOnResizeLoops } from "../resizeLoops";
 
 failOnResizeLoops();
@@ -18,6 +18,8 @@ test("the confirm's Details open over it; Send, the total and the header stay pu
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -46,6 +48,8 @@ test("a double tap that closes the confirm's Details over the PIN pad types no l
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

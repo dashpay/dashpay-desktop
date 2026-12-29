@@ -409,6 +409,20 @@ export async function expectWatchOnlyPayment(page: Page) {
 
 /** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
  * (`pay-more-options`), by its button in the options row, unless it is already open. */
+/** On Send, for a test about the Dash wallet's payment: picks the Dash wallet where the form is left to the wallet's own
+ * choice, which is Shielded first. A balance the test picked itself, or a form with none to pick, stays as it is. */
+export async function sendFromDash(page: Page) {
+  await page.getByTestId("pay-amount").waitFor();
+  const from = page.getByTestId("pay-from");
+  if ((await from.count()) === 0 || (await from.getAttribute("data-source")) !== "auto") return;
+  const fold = page.getByTestId("pay-from-fold");
+  const folded = (await fold.count()) > 0;
+  if (folded) await fold.click();
+  await page.getByTestId("pay-from-core").click();
+  await expect(from).toHaveAttribute("data-source", "core");
+  if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
+}
+
 export async function openPaySection(page: Page, section: "pay-add-note" | "pay-more-options") {
   const toggle = page.getByTestId(`${section}-toggle`);
   await toggle.waitFor();

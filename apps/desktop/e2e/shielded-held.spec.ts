@@ -13,7 +13,7 @@ const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u
 async function payFromShielded(page: Page) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(SHIELDED_TO);
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await page.getByTestId("pay-from-shielded").getByRole("radio").check();
   await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
 }
 
