@@ -125,6 +125,8 @@ for (const [name, tab, field] of PAGES) {
     expect(await inField(at)).toBe(false);
     await at.focus();
     expect(await at.evaluate((el) => [(el as HTMLInputElement).selectionStart, (el as HTMLInputElement).selectionEnd])).toEqual([5, 5]);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(await at.evaluate((el) => el.scrollTop)).toBe(before.scrolled);
     await page.keyboard.type("-");
     await expect(at).toHaveValue(text.replace("half ", "half -"));
     const shown = await page.evaluate(() => (window as unknown as { __shown: string[] }).__shown);
@@ -153,6 +155,28 @@ for (const [name, tab, field] of PAGES) {
     if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
   });
 }
+
+test("Tab into the console's line after another page selects its text, as on any one-line field", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-home").waitFor();
+  await command(page, { kind: "tools", tab: "console" });
+  const at = page.getByTestId("console-line");
+  await at.fill("half typed");
+  await at.evaluate((el) => (el as HTMLInputElement).setSelectionRange(5, 5));
+  await page.getByTestId("sidebar-activity").click();
+  await page.getByTestId("tx-list").waitFor();
+  await command(page, { kind: "tools", tab: "console" });
+  await expect(at).toHaveValue("half typed");
+  // From the control before it.
+  await at.evaluate((el) => {
+    const before = document.createElement("button");
+    el.parentElement!.insertBefore(before, el);
+    before.focus();
+  });
+  await page.keyboard.press("Tab");
+  expect(await inField(at)).toBe(true);
+  expect(await at.evaluate((el) => [(el as HTMLInputElement).selectionStart, (el as HTMLInputElement).selectionEnd])).toEqual([0, 10]);
+});
 
 test("a PSBT being sent when the app locks is not on the lock screen, and its result shows after the unlock", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));

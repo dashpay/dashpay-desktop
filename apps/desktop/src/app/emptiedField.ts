@@ -40,14 +40,18 @@ function watchLock() {
   });
 }
 
-/** Puts `cursor` back as the person enters `field`, unless its text changed since. Not before: on some systems setting it
+/** Puts `cursor` back as the person enters `field`, unless its text changed since or Tab selected it all. Not before: on some systems setting it
  * takes the focus, and a phone's keyboard comes with that. Returns what drops it, with the cursor if it still waits. */
-function cursorOnEntry(field: Field, cursor: Cursor): () => Cursor | null {
+function cursorOnEntry(field: Field, cursor: Cursor, scroll: () => number): () => Cursor | null {
   const { length } = field.value;
   let waits = true;
   const enter = () => {
     waits = false;
-    if (field.value.length === length) field.setSelectionRange(cursor.selectionStart, cursor.selectionEnd, cursor.selectionDirection ?? undefined);
+    const all = field.selectionStart === 0 && field.selectionEnd === length;
+    if (field.value.length !== length || all) return;
+    field.setSelectionRange(cursor.selectionStart, cursor.selectionEnd, cursor.selectionDirection ?? undefined);
+    // Entering it scrolled to where its cursor was, the end of the text.
+    field.scrollTop = scroll();
   };
   field.addEventListener("focus", enter, { once: true });
   return () => {
@@ -67,7 +71,7 @@ export function useEmptied<E extends Field>(value?: string, also?: RefObject<E |
     if (!value) return;
     if (left.markup) field.defaultValue = value;
     field.value = value;
-    if (left.cursor.selectionStart !== null) held.current.cursor = cursorOnEntry(field, left.cursor);
+    if (left.cursor.selectionStart !== null) held.current.cursor = cursorOnEntry(field, left.cursor, () => held.current.scroll);
     field.scrollTop = left.scroll;
   });
   return useCallback(

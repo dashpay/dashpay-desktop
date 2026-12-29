@@ -82,8 +82,10 @@ describe("useEmptied", () => {
     again();
     ref(el);
     await render("typed text");
+    Object.assign(el, { selectionStart: 10, selectionEnd: 10, scrollTop: 99 });
     el.fire("focus");
     expect(el.setSelectionRange).toHaveBeenCalledExactlyOnceWith(2, 4, "backward");
+    expect(el.scrollTop).toBe(7);
     el.fire("focus");
     expect(el.setSelectionRange).toHaveBeenCalledOnce();
   });
@@ -103,6 +105,17 @@ describe("useEmptied", () => {
     await render("t");
     other.fire("focus");
     expect(other.setSelectionRange).not.toHaveBeenCalled();
+  });
+
+  it("leaves a text that Tab selected as the person entered the field", async () => {
+    await render("typed text");
+    const el = field("typed text");
+    (ref(el) as () => void)();
+    ref(el);
+    await render("typed text");
+    Object.assign(el, { selectionStart: 0, selectionEnd: 10 });
+    el.fire("focus");
+    expect(el.setSelectionRange).not.toHaveBeenCalled();
   });
 
   it("leaves no caret in a field that goes while the person is in it", async () => {
