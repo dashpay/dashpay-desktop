@@ -40,6 +40,8 @@ export interface OpenShield {
   waits: boolean;
   /** When it turns late (ms). */
   lateAt: number;
+  /** Only the user's Finish goes on with it, late or not. */
+  asks?: boolean;
 }
 
 /** A move is waited for this long after it came to its state. */
@@ -152,13 +154,14 @@ export function forgetShieldMoves() {
 
 /** What is on its way to Shielded beyond `shown`, the balance on screen (`null`: nothing is). Once it was
  * found it adds nothing, and still waits for a quote asked for after that. `until` (ms): when this changes
- * by time alone. `unread`: its pass ended, and no balance was read since. */
+ * by time alone. `unread`: its pass ended, and no balance was read since. `duffs` leaves out what waits for the
+ * user's Finish; `toFinish` is both together, `null` when nothing waits for one. */
 export function arrivingShields(
   { balance, moves }: ShieldArrivals,
   open: readonly OpenShield[],
   /** `quoteAt`: when the quote on screen was asked for (ms). */
   { now, quoteAt, shown }: { now: number; quoteAt: number; shown: number | null },
-): { duffs: number | null; until: number; unread: boolean } {
+): { duffs: number | null; toFinish: number | null; until: number; unread: boolean } {
   let left: number | null = null;
   let until = Infinity;
   let unread = false;
@@ -166,8 +169,22 @@ export function arrivingShields(
     left = (left ?? 0) + more;
     until = Math.min(until, end);
   };
+  const named = moves.every((m) => m.txid !== null);
+  // A lock listed beside a send still out may be that send's: only the send is counted.
+  const maybeSent = (m: ShieldMove) => m.fromList && moves.some((o) => o.txid === null && o.id < m.id);
+  let asked: number | null = null;
+  const asking = new Set<string>();
+  for (const l of open) {
+    if (!l.asks) continue;
+    const m = moves.find((o) => o.txid === l.txid);
+    // One the user is finishing now, or that landed, is on its way: counted below.
+    if (m ? m.state === "running" || m.state === "landed" || maybeSent(m) : !named) continue;
+    asking.add(l.txid);
+    asked = (asked ?? 0) + (m?.duffs ?? gainOf(l.duffs));
+  }
   for (const m of moves) {
-    if (m.fromList && moves.some((o) => o.txid === null && o.id < m.id)) continue;
+    if (m.txid !== null && asking.has(m.txid)) continue;
+    if (maybeSent(m)) continue;
     const end = m.at + ARRIVING_MS;
     if (m.state === "refused" || now >= end) continue;
     const listed = m.state === "sent" ? open.find((l) => l.txid === m.txid) : undefined;
@@ -176,9 +193,9 @@ export function arrivingShields(
     if (m.state === "landed" && m.left > 0 && m.passAt !== null) unread = true;
   }
   // The engine takes no second send while one is open: a lock listed beside a running send is that send's.
-  if (moves.every((m) => m.txid !== null))
-    for (const l of open) if (l.waits && moves.every((m) => m.txid !== l.txid)) count(gainOf(l.duffs), l.lateAt);
+  if (named)
+    for (const l of open) if (l.waits && !asking.has(l.txid) && moves.every((m) => m.txid !== l.txid)) count(gainOf(l.duffs), l.lateAt);
   // The balance on screen may be older or newer than the one last read: both sides count from that one.
-  const duffs = left === null ? null : balance === null || shown === null ? left : Math.max(0, balance + left - shown);
-  return { duffs, until, unread };
+  const lacks = (more: number) => (balance === null || shown === null ? more : Math.max(0, balance + more - shown));
+  return { duffs: left === null ? null : lacks(left), toFinish: asked === null ? null : lacks((left ?? 0) + asked), until, unread };
 }

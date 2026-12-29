@@ -15,7 +15,7 @@ import { messageTable, t } from "../i18n";
 import { listed } from "../network/choice";
 import { INSTANT_COPY, type TemporaryOutcome } from "./instantOffer";
 import { PAY_WITH_COPY } from "./payWith";
-import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, stepOf, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
+import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, leftOpen, resultLine, stepOf, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
 import { platformHoldText } from "../api/platformHold";
 import { progressOffer } from "./alerts";
 
@@ -217,7 +217,7 @@ export function canChoose(check: UsernameCheck | undefined, availability: NameAv
 export interface ConfirmModel {
   /** The total: the quote's total (lock and fee); from the Platform balance, what the grant
    * binds (the funding and the fee bound), rounded up to the duff. */
-  cost: string;
+  cost: string | null;
   /** "Total", or from the Platform balance "Total, up to". */
   label: string;
   /** What a PIN step for this registration repeats as the grant's cap ("Total, up to"): the cost of a
@@ -278,7 +278,8 @@ const homeActions = (newIdentity: boolean) => (progressOffer(newIdentity) === "o
  * Platform balance (C-funding F9), what leaves it, the identity's funding and the fee; from the
  * Shielded balance (F20), its denomination, and in discreet mode nothing that tells the balance
  * (its change, or that it is all spent). Neither balance quote has a shortfall: one the Platform
- * balance cannot pay is refused, and a Shielded one says why in its readiness. */
+ * balance cannot pay is refused, and a Shielded one says why in its readiness: with no denomination
+ * that fits it has no cost at all, and its duffs read 0. */
 export function confirmModel(
   quote: RegistrationQuote,
   amount: (duffs: number) => string,
@@ -286,7 +287,8 @@ export function confirmModel(
   discreet = false,
 ): ConfirmModel {
   const r = quote.readiness;
-  if (r !== null && r.denomination !== null) {
+  if (r?.denomination === null) return { cost: null, label: REG_COPY.confirm.offer.total, lines: [], shortfall: null };
+  if (r) {
     const lines = shieldedLines(quote, r.denomination, r.change, amount, shieldedDuffs, discreet);
     return { cost: amount(creditsToDuffs(r.denomination)), label: REG_COPY.confirm.offer.total, lines, shortfall: null };
   }
@@ -593,14 +595,14 @@ const instantOf = (row: RegistrationStatus, i: ScreenInputs) =>
 /** R11: the vote on `label` began. With a temporary name beside it, iOS's success line, or its
  * failure line with Try again. */
 function votingScreen(label: string, endsAt: number | null, date: (secs: number) => string, instant: { label: string; outcome: NonNullable<TemporaryOutcome> } | null = null, existing = false): ScreenModel {
-  const lines = [REG_COPY.voting.message(label), endsAt === null ? COPY.voting.notify : COPY.voting.endsOn(date(endsAt))];
+  const lines = [REG_COPY.voting.message(label), resultLine(endsAt, date)];
   const actions = [act("done", REG_COPY.voting.action), act("votingInfo", REG_COPY.voting.info)];
-  if (instant?.outcome === "owned") lines.push(INSTANT_COPY.success(instant.label, label));
+  if (instant?.outcome === "owned" && !leftOpen(endsAt)) lines.push(INSTANT_COPY.success(instant.label, label));
   if (instant?.outcome === "failed") {
-    lines.push(INSTANT_COPY.failure(instant.label, existing));
+    lines.push(INSTANT_COPY.failure(instant.label, existing || leftOpen(endsAt)));
     actions.unshift(act("instantRetry", INSTANT_COPY.retry));
   }
-  return { kind: "voting", label, title: REG_COPY.voting.title, lines, step: null, busy: false, actions };
+  return { kind: "voting", label, title: leftOpen(endsAt) ? COPY.voting.title(label) : REG_COPY.voting.title, lines, step: null, busy: false, actions };
 }
 
 /** DP5-03 C2 (F2, D8): a claim's Done note on the request to its inviter; `null` when none was

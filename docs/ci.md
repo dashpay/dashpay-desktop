@@ -6,8 +6,8 @@ public, so the hosted Linux, macOS and Windows runners cost nothing, but the who
 at a time (5 on macOS); the small jobs run on our own runners instead (see "Runners"). No workflow needs a secret, and every
 job's `GITHUB_TOKEN` is read-only (`contents: read`) except release publishing and the jobs that open the
 failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml`, `phone-candidate.yml` and
-`ios-testflight-again.yml`). Two jobs may repeat a dropped TestFlight upload (`actions: write`: `again` in `ios-testflight.yml` and in
-`ios-testflight-again.yml`).
+`ios-testflight-again.yml`). Three jobs may repeat a run whose job GitHub dropped (`actions: write`: `again` in `ios-testflight.yml`,
+in `release.yml` and in `ios-testflight-again.yml`).
 
 | Workflow | Triggers | What it runs |
 |---|---|---|
@@ -15,12 +15,12 @@ failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `repor
 | [`ui.yml`](../.github/workflows/ui.yml) | pull requests: opened, pushed, reopened, marked ready for review | the Chromium UI tests when the changed files need them, never on a draft (see "Drafts") |
 | [`base-change.yml`](../.github/workflows/base-change.yml) | a pull request's base branch changes | blocks the merge until a push tests the new base (see "Changing the base branch") |
 | [`nightly.yml`](../.github/workflows/nightly.yml) | 05:17 UTC daily (default branch only), manual | T1 regtest suites; MG-04b/mix-shield/invite-create release checks; the Platform fee bounds (#2687); fuzzing (H-02); kill -9 matrix (H-03) and the shielded prover warm-up; Playwright WebKit + visual baselines + fixture guard negative control; 3-OS deep links; macOS and Windows engine suites |
-| [`linux-smoke.yml`](../.github/workflows/linux-smoke.yml), [`macos-qa.yml`](../.github/workflows/macos-qa.yml), [`rc-smoke.yml`](../.github/workflows/rc-smoke.yml) | manual, or `ci/release/ship.sh` | the app of a published release, or of a tag's build before it is signed, installed and driven on testnet on Linux, macOS and Windows; also the update from an older version, before the new one is Latest with a stand-in for github.com. A version becomes Latest only when all of these passed; one of the two update tests may still wait for a machine then ([`STABLE-SIGNING.md`](release/STABLE-SIGNING.md)) |
+| [`linux-smoke.yml`](../.github/workflows/linux-smoke.yml), [`macos-qa.yml`](../.github/workflows/macos-qa.yml), [`rc-smoke.yml`](../.github/workflows/rc-smoke.yml) | manual, or `ci/release/ship.sh` | the app of a published release, or of a tag's build before it is signed, installed and driven on testnet on Linux, macOS and Windows (macOS on Apple silicon, or by hand with `mac=intel` on an Intel Mac, a run that no release gate counts); also the update from an older version, before the new one is Latest with a stand-in for github.com. A version becomes Latest only when all of these passed; one of the two update tests may still wait for a machine then ([`STABLE-SIGNING.md`](release/STABLE-SIGNING.md)) |
 | [`main-result.yml`](../.github/workflows/main-result.yml) | a `ci.yml` or `release.yml` run on `main` finishing | opens, updates or closes the red-main issue (see "A red main is a stop") |
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
-| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` | repeats a TestFlight job that GitHub dropped because it had no free machine, up to five attempts |
+| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` and by a release tag's run of `release.yml` | repeats a job of that run that GitHub dropped because it had no free machine, up to five attempts. A job that ran is never repeated, nor an attempt that published |
 | [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers |
 | [`phone-candidate.yml`](../.github/workflows/phone-candidate.yml) | a release candidate's `release.yml` run finishing | opens, updates or closes the issue for a candidate that lost a phone app |
 
@@ -787,14 +787,19 @@ jobs and so `checksums` (`script-tests` still runs); tags always build, and `mai
 defers them (below). A new push to a branch
 or pull request cancels that ref's running release build. Tags are never cancelled. The concurrency group is per
 ref, so a tag's run and a scheduled build of `main` do not exclude each other (on 2026-12-14 v1.0.0-rc.44's macOS
-and iOS jobs queued an hour behind the nightly's): a tag's `preempt` job, the only job besides `publish` with a write
-permission (`actions: write`, enforced by `ci/github/workflow-lint.py`), cancels every unfinished scheduled run and
+and iOS jobs queued an hour behind the nightly's): a tag's `preempt` job, which like `again` below has
+`actions: write` and no other write (enforced by `ci/github/workflow-lint.py`), cancels every unfinished scheduled run and
 dispatch on `main`, never a tag or pull request run; and `decide` (with `actions: read`) sets `build=false` on a
 scheduled run or a dispatch on `main` that starts while a tag's run (any `v*` tag, dry runs included) is unfinished,
 which also skips `script-tests-macos` (`ci/github/release-preempt.sh`, tested by `release-preempt-test.sh`). Both fail
 open: if the runs cannot be listed, everything builds as before. `main-result.yml` ignores such a deferred run: a green
 Release run whose `SHA256SUMS` job was skipped neither closes the red-main issue nor counts as the last green run. A
-push to main no longer starts a release run. The `publish` job checks
+push to main no longer starts a release run. When GitHub finds no machine for a job of a tag's run within hours, it drops the
+job ("The job was not acquired by Runner of type hosted"; v1.0.2-rc.4's macOS signing on 2026-12-29). The tag's `again` job then
+starts `ios-testflight-again.yml` on `main`, which repeats the dropped jobs once the run has ended, up to five attempts in all.
+It repeats nothing when a job ran and failed, or when that attempt published. Between the end of the run and its repeat, a
+check of the run sees a failure, so the issue about a lost phone app or a failed candidate can open and close again. The
+`publish` job checks
 out the full history, runs `ci/github/release-publish.sh` and publishes:
 
 - push to `main` (historical: no `main` push starts Release now, so `continuous` stays at the last merge built

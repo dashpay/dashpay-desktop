@@ -104,11 +104,11 @@
 # Tenderdash sources, the .deb files, CycloneDX, the Android SDK pieces, Gradle and its dependencies afresh, each
 # checked against its pin (pinned-sources and linux-host-deps with `cache: 'false'`, android-sdk.sh,
 # android-gradle-setup.sh). ci/github/workflow-lint.py enforces this, and that only the jobs in `release-signing`
-# see a secret, build nothing, and only `publish` may write (and `preempt`, only actions: write, to cancel scheduled runs).
+# see a secret, build nothing, and only `publish` may write (and `preempt` and `again`, only actions: write).
 #
 # Permissions: the workflow has `contents: read`. Only the `publish` job has write permissions
-# (contents, id-token, attestations), but for `preempt`'s actions: write (used only to cancel runs). `publish`
-# runs only when a read-only `decide` job says so (a push to main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
+# (contents, id-token, attestations), but for the actions: write of `preempt` (to cancel runs) and `again` (to repeat this
+# one when GitHub dropped a job). `publish` runs only when a read-only `decide` job says so (a push to main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
 # freshly fetched origin/main) and the event is a push; the script checks again. Dry-run tags
 # (v0.0.0-rel<N>) build only and never start the publish job.
 # Repository setting: "Immutable releases" can be on. The candidate feed is a file on the branch update-feed, not a
@@ -210,6 +210,7 @@ jobs:
       - run: python3 -I ci/github/download-retries-test.py
       - run: ci/github/tauri-bundler-tools-test.sh
       - run: python3 -I ci/github/appimage-runtime-test.py
+      - run: python3 -I ci/github/macos-rpath-check-test.py
       - run: ci/github/release-build-facts-test.sh
       - run: ci/github/release-preempt-test.sh
       - run: python3 -I ci/github/android-registrar-check-test.py
@@ -277,7 +278,7 @@ jobs:
   decide:
     name: What this run builds and publishes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -295,6 +296,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The history alone is enough here. All the old file contents, 3.7 GB, took more than five minutes at times.
+          filter: blob:none
           persist-credentials: false
       - id: defer
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
@@ -369,12 +372,14 @@ jobs:
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
-      - name: Check the binary's architecture
+      # No check starts the Intel half on its own machine, so a library it can't find has to show here (#3146).
+      - name: Check the binary's architecture, and that it finds its libraries
         run: |
           bin=rust/target/$TARGET/release/dashpay-desktop
           archs=$(lipo -archs "$bin")
           echo "$bin: $archs"
           [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, not $ARCH" >&2; exit 1; }
+          python3 -I ci/github/macos-rpath-check.py "$bin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-bin-${{ matrix.target }}
@@ -1435,3 +1440,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Run twice, it leaves a release that is complete as it is.
         run: ci/github/retry.sh 2 ci/github/release-publish.sh publish
+
+  # GitHub drops a job when it finds no machine for it within hours, mostly a macOS one, and nothing repeats it. The tag's run
+  # then starts main's ios-testflight-again.yml, which repeats the dropped jobs once this run has ended. Never after a job that
+  # ran, or once the release is out.
+  again:
+    name: Did GitHub drop a job?
+    needs: [script-tests, script-tests-macos, preempt, decide, macos-build, macos, macos-sign, dashpay-desktop-rc-feed, windows, webkitgtk, linux, sbom, flatpak, android, android-sign, ios, checksums, publish]
+    if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      # Only main's script gets the write permission.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Start it again if so
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.ref_name }}
+        run: ci/github/ios-testflight-again.sh check

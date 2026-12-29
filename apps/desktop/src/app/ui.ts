@@ -117,6 +117,8 @@ export interface UiState {
   settingsFocus: string | null;
   /** The Spend & buy tab a link to one product asks for (the money sheet, a shortcut); the page takes it once. */
   exploreTab: ExploreTabId | null;
+  /** The balance whose sheet Home opens at, as another page asks; Home takes it once. */
+  poolSheet: "shielded" | null;
   /** The Spend & buy screen showing: on a phone each is a screen of its own, titled by its name. */
   exploreShown: ExploreTabId;
   focusUpdates: boolean;
@@ -244,6 +246,7 @@ let state: UiState = {
   backupsAsked: 0,
   settingsFocus: null,
   exploreTab: null,
+  poolSheet: null,
   exploreShown: "spend",
   focusUpdates: false,
   invitation: null,
@@ -310,7 +313,7 @@ export const switchWallet = (walletId: string) => ui.set({ walletId, detail: nul
 /** Opens `route`, closing the detail sheet. Pages keep what they held (App.tsx): Pay keeps its
  * payee and form unless the caller names a contact or fills the form (openPayForm). */
 export function navigate(route: Route, patch: Partial<UiState> = {}) {
-  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, ...patch });
+  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, poolSheet: null, ...patch });
   if (!leaveGuard?.(route, go)) go();
 }
 

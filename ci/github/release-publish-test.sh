@@ -595,8 +595,19 @@ check "phone builds, candidate: the APK and the IPA are published and attested w
   '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 11 && -f "$OUT/attest/$APK" && -f "$OUT/attest/$APK_SBOM" && -f "$OUT/attest/$IPA" ]] && log_has "release create v0.1.0-rc.1 " && log_has "$OUT/attest/$APK" && log_has "$OUT/attest/$IPA" && log_has "--prerelease"'
 check "phone builds, candidate: the notes are the notes file plus an install section with the APK certificate; the file is unchanged" \
   'log_has "--notes-file $OUT/release-notes.md" && head -n "$(wc -l < "$here/../../docs/release/0.1.0-notes.md")" "$OUT/release-notes.md" | cmp -s - "$here/../../docs/release/0.1.0-notes.md" && grep -qF "## Phone test builds" "$OUT/release-notes.md" && grep -qF "$APK_CERT" "$OUT/release-notes.md" && grep -qF "/releases/download/v0.1.0-rc.1/$APK)" "$OUT/release-notes.md" && grep -qF "/releases/download/v0.1.0-rc.1/$IPA)" "$OUT/release-notes.md" && grep -qF "unsigned" "$OUT/release-notes.md" && [[ $(notes_sum) == "$notes_before" ]]'
-check "phone builds, candidate: the notes say these are test builds that open mainnet, and never that the IPA ran on a device" \
-  'grep -qF "for testers only" "$OUT/release-notes.md" && grep -qF "opens mainnet" "$OUT/release-notes.md" && grep -qF "Not yet run on a device" "$OUT/release-notes.md" && ! grep -qF "::warning::" "$work/prep.out"'
+workflows=$here/../../.github/workflows
+mobile_guide=$here/../../docs/release/MOBILE-CANDIDATES.md
+link=$(sed -n 's/^ *PUBLIC_LINK: //p' "$workflows/ios-testflight.yml")
+check "ios-testflight.yml and ios-testflight-testers.yml agree on the public TestFlight link" \
+  '[[ -n "$link" && "$link" == "$(sed -n "s/^ *PUBLIC_LINK: //p" "$workflows/ios-testflight-testers.yml")" ]]'
+check "MOBILE-CANDIDATES.md uses the ios-testflight.yml link in the installation steps" \
+  'grep -qF "<$link>" "$mobile_guide"'
+check "MOBILE-CANDIDATES.md uses the ios-testflight.yml link in the TestFlight section" \
+  'grep -qF "($link)" "$mobile_guide"'
+check "phone builds, candidate: release-publish.sh sends iPhone users to the public TestFlight link of ios-testflight.yml, not to re-signing" \
+  'grep -qF "TestFlight, Apple'"'"'s app for test versions: open $link on" "$OUT/release-notes.md" && ! grep -qE "AltStore|re-sign" "$OUT/release-notes.md"'
+check "phone builds, candidate: the notes say these are test builds that open mainnet, and never that the app ran on a device" \
+  'grep -qF "for testers only" "$OUT/release-notes.md" && grep -qF "opens mainnet" "$OUT/release-notes.md" && grep -qF "tested it on the iOS simulator only" "$OUT/release-notes.md" && ! grep -qF "::warning::" "$work/prep.out"'
 phone_lines() { [[ $(sed -n '/^## Phone test builds$/,$p' "$OUT/release-notes.md" | grep -c .) -eq $1 ]]; }
 check "phone builds, candidate: the phone section has one line per paragraph and item (GitHub shows every line break)" 'phone_lines 4'
 DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT FAKE_RELEASES=v0.1.0-rc.1 FAKE_ASSET_COUNT=11 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
@@ -625,7 +636,7 @@ check "the IPA without an Android verdict: published, the notes name only what i
 phone_dist "$work/tagdist" "$work/ph-apk" 0.1.0-rc.1 apk; fs_reset
 DIST=$work/ph-apk DW_ANDROID_CERT_SHA256=$APK_CERT DW_IOS_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
 check "a failed iOS build: the APK and its SBOM (10 assets), a ::warning::, and the notes say the iOS job failed" \
-  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 10 && ! -e "$OUT/attest/$IPA" ]] && grep -qF "::warning::v0.1.0-rc.1 publishes no iOS IPA" "$work/prep.out" && grep -qF "no IPA in this candidate: its build job failed" "$OUT/release-notes.md" && grep -qF "$APK_CERT" "$OUT/release-notes.md" && phone_lines 4'
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 10 && ! -e "$OUT/attest/$IPA" ]] && grep -qF "::warning::v0.1.0-rc.1 publishes no iOS IPA" "$work/prep.out" && grep -qF "no IPA in this candidate: its build job failed" "$OUT/release-notes.md" && grep -qF "testflight.apple.com/join/" "$OUT/release-notes.md" && grep -qF "$APK_CERT" "$OUT/release-notes.md" && phone_lines 4'
 fs_reset
 DIST=$work/tagdist DW_ANDROID_MISSING=unconfigured DW_IOS_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
 check "neither phone file: the eight desktop assets, and the notes name both missing files" \

@@ -982,6 +982,7 @@ function BitrefillOrderPane({
   const title = exactMerchant?.name ?? (displayRawName ? cleanOrderMerchantName(displayRawName) : t("giftCards.order"));
   const cents = details ? details.order.faceMinor : preview?.cents ?? null;
   const currency = details?.order.currency || preview?.currency || "USD";
+  const buyAgainKey = exactMerchant?.currency === currency ? exactMerchant.key : undefined;
   const expiryNow = useExpiryClock(details?.order.expiresAt);
   const isExpiredUnpaid =
     !inGraceWindow &&
@@ -1071,7 +1072,7 @@ function BitrefillOrderPane({
             !isExpiredUnpaid && (
               <div className="gift-state-card" role="status" data-testid="bitrefill-invoice-unverifiable">
                 <p className="field-hint">{t("giftCards.bitrefill.invoicePending")}</p>
-                <OrderNextStep merchantKey={exactMerchant?.key} label={t("giftCards.newPrice")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+                <OrderNextStep merchantKey={buyAgainKey} label={t("giftCards.newPrice")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
               </div>
             )}
           {!inGraceWindow && details.order.status === "processing" && (
@@ -1090,12 +1091,12 @@ function BitrefillOrderPane({
             isExpiredUnpaid && (
             <div className="gift-state-card">
               <p className="field-hint">{t("giftCards.expired")}</p>
-              <OrderNextStep merchantKey={exactMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+              <OrderNextStep merchantKey={buyAgainKey} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
             </div>
           )}
           {(isExpiredUnpaid || isSafeOneClick()) && <MovedNote walletId={walletId} provider="bitrefill" order={orderId} />}
           {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && (
-            <OrderNextStep merchantKey={exactMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+            <OrderNextStep merchantKey={buyAgainKey} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
           {details.order.status === "complete" &&
             (details.cards.some((c) => c.code || c.pin || c.claimHost || c.instructions || c.barcode || c.expires || c.extras.length > 0) ? (
