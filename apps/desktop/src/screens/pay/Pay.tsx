@@ -786,7 +786,7 @@ export function Pay({
   // earlier payment to them is open. Else the Dash wallet pays their Shielded one, where that is asked about.
   const goesPast = !!found && !!payable?.core && tip?.kind === "shielded" && pastShieldedTo && !openUnread && !someOpen && entered !== null && !pastNow;
   // The form is about to choose the username's address again.
-  const choosesAnew = goesPast || (!!found && !someOpen && keptFor.current === found.identity);
+  const choosesAnew = goesPast || (choice !== "auto" && !!found && !someOpen && keptFor.current === found.identity);
   useEffect(() => {
     if (goesPast && routeConfirm === null) setPastShielded({ identity: found.identity, duffs: entered, holds: shieldedHolds });
   });
@@ -1383,12 +1383,12 @@ export function Pay({
   useEffect(() => {
     if (!returning) return;
     if (returning.of !== formSays || footer.problem) return setReturning(null);
-    // What was refused is not what the form pays next: they review that themselves.
-    if (returning.looked && choosesAnew) return setReturning(null);
+    // What was refused is not what the form pays next, or not once an arrival is read: they review that themselves.
+    if (returning.looked && (choosesAnew || (tip && earlier.arrived))) return setReturning(null);
     if (!returning.looked || earlier.looking || (!earlier.holds && !footer.ready)) return;
     setReturning(null);
     if (!earlier.holds) form.current?.requestSubmit();
-  }, [returning, formSays, footer.problem, earlier.looking, earlier.holds, footer.ready, choosesAnew]);
+  }, [returning, formSays, footer.problem, earlier.looking, earlier.holds, earlier.arrived, footer.ready, choosesAnew, tip]);
   // Left meanwhile (Send may be kept behind another page): nothing opens there.
   useEffect(() => () => setReturning(null), []);
   // A phone's cards say the network and what arrives; a window says them here. A request's own amount is said in both.

@@ -31,6 +31,7 @@ export function useEarlier(walletId: string, to: string | null, tip: TipRecipien
   const read = useEarlierPayments(walletId, to, tip ? { identity: tip.identity, username: tip.username } : null);
   const all = to === null ? [] : (read.data ?? []);
   const found = all.filter((p) => p.state !== "arrived");
+  const arrived = all.find((p) => p.state === "arrived") ?? null;
   const known = to !== null && !!status && mayStandInTheWay(status, to, tip);
   const asked = found.find((p) => p.state !== "warn");
   const looking = (known || noWay) && read.isFetching && !asked && (read.data === undefined || read.isPlaceholderData);
@@ -41,7 +42,9 @@ export function useEarlier(walletId: string, to: string | null, tip: TipRecipien
     to,
     asks,
     warns: asks || looking ? [] : found,
-    tells: noWay && !asks && !looking ? (all.find((p) => p.state === "arrived") ?? null) : null,
+    tells: noWay && !asks && !looking ? arrived : null,
+    /** One arrived that they are still to read of. */
+    arrived: arrived !== null,
     looking,
     holds: looking || asks !== null,
     /** A look runs that was asked for again: what the last one said stands meanwhile. */

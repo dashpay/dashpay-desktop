@@ -265,6 +265,23 @@ for (const [by, slow] of [["mouse", ""], ["keyboard", ""], ["mouse", " of a slow
     expect((await made(page, PAID)).slice(-1)).toEqual(["draft_broadcast"]);
   });
 
+test("while the wallet can't keep that the arrival was read, Review from the refusal goes back to the form, and opens nothing", async ({ page }) => {
+  await open(page);
+  await seedEarlier(page, CAME);
+  await toMallory(page);
+  await amount(page, "1.5");
+  await review(page).and(page.locator(":enabled")).click();
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect(page.getByTestId("pay-route-refused")).toContainText("arrived");
+  await page.evaluate(() => window.__dwFixture!.fail("answer_earlier_payment", "feature"));
+  await page.getByTestId("pay-route-review-again").click();
+  await expect(page.getByTestId("pay-route-sheet")).toHaveCount(0);
+  await expect(review(page)).toBeEnabled();
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("pay-route-sheet")).toHaveCount(0);
+  await expect(note(page)).toContainText(PRIVATE);
+});
+
 test("an earlier payment that arrived after all is told on the form where the amount needs both balances, which pay then", async ({ page }) => {
   await open(page, 100_000_000);
   await seedEarlier(page, CAME);
