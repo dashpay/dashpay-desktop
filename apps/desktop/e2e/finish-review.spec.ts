@@ -86,7 +86,7 @@ test("says how many came after it, and what is not known, by address and by user
   await expect(page.getByTestId("finish-unnamed")).toHaveText("The details of another payment are missing. It may have gone to @mallory too.");
 });
 
-test("says two amounts whole that would read alike, and only a time where the amount is not known", async ({ page }) => {
+test("says each amount whole, and only a time where the amount is not known", async ({ page }) => {
   const at = Math.floor(Date.now() / 1000) - 3600;
   await reviewed(page, { duffs: 50_011_234, last: { duffs: 50_004_321, at } });
   await expect(page.getByTestId("finish-first")).toContainText("0.50001234 tDASH");

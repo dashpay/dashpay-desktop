@@ -27,9 +27,7 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
     if (count === 1) return name ? t.rich("pay.finish.again", { name }) : t("pay.finish.againAddress");
     return name ? t.rich("pay.finish.several", { count, name }) : t("pay.finish.severalAddress", { count });
   };
-  // Two amounts that would read alike and are not are both said whole.
-  const alike = duffs !== null && last?.duffs != null && last.duffs !== duffs && shown.brief(last.duffs) === shown.brief(duffs);
-  const amount = (d: number) => (discreet ? shown.masked() : alike ? shown.withUnit(d) : shown.briefWithUnit(d));
+  const amount = (d: number) => (discreet ? shown.masked() : shown.withUnit(d));
   const row = (d: number | null, at: number | null): ReactNode => {
     const what = d === null ? null : <bdi dir="ltr">{amount(d)}</bdi>;
     if (at === null) return what;

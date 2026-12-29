@@ -24,7 +24,8 @@ async function inReach(page: Page, ids: readonly string[]) {
 test("the review is whole at 360 wide and text size 1.3 in every long language, and finishes once approved", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");
-  await seedFinish(page, { count: 5 });
+  // Amounts are whole here, the longest too.
+  await seedFinish(page, { count: 5, duffs: 1_898_765_412_345_678, last: { duffs: 1_898_765_487_654_321, at: Math.floor(Date.now() / 1000) - 3600 } });
   await openReview(page);
   for (const lang of ["de", "fr", "ru", "en"]) {
     await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
@@ -34,6 +35,8 @@ test("the review is whole at 360 wide and text size 1.3 in every long language, 
       await page.getByTestId(id).scrollIntoViewIfNeeded();
       await expect(page.getByTestId(id)).toBeInViewport({ ratio: 0.99 });
     }
+    for (const id of ["finish-first", "finish-last"])
+      expect(await page.getByTestId(id).evaluate((row) => [row, ...row.querySelectorAll<HTMLElement>("*")].every((el) => el.scrollWidth <= el.clientWidth || getComputedStyle(el).display === "inline") && [...row.querySelectorAll("bdi, .finish-when")].every((el) => el.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5)), `${id} in ${lang}`).toBe(true);
   }
   await authorize(page, page.getByTestId("finish-go"));
   await expect(page.getByTestId("shielded-done")).toBeVisible();
