@@ -901,7 +901,7 @@ fn restored_row(transaction: &dashcore::Transaction, vout: u32) -> TrackedAssetL
 
 /// Closes the fixture's session and opens it again over the same
 /// `app.sqlite`, `wallet.sqlite` and journal (a restart).
-fn reopen(fx: &mut Fixture, lib: &Arc<FakeShielded>) {
+pub(super) fn reopen(fx: &mut Fixture, lib: &Arc<FakeShielded>) {
     (fx.engine)
         .block_on(fx.engine.close_network(DashNetwork::Regtest))
         .unwrap();

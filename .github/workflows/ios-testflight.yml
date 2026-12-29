@@ -9,6 +9,7 @@ name: iOS TestFlight
 #   sign   builds nothing: the only job that sees the signing secrets, through the `testflight` environment. With main's
 #          scripts it signs that archive, exports the .ipa, runs every gate and, unless it is a dry run, uploads it. A
 #          repeated run skips an upload that App Store Connect already has and does the rest.
+#   again  starts ios-testflight-again.yml when GitHub had no free machine for a job; never after a job that ran.
 #   report opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails, and closes it.
 on:
   workflow_run:
@@ -31,6 +32,12 @@ on:
         type: string
         required: false
         default: ''
+      mac:
+        description: Mac that signs and uploads. GitHub can be short of arm64 ones; the build always needs one
+        type: choice
+        options: [arm64, intel]
+        required: true
+        default: arm64
 
 run-name: iOS TestFlight ${{ github.event.workflow_run.head_branch || inputs.tag || 'main' }}${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && ' (dry run)' || '' }}
 
@@ -134,7 +141,8 @@ jobs:
     concurrency:
       group: ios-testflight-${{ needs.check.outputs.tag || 'main' }}-${{ needs.check.outputs.upload }}
       cancel-in-progress: false
-    runs-on: macos-26
+    # Both have the same Xcode. The job compiles nothing, so the Mac's own architecture doesn't matter.
+    runs-on: ${{ inputs.mac == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 90
     environment: testflight
     defaults:
@@ -382,12 +390,40 @@ jobs:
           fi
           rm -rf "${SIGNING_DIR:-}" "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/export" "$RUNNER_TEMP/ExportOptions.plist"
 
+  again:
+    name: Did GitHub drop a job?
+    needs: [check, build, sign]
+    # GitHub calls a dropped job "abandoned" here, also when it is `check`, which then says nothing about the tag.
+    # Only main's script gets the write permission: a manual run on another branch ends in `check`.
+    if: >-
+      ${{ always() && github.ref == 'refs/heads/main' && needs.sign.result != 'success' && (needs.check.outputs.go == 'true'
+      || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    outputs:
+      dropped: ${{ steps.look.outputs.dropped }}
+      again: ${{ steps.look.outputs.again }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start it again if so
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.event.workflow_run.head_branch || inputs.tag || 'main' }}
+        run: ci/github/ios-testflight-again.sh check
+
   report:
     name: Report a tag's result
-    needs: [check, build, sign]
+    needs: [check, build, sign, again]
     if: >-
-      ${{ always() && github.event_name == 'workflow_run'
-      && (needs.check.result == 'failure' || needs.check.outputs.go == 'true') }}
+      ${{ always() && github.event_name == 'workflow_run' && needs.again.outputs.again != 'true'
+      && (needs.check.outputs.go == 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -401,7 +437,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.sign.result }}
+          RESULT: ${{ needs.again.outputs.dropped == 'true' && 'dropped' || needs.sign.result }}
           TAG: ${{ github.event.workflow_run.head_branch }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: ci/github/ios-testflight-issue.sh "$RESULT" "TestFlight upload of a release tag" "$TAG" "$RUN"

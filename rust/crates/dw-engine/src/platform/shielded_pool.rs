@@ -1035,11 +1035,17 @@ pub(crate) async fn marked_status(
     lib: &impl ShieldedLib,
     mut status: ShieldedStatus,
 ) -> Result<ShieldedStatus, ShieldedError> {
-    use super::earlier_payment::{GLANCE, payments};
-    // Unread here, a finish reads them itself, and refuses.
-    let paid = match status.pending_shields.is_empty() {
-        true => None,
-        false => payments(session, wallet, lib, GLANCE).await,
+    use super::earlier_payment::{Doubt, GLANCE, note_doubt, payments};
+    // Unread here, a finish reads them itself, and refuses. Only a payment to
+    // someone has any.
+    let to_someone = (session.leases.shield_payment_txids(wallet)).is_some_and(|txids| {
+        let open = status.pending_shields.iter();
+        open.filter_map(|p| p.txid.parse::<Txid>().ok())
+            .any(|txid| txids.contains(&txid))
+    });
+    let paid = match to_someone {
+        true => payments(session, wallet, lib, GLANCE).await,
+        false => None,
     };
     for pending in &mut status.pending_shields {
         let txid = pending.txid.parse::<Txid>().map_err(internal)?;
@@ -1055,6 +1061,12 @@ pub(crate) async fn marked_status(
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
                 if pending.used {
                     pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
+                }
+                // What Home says of it: "Not confirmed", or "Can't confirm".
+                if pending.used {
+                    note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                } else if pending.consumption_unknown {
+                    note_doubt(session, wallet, txid, Doubt::Open).await;
                 }
             }
             Ok(None) => {}
@@ -2199,13 +2211,22 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
     }
 }
 
-/// Whom each send of the wallet's from the pool paid by username
-/// ([`keep_payee`]), by its activity id, and whether each that was kept could
-/// be opened now. An error while the wallet may not show private details.
+/// Whom the wallet's sends from the pool paid by username ([`keep_payee`]), by
+/// activity id.
+#[derive(Default)]
+pub(super) struct KeptPayees {
+    pub(super) named: HashMap<String, super::payments::Counterparty>,
+    /// Those that paid one, but whose record never opens again.
+    pub(super) lost: HashSet<String>,
+    /// Whether every other one could be opened now.
+    pub(super) all_opened: bool,
+}
+
+/// [`KeptPayees`]. An error while the wallet may not show private details.
 pub(super) async fn kept_payees(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<(HashMap<String, super::payments::Counterparty>, bool), PlatformError> {
+) -> Result<KeptPayees, PlatformError> {
     if !super::shielded_metadata::can_show(session.vault()) {
         return Err(PlatformError::Unavailable);
     }
@@ -2216,17 +2237,23 @@ pub(super) async fn kept_payees(
             // Up to 1.0.2 they were kept in the wallet's own settings.
             let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
             kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
-            let mut all_opened = true;
-            let payees = (kept.into_iter())
-                .filter_map(|(key, value)| {
-                    let opened = super::shielded_metadata::try_open(&vault, &id, &key, &value);
-                    all_opened &= opened.is_ok();
-                    let payee: ShieldPayee = opened.ok()??;
-                    let activity = key[PAYEE_PREFIX.len()..].to_owned();
-                    payee.valid().then(|| (activity, payee.counterparty()))
-                })
-                .collect();
-            Ok((payees, all_opened))
+            let mut payees = KeptPayees {
+                all_opened: true,
+                ..KeptPayees::default()
+            };
+            for (key, value) in kept {
+                let activity = key[PAYEE_PREFIX.len()..].to_owned();
+                match super::shielded_metadata::try_open::<ShieldPayee>(&vault, &id, &key, &value) {
+                    Ok(Some(payee)) if payee.valid() => {
+                        payees.named.insert(activity, payee.counterparty());
+                    }
+                    Ok(_) => {
+                        payees.lost.insert(activity);
+                    }
+                    Err(_) => payees.all_opened = false,
+                }
+            }
+            Ok(payees)
         })
         .await
         .map_err(PlatformError::from)
@@ -2244,12 +2271,12 @@ pub(super) async fn name_sends(
     if !super::shielded_metadata::can_show(session.vault()) || !rows.iter().any(unnamed) {
         return;
     }
-    let (kept, _) = kept_payees(session, wallet).await.unwrap_or_else(|e| {
+    let kept = kept_payees(session, wallet).await.unwrap_or_else(|e| {
         tracing::warn!(wallet_id = %wallet, error = %e, "could not read who shielded sends paid");
         Default::default()
     });
     for row in rows.iter_mut().filter(|r| unnamed(r)) {
-        row.contact = kept.get(&row.id).cloned();
+        row.contact = kept.named.get(&row.id).cloned();
     }
 }
 
@@ -2869,6 +2896,9 @@ pub(crate) async fn send(
     let payee = (options.tip).map(|payee| PayeeSlot::set(session, wallet, payee));
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
+    if spent.state == ShieldedSpendState::Done {
+        super::earlier_payment::went(session, wallet, &accepted).await;
+    }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
     };
@@ -3859,7 +3889,11 @@ pub(crate) async fn shield_from(
         })
         .await;
     drop(claim);
-    finish_lock(session, wallet, lib, &lease, &signer, step, funded).await
+    let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
+    if matches!(shielded.state, ShieldState::Applied { .. }) {
+        super::earlier_payment::went(session, wallet, accepted).await;
+    }
+    Ok(shielded)
 }
 
 /// The shield's funding key: a drain's lock is a shield's too.
@@ -4036,12 +4070,22 @@ pub(super) async fn apply(
             lib.mark_unknown(outpoint.txid).await;
             // A shield refused after a penalty leaves the lock partly used:
             // only a recover moves what is left (#402).
+            use super::earlier_payment::{Doubt, note_doubt};
             use super::shield_used::{Scan, check};
+            use super::unfinished_locks::SpentRead;
             match check(session, wallet, lib, outpoint, Scan::Later).await {
                 (_, true) => ShieldState::Applied {
                     balance: refresh_balance(lib).await,
                 },
-                (_, false) => ShieldState::ConsumptionUnknown,
+                (read, false) => {
+                    // The user is told that it may have arrived, also of one
+                    // that went past a warning before. A refused one did not.
+                    let to = payment_recipient(session, wallet, outpoint.txid).await;
+                    if !matches!(read, SpentRead::Remaining { .. }) && !matches!(to, Ok(None)) {
+                        note_doubt(session, wallet, outpoint.txid, Doubt::Unconfirmed).await;
+                    }
+                    ShieldState::ConsumptionUnknown
+                }
             }
         }
         // Refused before the lock's key signed a transition: nothing
@@ -4091,7 +4135,34 @@ pub(super) async fn apply(
 /// says enough (`shield_used.rs`), and is never signed for again. Platform's
 /// "already consumed" and a failure after signing prove nothing and leave it
 /// pending, `consumption_unknown` (SR1).
+///
+/// A Finish that failed says so, and nothing of an earlier try that may have
+/// been sent: that doubt is noted here, for every way it can fail. One that is
+/// only to be reviewed again (`PaidSince`) did not.
 pub(crate) async fn resume(
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    txid: &str,
+    grant: &str,
+) -> Result<ShieldOutcome, ShieldedError> {
+    use super::earlier_payment::{Doubt, note_doubt, was_sent};
+    let ended = resume_lock(session, wallet, lib, txid, grant).await;
+    let failed = match &ended {
+        Ok(outcome) => matches!(outcome.state, ShieldState::NotApplied { .. }),
+        Err(error) => !matches!(error, ShieldedError::PaidSince(_)),
+    };
+    if failed
+        && let Ok(txid) = txid.trim().parse()
+        && was_sent(session, wallet, txid).await
+    {
+        note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+    }
+    ended
+}
+
+/// [`resume`], without that note.
+async fn resume_lock(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
@@ -4135,6 +4206,7 @@ pub(crate) async fn resume(
         return Ok(outcome(ShieldState::ProofWaiting));
     }
     // Used up, or partly: no apply of it can succeed, so none is signed.
+    use super::earlier_payment::{Doubt, forget, note_doubt};
     use super::shield_used::{Scan, check};
     use super::unfinished_locks::SpentRead;
     match check(session, wallet, lib, pending.outpoint, Scan::Now).await {
@@ -4143,7 +4215,17 @@ pub(crate) async fn resume(
                 balance: refresh_balance(lib).await,
             }));
         }
-        (SpentRead::Consumed | SpentRead::Remaining { .. }, false) => {
+        (read @ (SpentRead::Consumed | SpentRead::Remaining { .. }), false) => {
+            if let Ok(Some(_)) = payment_recipient(session, wallet, txid).await {
+                match read {
+                    // The user is told that it isn't confirmed, whatever the
+                    // check could read.
+                    SpentRead::Consumed => {
+                        note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                    }
+                    _ => forget(session, wallet, txid).await,
+                }
+            }
             lib.mark_unknown(txid).await;
             return Ok(used_before(ShieldState::ConsumptionUnknown));
         }
@@ -4189,6 +4271,12 @@ pub(crate) async fn resume(
         .uncounted_funding_signer()
         .map_err(PlatformError::from)?;
     let state = apply(session, wallet, lib, &lease, &signer, pending.outpoint).await;
+    // Recorded as arrived, it is never listed again.
+    if matches!(state, ShieldState::Applied { .. })
+        && (lib.recorded_settled().await).is_ok_and(|settled| settled.contains(&txid))
+    {
+        super::earlier_payment::seen(session, wallet, txid).await;
+    }
     Ok(outcome(state))
 }
 

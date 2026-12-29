@@ -19,7 +19,7 @@ tree() {
     "      - uses: ./.github/actions/a" > "$work/t/.github/workflows/ci.yml"
   printf '%s\n' "on: push" "jobs:" "  b:" "    steps:" "      - uses: actions/checkout@$sha" \
     "      - uses: ./.github/actions/a" "        with:" "          cache: 'false'" > "$work/t/.github/workflows/release.yml"
-  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
+  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-again.yml ios-testflight-testers.yml; do
     printf '%s\n' "on: push" "jobs:" "  s:" "    steps:" "      - uses: actions/checkout@$sha" \
       > "$work/t/.github/workflows/$wf"
   done
@@ -63,7 +63,7 @@ expect pass "a cache outside the release workflows" "$ci" "      - uses: actions
   "        with: {cache: pnpm}" "      - uses: Swatinem/rust-cache@$sha"
 expect fail "not YAML" "$ci" "  - : ["
 
-for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
+for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-again.yml ios-testflight-testers.yml; do
   expect fail "$wf: rust-cache" ".github/workflows/$wf" "      - uses: Swatinem/rust-cache@$sha # v2.9.2"
   expect fail "$wf: setup-node cache" ".github/workflows/$wf" "      - uses: actions/setup-node@$sha" \
     "        with:" "          cache: pnpm"
@@ -282,6 +282,11 @@ expect fail "a matrix map with a pool label" "$ci" "    runs-on: \${{ fromJSON('
 expect pass "a hosted runner in the release workflow" "$rel" "    runs-on: macos-15"
 expect fail "the pool in the release workflow" "$rel" "    runs-on: $pool"
 expect fail "a self-hosted ubuntu- label in the release workflow" "$rel" "    runs-on: ubuntu-core"
+choice() { echo "    runs-on: \${{ inputs.mac == 'intel' && '$1' || '$2' }}"; }
+expect pass "a choice between two hosted Macs in a signing workflow" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-26)"
+expect fail "a choice with a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-studio macos-26)"
+expect fail "a choice that falls back to a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-studio)"
+expect fail "an input as the runner" .github/workflows/ios-testflight.yml "    runs-on: \${{ inputs.mac }}"
 expect fail "a self-hosted macos- label in a signing workflow" .github/workflows/release-sign.yml "    runs-on: macos-studio"
 expect fail "a self-hosted windows- label in a job in an environment" "$ci" "    runs-on: windows-build" "    environment: settings-audit"
 expect fail "a remote reusable workflow in a release workflow" "$rel" "  c:" "    uses: owner/repo/.github/workflows/x.yml@$sha"

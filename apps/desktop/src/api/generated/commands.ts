@@ -3280,6 +3280,15 @@ export function earlierPayments(walletId: string, to: string, payee: ShieldPayee
 }
 
 /**
+ * Notes that the user was warned that the payments by locks `txids` to
+ * that person may still go through (`EarlierState` `warn`), whatever they
+ * choose then. Not of one refused or answered; it asks no network.
+ */
+export function earlierWarned(walletId: string, to: string, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
+  return invoke<null>("earlier_warned", { walletId, to, payee, txids });
+}
+
+/**
  * Keeps whether the user says that the payment by lock `txid` arrived,
  * once it is proved used with no sign of its arrival. Sends and settles
  * nothing; a later answer corrects it.
@@ -6220,6 +6229,7 @@ export type CommandArgs = {
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
   shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
   earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
+  earlier_warned: { walletId: string; to: string; payee: ShieldPayee | null; txids: Array<string> };
   answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
@@ -6880,6 +6890,7 @@ export type CommandResults = {
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
   earlier_payments: Array<EarlierPayment>;
+  earlier_warned: null;
   answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
   shield_mixed_quote: MixedShieldQuote;
@@ -7542,6 +7553,7 @@ export const COMMANDS: Record<CommandName, string> = {
   shield_payment_quote: "identity",
   shield_payment: "identity",
   earlier_payments: "identity",
+  earlier_warned: "identity",
   answer_earlier_payment: "identity",
   shield_from_core: "identity",
   shield_mixed_quote: "identity",

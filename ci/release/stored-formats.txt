@@ -54,6 +54,9 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 - rust/crates/dw-engine/src/contact_coverage.rs VERSION
 # A record with another version reads as unverified until it is fetched again
 - rust/crates/dw-engine/src/platform/reverify.rs DIGEST_VERSION
+# Not listed below, as they have no version and no type: the marks of payments to Shielded addresses, beside the settings of
+# app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:). An older app doesn't read one that it doesn't know, and
+# leaves it. A newer one reads records without it as they are
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder

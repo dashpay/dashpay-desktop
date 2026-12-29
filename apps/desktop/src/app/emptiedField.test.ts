@@ -177,10 +177,10 @@ describe("the fields", () => {
     expect(secret.filter((i) => !emptied(i) && !i.tag.includes(HANDED)).map((i) => i.f)).toEqual([]);
   });
 
-  // A plain field belongs on this list when what is typed or pasted into it may be a recovery phrase, a key, a seed or a
-  // PSBT, or a link that may hold a key. A field for an amount, an address, a name or a search does not.
+  // A plain field belongs on this list when what is typed or pasted into it may be a recovery phrase, a key (a wallet's
+  // extended public key too), a seed or a PSBT, or a link that may hold a key. A field for an amount, an address, a name or a search does not.
   it("so is every plain field that takes a phrase, a key or a link that may hold one", () => {
-    const ids = ["`${testId}-input`", '"settings-keys-text"', '"mn-import-keys-input"', '"claim-paste-field"', '"open-uri-input"', '"console-line"', '"psbt-paste"', '"walletconnect-uri"', '"connect-app-input"', '"add-contact-paste"'];
+    const ids = ["`${testId}-input`", '"settings-keys-text"', '"mn-import-keys-input"', '"claim-paste-field"', '"open-uri-input"', '"console-line"', '"psbt-paste"', '"walletconnect-uri"', '"connect-app-input"', '"add-contact-paste"', '"settings-watch-only-xpub"'];
     for (const id of ids) {
       const found = inputs.filter(({ tag }) => tag.includes(`data-testid=${id.startsWith("`") ? `{${id}}` : id}`));
       expect(found.length, id).toBe(1);

@@ -1038,9 +1038,9 @@ pub enum ShieldedError {
     /// it arrived: the user says whether it did (`answer_earlier_payment`).
     #[error("whether the earlier payment {txid} to them arrived is not known")]
     EarlierUnconfirmed { txid: String },
-    /// The user said that it did not arrive, or was warned of it, and it did.
-    /// Refused until they were shown that (`answer_earlier_payment`), or a
-    /// review no longer names it.
+    /// The user was told that it may still go through or isn't confirmed, or
+    /// said that it did not arrive, and it did.
+    /// Refused until they were shown that (`answer_earlier_payment`).
     #[error("the earlier payment {txid} to them arrived")]
     EarlierArrived { txid: String },
     /// Platform or the pool gave no proved answer about it in time. `txid` is

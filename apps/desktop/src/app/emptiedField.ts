@@ -79,7 +79,10 @@ export function useEmptied<E extends Field>(value?: string, also?: RefObject<E |
       if (!field) return;
       watchLock();
       const known = new WeakRef<Field>(field);
-      for (const ref of away) if (ref.deref() === field) away.delete(ref);
+      for (const ref of away) {
+        const other = ref.deref();
+        if (!other || other === field) away.delete(ref);
+      }
       held.current.field = field;
       // Another element than the one emptied: it was drawn with its text.
       if (held.current.left?.field.deref() !== field) Object.assign(held.current, { left: null, scroll: 0 });

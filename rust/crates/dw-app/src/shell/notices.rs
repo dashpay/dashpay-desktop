@@ -286,21 +286,24 @@ async fn read_waiting<R: Runtime>(app: &AppHandle<R>) {
         ) else {
             continue;
         };
-        // Read at the post: a lock that came meanwhile hides the amount too.
-        let locked = !matches!(
-            session.vault().status().state,
-            dw_vault::LockState::Unlocked
-                | dw_vault::LockState::UnlockedMixingOnly
-                | dw_vault::LockState::Unencrypted
-                | dw_vault::LockState::NoKeys
-        );
-        let discreet = locked || DISCREET.load(Ordering::Relaxed);
-        let Some((title, txid)) = payment_text(&due, &batch.network, discreet, &texts) else {
+        let Some((unnamed, txid)) = payment_text(&due, &batch.network, true, &texts) else {
             continue;
         };
         let target = OpenTarget::Transaction {
             wallet_id: batch.wallet_id.clone(),
             txid: txid.to_owned(),
+        };
+        let (session, texts, network) = (session.clone(), texts.clone(), batch.network.clone());
+        let title = move || {
+            let locked = !matches!(
+                session.vault().status().state,
+                dw_vault::LockState::Unlocked
+                    | dw_vault::LockState::UnlockedMixingOnly
+                    | dw_vault::LockState::Unencrypted
+                    | dw_vault::LockState::NoKeys
+            );
+            let discreet = locked || DISCREET.load(Ordering::Relaxed);
+            payment_text(&due, &network, discreet, &texts).map_or(unnamed, |(title, _)| title)
         };
         post(state.shell.device(), title, target).await;
     }
@@ -411,7 +414,7 @@ pub(crate) fn observe<R: Runtime>(app: &AppHandle<R>, event: &AppEvent, backgrou
                         wallet_id: wallet_id.clone(),
                         contact,
                     };
-                    post(state.shell.device(), text, target).await;
+                    post(state.shell.device(), move || text, target).await;
                 }
             });
         }
@@ -501,14 +504,19 @@ fn isolated(who: &str, sentence: &str) -> String {
 }
 
 /// Posts `title`, unless the app is back in front without a `Resumed` (iOS
-/// after Control Center): the toast and the bell say it then.
-async fn post(device: std::sync::Arc<dyn NativeDevice>, title: String, target: OpenTarget) {
+/// after Control Center): the toast and the bell say it then. `title` is asked
+/// last, right before the system is.
+async fn post(
+    device: std::sync::Arc<dyn NativeDevice>,
+    title: impl FnOnce() -> String + Send + 'static,
+    target: OpenTarget,
+) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
         if device.foreground() {
             return;
         }
         // The text is the title: a collapsed notification shows only that, under the app's name.
-        if let Err(e) = device.notify(&title, "", Some(&target)) {
+        if let Err(e) = device.notify(&title(), "", Some(&target)) {
             eprintln!("dw-notices: not shown: {e:?}");
         }
     })
@@ -738,5 +746,50 @@ mod tests {
         assert!(announced(&event(EventKindName::RequestAccepted)));
         assert!(!announced(&event(EventKindName::ContactEstablished)));
         assert!(!announced(&event(EventKindName::PaymentReceived)));
+    }
+
+    #[test]
+    fn a_payments_text_is_the_one_for_the_moment_it_is_posted() {
+        use std::sync::Arc;
+
+        /// A phone that locks before the post.
+        #[derive(Default)]
+        struct Phone {
+            locked: Arc<AtomicBool>,
+            posted: Mutex<Vec<String>>,
+        }
+        impl NativeDevice for Phone {
+            fn info(&self) -> crate::shell::device::DeviceInfo {
+                unreachable!()
+            }
+            fn foreground(&self) -> bool {
+                self.locked.store(true, Ordering::SeqCst);
+                false
+            }
+            fn notify(
+                &self,
+                title: &str,
+                _body: &str,
+                _target: Option<&OpenTarget>,
+            ) -> crate::shell::device::DeviceResult<()> {
+                self.posted.lock().unwrap().push(title.to_owned());
+                Ok(())
+            }
+        }
+
+        let phone = Arc::new(Phone::default());
+        let locked = phone.locked.clone();
+        let title = move || {
+            let paid = notice("a", 150_000_000, TxType::RecvWithAddress, false);
+            let discreet = locked.load(Ordering::SeqCst);
+            let text = payment_text(std::slice::from_ref(&paid), "testnet", discreet, &texts());
+            text.unwrap().0
+        };
+        let target = OpenTarget::Transaction {
+            wallet_id: "w".into(),
+            txid: "a".into(),
+        };
+        tauri::async_runtime::block_on(post(phone.clone(), title, target));
+        assert_eq!(*phone.posted.lock().unwrap(), ["Paiement reçu"]);
     }
 }

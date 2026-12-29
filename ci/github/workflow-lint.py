@@ -24,7 +24,7 @@
    builds a release tag's run would wait behind; it is in no environment and, like a job in one, uses no action but
    checkout and the artifact actions and runs no build or package tool.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally. It is the only form for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. It is the only form for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -59,7 +59,7 @@ except ImportError:  # pragma: no cover
 
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}$")
 DOCKER = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
-TESTFLIGHT_WORKFLOWS = ("ios-testflight.yml", "ios-testflight-testers.yml")
+TESTFLIGHT_WORKFLOWS = ("ios-testflight.yml", "ios-testflight-again.yml", "ios-testflight-testers.yml")
 RELEASE_WORKFLOWS = ("release.yml", "release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml",
                      *TESTFLIGHT_WORKFLOWS)
 CACHE_ACTIONS = ("actions/cache", "actions/cache/restore", "actions/cache/save")
@@ -79,7 +79,8 @@ BUILD_TOOLS = re.compile(
     r"pip3?|apt-get|apt|brew|dpkg|flatpak-builder)(?=$|[\s;&|)`])",
     re.MULTILINE,
 )
-HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d)|windows-(?:latest|\d{4}))$")
+HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d(?:-intel)?)|windows-(?:latest|\d{4}))$")
+HOSTED_CHOICE = re.compile(r"^\$\{\{ inputs\.\w+ == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
 HOSTED_MATRIX = re.compile(r"^\$\{\{ fromJSON\('(\{[^']*\})'\)\[matrix\.\w+\] \}\}$")
 RELEASE_WRITES = ("contents", "id-token", "attestations", "packages")
 HOSTED_DEFAULT = r"'ubuntu-\d\d\.\d\d'"
@@ -370,6 +371,11 @@ def hosted_matrix(runner: str) -> bool:
     return bool(m) and all(HOSTED.match(str(v)) for v in json.loads(m[1]).values())
 
 
+def hosted_choice(runner: str) -> bool:
+    m = HOSTED_CHOICE.match(runner)
+    return bool(m) and all(HOSTED.match(label) for label in m.groups())
+
+
 def release_writes(perms) -> bool:
     if isinstance(perms, dict):
         return any(str(perms.get(k)).strip() == "write" for k in RELEASE_WRITES)
@@ -410,7 +416,7 @@ def runner_breaks(rel: pathlib.PurePath, doc, release: bool) -> list[str]:
         where = f"{rel}: jobs.{name}.runs-on"
         keyed = "environment" in job or release_writes(job.get("permissions", doc.get("permissions")))
         if release or keyed or SECRETS.search(yaml.safe_dump([doc.get("env"), job])):
-            if not HOSTED.match(runner):
+            if not (HOSTED.match(runner) or hosted_choice(runner)):
                 errors.append(f"{where}: {runner}: a release job, or one with an environment, a secret or a release write "
                               "permission, names its GitHub-hosted runner literally")
         elif not (HOSTED.match(runner) or hosted_matrix(runner) or build_runner(runner, doc)

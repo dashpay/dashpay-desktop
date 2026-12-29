@@ -103,6 +103,8 @@ export interface Backend {
   /** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one, oldest
    * first. Its `warn` ones are named in the new payment's `acceptEarlier` once the user was warned. */
   earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<EarlierPayment[]>;
+  /** Notes that the user was warned of the payments `txids` to that person, whatever they choose then. */
+  earlierWarned(walletId: string, to: string, payee: ShieldPayee | null, txids: string[]): Promise<null>;
   /** Keeps whether the user says the payment `txid` arrived; `shown`: it is shown to have, whatever was answered. */
   answerEarlierPayment(walletId: string, txid: string, arrived: boolean): Promise<PaymentArrival>;
   shieldFromCore(walletId: string, amount: FundAmount, grant: string, progressId?: number): Promise<ShieldOutcome>;

@@ -10,6 +10,7 @@ import { downloadFailureText, importAfterQuestion } from "../../app/downloadAnsw
 import { phraseNotBackedUp, usePhraseBackups } from "../../app/phraseBackup";
 import { ui, useUi } from "../../app/ui";
 import { usePhraseOnly } from "../../app/useDeviceUnlock";
+import { useEmptied } from "../../app/emptiedField";
 import { ActionOnPhone, CompactOnly, RegularOnly, SwitchRow } from "../../components/adaptive";
 import { AmountText, Chip, DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
@@ -484,6 +485,7 @@ function WatchOnlySheet({ onClose }: { onClose: (message?: string) => void }) {
   const [model] = useState(() => new WatchOnlyModel(backend));
   useModel(model);
   const [xpub, setXpub] = useState("");
+  const xpubField = useEmptied<HTMLInputElement>(xpub);
   const [name, setName] = useState("");
   const id = useId();
   useEffect(() => {
@@ -505,7 +507,7 @@ function WatchOnlySheet({ onClose }: { onClose: (message?: string) => void }) {
       >
         <div className="form-field">
           <label htmlFor={`${id}-xpub`}>{t("settings.wallets.watchOnlyField")}</label>
-          <input id={`${id}-xpub`} className="mono" data-testid="settings-watch-only-xpub" data-autofocus autoComplete="off" spellCheck={false} value={xpub} onChange={(e) => setXpub(e.target.value)} />
+          <input ref={xpubField} id={`${id}-xpub`} className="mono" data-testid="settings-watch-only-xpub" data-autofocus autoComplete="off" spellCheck={false} value={xpub} onChange={(e) => setXpub(e.target.value)} />
         </div>
         <div className="form-field">
           <label htmlFor={`${id}-name`}>{t("settings.wallets.watchOnlyName")}</label>
