@@ -150,7 +150,7 @@ test("while another two-step payment is open, both do not pay together: its Dash
   await page.goto(fixtureUrl("two-step-moving", "light"));
   await page.getByTestId("hero").waitFor();
   await dashWalletHolds(page, 100_000_000);
-  await sendTo(page, PAYEE, "2", null);
+  await sendTo(page, "yTsGq4wV8WySdQTYgGqmiUKMxb8RBr6wc6", "2", null);
   await expect(page.getByTestId("pay-problem")).toHaveText("Another payment is pending. Wait for it to finish or cancel it first.");
   await expect(review(page)).toBeDisabled();
   await page.getByTestId("pay-amount").fill("0.5");

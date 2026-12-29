@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { earlierPayment, kindFrom, lostRecipient, mayStandInTheWay, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, type Published } from "./tips";
+import { earlierPayment, kindFrom, lostRecipient, mayStandInTheWay, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, verifyTip, type Published } from "./tips";
 
 const all: Published = { core: "yCore", platform: "tdash1platform", shielded: "tdash1zshielded" };
 const none: Published = { core: null, platform: null, shielded: null };
@@ -146,5 +146,36 @@ describe("what holds a payment to a username beside the engine's own check", () 
     expect(mayStandInTheWay(status({ recipient: "tdash1zbob" }), to, { identity: "alice" })).toBe(false);
     expect(mayStandInTheWay(status({ recipient: to, used: true, said: { arrived: false, at: 1 } }), to)).toBe(false);
     expect(mayStandInTheWay({ pendingShields: [lock] }, to)).toBe(false);
+  });
+});
+
+describe("a username's address the wallet chose, as the payment to it is authorized", () => {
+  const shielded = "tdash1z" + "p".repeat(76);
+  const tip = { walletId: "w", identity: "mallory", username: "mallory", kind: "core" as const, address: "yDash", chosen: true };
+  const status = { active: true, held: "0", unresolvedSpends: [], unrecordedSpends: [], pendingShields: [] };
+  const api = (over: { published?: string | null; status?: () => Promise<unknown>; earlier?: () => Promise<unknown> } = {}) => ({
+    dashpayTipAddresses: async () => ({ revision: "1", core: "yDash", platform: null, shielded: over.published === undefined ? shielded : over.published }) as never,
+    shieldedStatus: (over.status ?? (async () => status)) as never,
+    earlierPayments: (over.earlier ?? (async () => [])) as never,
+  });
+
+  it("is paid only while no payment to them from either balance is open, or where Shielded isn't used", async () => {
+    await expect(verifyTip(api(), "w", tip, "yDash")).resolves.toBeUndefined();
+    await expect(verifyTip(api({ published: null, status: () => Promise.reject(new Error("offline")) }), "w", tip, "yDash")).resolves.toBeUndefined();
+    await expect(verifyTip(api({ status: async () => ({ ...status, active: false }) }), "w", tip, "yDash")).resolves.toBeUndefined();
+    const open = { txid: "c0", duffs: 1, proved: true, consumptionUnknown: true, recipientUser: { identity: "mallory" } };
+    for (const over of [
+      { earlier: async () => [{ txid: "c0", duffs: 1, state: "warn" }] },
+      { status: async () => ({ ...status, held: "1" }) },
+      { status: async () => ({ ...status, pendingShields: [open] }) },
+    ]) await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+  });
+
+  it("is not paid while that can't be read; one the user picked is not held", async () => {
+    const offline = () => Promise.reject(new Error("offline"));
+    for (const over of [{ earlier: offline }, { status: offline }]) {
+      await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+      await expect(verifyTip(api(over), "w", { ...tip, chosen: false }, "yDash")).resolves.toBeUndefined();
+    }
   });
 });

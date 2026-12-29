@@ -480,7 +480,8 @@ export function useSendRoutes(walletId: string, watchMs?: number) {
     queryFn: () => b.sendRoutes(walletId),
     retry: false,
     // Moving, or open with step 2 armed: the engine's automatic step 2 sends no event of its own.
-    refetchInterval: (q) => watchMs ?? (q.state.data?.some((r) => r.state.kind === "moving" || (r.state.kind === "ready" && r.auto.kind === "armed")) ? SEND_ROUTE_POLL_MS : false),
+    // One that failed is read again: what is open is unknown until then.
+    refetchInterval: (q) => watchMs ?? (q.state.status === "error" || q.state.data?.some((r) => r.state.kind === "moving" || (r.state.kind === "ready" && r.auto.kind === "armed")) ? SEND_ROUTE_POLL_MS : false),
   });
 }
 

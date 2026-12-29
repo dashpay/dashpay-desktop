@@ -8,6 +8,8 @@ export interface TipRecipient {
   username: string | null;
   kind: TipKindName;
   address: string;
+  /** The wallet chose this address of those they publish, not the user. */
+  chosen?: boolean;
 }
 
 export class TipChanged extends Error {}
@@ -17,10 +19,25 @@ export class TipPending extends Error {}
 /** Who a payment to a username pays, as its review says it: the verified username. */
 export const tipName = (tip: Pick<TipRecipient, "identity" | "username">): string => (tip.username ? `@${tip.username}` : shortId(tip.identity));
 
-export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses">>, walletId: string, tip: TipRecipient, address: string) {
+/** Rejects unless `tip` still receives at `address`; where the wallet chose that one though they publish a Shielded
+ * address (`chosen`), also while an earlier payment to them is open or that can't be read (`TipPending`). */
+export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments">>, walletId: string, tip: TipRecipient, address: string) {
   if (!api.dashpayTipAddresses || tip.walletId !== walletId || address !== tip.address) throw new TipChanged();
   const fresh = await api.dashpayTipAddresses(walletId, tip.identity, tip.username).catch(() => null);
   if (fresh?.[tip.kind] !== address) throw new TipChanged();
+  if (tip.chosen && tip.kind !== "shielded" && fresh.shielded && !(await noneOpen(api, walletId, tip, fresh.shielded))) throw new TipPending();
+}
+
+/** No payment to them, from either balance, is open, by a read of its own. */
+async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments">>, walletId: string, tip: TipRecipient, shielded: string): Promise<boolean> {
+  try {
+    const status = await api.shieldedStatus?.(walletId);
+    if (!status?.active) return true;
+    if (earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
+    return (await api.earlierPayments!(walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 type Earlier = Pick<ShieldedStatus, "held" | "unresolvedSpends" | "unrecordedSpends" | "pendingShields">;

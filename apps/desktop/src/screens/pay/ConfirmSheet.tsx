@@ -16,8 +16,8 @@ import { device as host } from "../../app/device";
 import { elementOnScreen, padOnScreen, PinPadView, usePinEntry } from "../../components/PinPad";
 import { PinGone, useBiometricKey } from "../../components/passphrase";
 import { useCompact } from "../../app/layout";
-import { TipChanged, tipName, verifyTip, type TipRecipient } from "../../dashpay/tips";
-import { useQuery } from "@tanstack/react-query";
+import { TipChanged, TipPending, tipName, verifyTip, type TipRecipient } from "../../dashpay/tips";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasCode, isAppError } from "../../api/backend";
 import { refusedWhileLocked } from "../../api/lockGate";
@@ -169,6 +169,7 @@ export function ConfirmSheet({
 }) {
   const t = useT();
   const b = useBackend();
+  const client = useQueryClient();
   const [shortfall, setShortfall] = useState<bigint | null>(null);
   const shown = useDisplay(network);
   const { chain, amountUnit } = shown;
@@ -856,6 +857,10 @@ export function ConfirmSheet({
     // must not say it twice (Sol r1 #2).
     const notSent = (text: string, error?: string, afterMove = moved !== "") => attempt.outcome({ kind: "failed", text: accepted ? `${accepted} ${text}` : text, ...(error && { error }), ...(afterMove && { moved: true }) });
     const endLease = () => lease !== null && void b.endFlow(lease).catch(() => null);
+    const lookAgain = () => {
+      void client.invalidateQueries({ queryKey: keys.shieldedAll });
+      void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+    };
     const paymentChanged = () => {
       const changed = `${t("pay.result.changed")}${movedNote(null, moved)}`;
       attempt.outcome({ kind: "failed", text: accepted ? `${accepted} ${changed}` : changed, review: true, ...(moved && { moved: true }) });
@@ -864,12 +869,14 @@ export function ConfirmSheet({
     if (tip) {
       try {
         await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
-      } catch {
+      } catch (e) {
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
         if (moveGrant) void b.revokeGrant(moveGrant.id).catch(() => null);
         endLease();
-        notSent(t("dashpay.tips.changed"));
-        return;
+        if (!(e instanceof TipPending)) return notSent(t("dashpay.tips.changed"));
+        // The form reads what is open anew, and asks of it.
+        lookAgain();
+        return paymentChanged();
       }
     }
     if (signal && unsigned) {
@@ -927,8 +934,10 @@ export function ConfirmSheet({
         moveCost = fresh.cost;
         moved = funding.moved;
         // They may publish another address by now.
-        if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch(() => {
-          throw new PayFundingRefused(`${t("dashpay.tips.changed")} ${funding.moved}`, true);
+        if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch((e: unknown) => {
+          const pending = e instanceof TipPending;
+          if (pending) lookAgain();
+          throw new PayFundingRefused(`${t(pending ? "pay.result.changed" : "dashpay.tips.changed")} ${funding.moved}`, true);
         });
         const kept = fundedPromise(confirmed, fresh.estimate, funding.cost);
         if (!kept) throw new PayFundingRefused(t("pay.confirm.fundedAgain"));
