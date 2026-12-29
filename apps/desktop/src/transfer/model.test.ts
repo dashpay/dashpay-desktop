@@ -297,6 +297,16 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.problem).toBe("Mixing could not start");
   });
 
+  it("does not leave a closed sheet on an unavailable fallback", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.close();
+    t.leaveMixing({ ...POOLS, shielded: null, platform: null });
+    expect(t.shown).toBe(false);
+    expect([t.from, t.to, t.route]).toEqual(["core", "core", null]);
+  });
+
   it("lists Mixing only when the destination is available", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");

@@ -156,7 +156,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
 export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }): boolean | undefined {
   if (phone && !asked) return false;
   if (read.data) return read.data.enabled;
-  return read.isError ? false : undefined;
+  return undefined;
 }
 
 /** An amount in the display unit to the duff, masked in discreet mode. */

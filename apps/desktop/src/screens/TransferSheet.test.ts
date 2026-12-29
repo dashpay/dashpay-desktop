@@ -187,7 +187,7 @@ describe("Transfer CoinJoin destination availability", () => {
     ["enabled", false, true, settings, false, true],
     ["disabled", false, true, { ...settings, enabled: false }, false, false],
     ["pending", false, true, undefined, false, undefined],
-    ["failed without cached data", false, true, undefined, true, false],
+    ["failed without cached data", false, true, undefined, true, undefined],
     ["failed with cached enabled data", false, true, settings, true, true],
   ] as const)("handles %s settings", (_name, phone, asked, data, isError, expected) => {
     expect(transferToMixing(phone, asked, { data, isError })).toBe(expected);

@@ -208,8 +208,8 @@ export interface Pools {
   mixed?: { duffs: number; movable: number; held: number; mixing: boolean };
   /** The Mixing balance (not fully mixed yet): a destination only, never a source. */
   mixing?: { duffs: number };
-  /** True only when CoinJoin settings are enabled and the phone has asked for it; false while unavailable,
-   * including a settings error or a phone that never asked. Undefined while the settings read is pending. */
+  /** True only when CoinJoin settings are enabled and the phone has asked for it. False means the setting
+   * was read as off or the phone never asked. Undefined means the setting is not known yet. */
   toMixing?: boolean;
   /** `null`: this dw-app has no Shielded commands; `undefined`: still being read. `duffs` is `null`
    * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). */
@@ -1015,13 +1015,19 @@ export class TransferModel extends Model {
    * form, while a closed sheet only forgets the destination and never opens itself. */
   leaveMixing(pools: Pools) {
     if (this.to !== "mixing" || this.flows.mix.busy) return;
-    const to = defaultEnd("core", pools);
-    if (this.open) {
-      this.select("core", to);
+    const fallback = defaultRoute(pools);
+    if (this.open && fallback !== undefined && fallback !== null) {
+      this.select(ROUTES[fallback].from, ROUTES[fallback].to);
       return;
     }
-    this.from = "core";
-    this.to = to;
+    if (this.open) this.close();
+    if (fallback !== undefined && fallback !== null) {
+      this.from = ROUTES[fallback].from;
+      this.to = ROUTES[fallback].to;
+    } else {
+      this.from = "core";
+      this.to = "core";
+    }
     this.picking = null;
     this.includeMixed = false;
     this.awaitingDefault = false;
