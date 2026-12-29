@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { fixtureUrl, trackPageErrors } from "./helpers";
 import { codesOf, pageHas, TYPE } from "./pageText";
@@ -42,7 +42,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
 ];
 
 for (const { name, scenario = "funded", text, field, open } of FIELDS)
-  test(`${name}: the field is emptied when the app locks, and nothing is said or sent`, async ({ page, browserName }) => {
+  test(`${name}: the field is emptied when the app locks`, async ({ page, browserName }) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl(scenario, "light"));
     await page.getByTestId("sidebar-home").waitFor();
@@ -59,6 +59,7 @@ for (const { name, scenario = "funded", text, field, open } of FIELDS)
     if (browserName === "chromium") expect(await pageHas(page, text), "the text in the page").toBe(false);
     const sent = (await page.evaluate((from) => window.__dwFixture!.calls.slice(from), asked)).filter((c) => /mnemonic|import|psbt|console|identity|invitation|link/i.test(c));
     expect(sent).toEqual([]);
+    await expect(page.locator('[data-testid="toast"], [data-testid="toast-alert"]')).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
@@ -78,6 +79,9 @@ test("Forgot passphrase keeps what is typed while the app is locked, and empties
   expect(await gone.evaluate((el) => (el as HTMLTextAreaElement).value)).toBe("");
   if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
 });
+
+/** Whether the person is in the field: the keys land there, and a phone shows its keyboard. */
+const inField = (at: Locator) => at.evaluate((el) => document.activeElement === el);
 
 const PAGES = [["the PSBT", "psbt", "psbt-paste"], ["the console's line", "console", "console-line"]] as const;
 
@@ -99,7 +103,7 @@ for (const [name, tab, field] of PAGES) {
       at.evaluate((el) => {
         const f = el as HTMLInputElement;
         const form = f.closest("form")!;
-        return { value: f.value, scrolled: f.scrollTop, from: f.selectionStart, to: f.selectionEnd, invalid: f.getAttribute("aria-invalid"), says: form.innerText, buttons: [...form.querySelectorAll("button")].map((b) => b.disabled) };
+        return { value: f.value, scrolled: f.scrollTop, invalid: f.getAttribute("aria-invalid"), says: form.innerText, buttons: [...form.querySelectorAll("button")].map((b) => b.disabled) };
       });
     const before = await look();
     await page.getByTestId("sidebar-activity").click();
@@ -118,7 +122,9 @@ for (const [name, tab, field] of PAGES) {
     await command(page, { kind: "tools", tab });
     await expect(at).toBeVisible();
     expect(await look()).toEqual(before);
+    expect(await inField(at)).toBe(false);
     await at.focus();
+    expect(await at.evaluate((el) => [(el as HTMLInputElement).selectionStart, (el as HTMLInputElement).selectionEnd])).toEqual([5, 5]);
     await page.keyboard.type("-");
     await expect(at).toHaveValue(text.replace("half ", "half -"));
     const shown = await page.evaluate(() => (window as unknown as { __shown: string[] }).__shown);

@@ -14,18 +14,36 @@ describe("useEmptied", () => {
   const own = { current: null as HTMLInputElement | null };
   let render: (value: string | undefined) => Promise<void>;
   let unmount: () => Promise<void>;
-  const field = (value: string) =>
-    {
-    const heard = new Set<() => void>();
-    const el = { value, defaultValue: value, selectionStart: 2, selectionEnd: 4, selectionDirection: "backward", scrollTop: 0, setSelectionRange: vi.fn(), addEventListener: (_: string, f: () => void) => heard.add(f), removeEventListener: (_: string, f: () => void) => heard.delete(f), scrollTo: (top: number) => ((el.scrollTop = top), heard.forEach((f) => f())) };
-    return el as unknown as HTMLInputElement;
+  const caret = vi.fn();
+  const doc = { activeElement: null as unknown, getSelection: () => ({ removeAllRanges: caret }) };
+  type Fake = HTMLInputElement & { fire: (type: string) => void; scrollTo: (top: number) => void };
+  const field = (value: string) => {
+    const heard = new Map<string, Map<() => void, boolean>>();
+    const of = (type: string) => heard.get(type) ?? heard.set(type, new Map()).get(type)!;
+    const el = {
+      value,
+      defaultValue: value,
+      selectionStart: 2,
+      selectionEnd: 4,
+      selectionDirection: "backward",
+      scrollTop: 0,
+      ownerDocument: doc,
+      setSelectionRange: vi.fn(),
+      addEventListener: (type: string, f: () => void, { once = false } = {}) => of(type).set(f, once),
+      removeEventListener: (type: string, f: () => void) => of(type).delete(f),
+      fire: (type: string) => [...of(type)].forEach(([f, once]) => (once && of(type).delete(f), f())),
+      scrollTo: (top: number) => ((el.scrollTop = top), el.fire("scroll")),
+    };
+    return el as unknown as Fake;
   };
 
   beforeEach(() => {
     vi.stubGlobal("window", { HTMLIFrameElement: class {} });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    const doc = { addEventListener: noop, removeEventListener: noop };
-    const root = createRoot({ nodeType: 1, tagName: "DIV", textContent: "", ownerDocument: doc, addEventListener: noop, removeEventListener: noop } as unknown as HTMLElement);
+    doc.activeElement = null;
+    caret.mockClear();
+    const page = { addEventListener: noop, removeEventListener: noop };
+    const root = createRoot({ nodeType: 1, tagName: "DIV", textContent: "", ownerDocument: page, addEventListener: noop, removeEventListener: noop } as unknown as HTMLElement);
     const View = ({ value }: { value: string | undefined }) => {
       ref = useEmptied<HTMLInputElement>(value, own);
       return null;
@@ -47,18 +65,53 @@ describe("useEmptied", () => {
     expect([el.value, el.defaultValue, own.current]).toEqual(["", "", null]);
   });
 
-  it("shows the text again, with the cursor where it was, once a hidden page is back", async () => {
+  it("shows the text again once a hidden page is back, and the cursor where it was once the person enters the field", async () => {
     await render("typed text");
     const el = field("typed text");
     const leave = ref(el) as () => void;
-    (el as unknown as { scrollTo: (top: number) => void }).scrollTo(7);
+    el.scrollTo(7);
     // Out of the document before its ref goes: it says 0 then.
     el.scrollTop = 0;
     leave();
-    ref(el);
+    const again = ref(el) as () => void;
     await render("typed text");
     expect([el.value, el.scrollTop]).toEqual(["typed text", 7]);
+    expect(el.setSelectionRange).not.toHaveBeenCalled();
+    // Left again before anyone entered it: the same cursor still.
+    Object.assign(el, { selectionStart: 10, selectionEnd: 10 });
+    again();
+    ref(el);
+    await render("typed text");
+    el.fire("focus");
     expect(el.setSelectionRange).toHaveBeenCalledExactlyOnceWith(2, 4, "backward");
+    el.fire("focus");
+    expect(el.setSelectionRange).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the cursor of a text that was filled in meanwhile, and of another field drawn in its place", async () => {
+    await render("typed text");
+    const el = field("typed text");
+    (ref(el) as () => void)();
+    ref(el);
+    await render("typed text");
+    el.value = "pasted";
+    el.fire("focus");
+    expect(el.setSelectionRange).not.toHaveBeenCalled();
+    (ref(el) as () => void)();
+    const other = field("t");
+    ref(other);
+    await render("t");
+    other.fire("focus");
+    expect(other.setSelectionRange).not.toHaveBeenCalled();
+  });
+
+  it("leaves no caret in a field that goes while the person is in it", async () => {
+    await render("typed text");
+    const el = field("typed text");
+    const leave = ref(el) as () => void;
+    doc.activeElement = el;
+    leave();
+    expect(caret).toHaveBeenCalledOnce();
   });
 
   it("the lock empties a hidden page's field, not one back on the page", async () => {

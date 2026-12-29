@@ -6,8 +6,16 @@ import { useCallback, useLayoutEffect, useRef, type RefCallback, type RefObject 
 import { subscribeWalletGate, walletGateClosed } from "../api/lockGate";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
+type Cursor = Pick<Field, "selectionStart" | "selectionEnd" | "selectionDirection">;
 /** How a field stood as it was emptied, without its text. */
-type Left = Pick<Field, "selectionStart" | "selectionEnd" | "selectionDirection"> & { markup: boolean };
+interface Left {
+  field: WeakRef<Field>;
+  cursor: Cursor;
+  scroll: number;
+  markup: boolean;
+}
+
+const cursorOf = ({ selectionStart, selectionEnd, selectionDirection }: Field): Cursor => ({ selectionStart, selectionEnd, selectionDirection });
 
 const empty = (field: Field) => {
   field.value = "";
@@ -32,19 +40,35 @@ function watchLock() {
   });
 }
 
+/** Puts `cursor` back as the person enters `field`, unless its text changed since. Not before: on some systems setting it
+ * takes the focus, and a phone's keyboard comes with that. Returns what drops it, with the cursor if it still waits. */
+function cursorOnEntry(field: Field, cursor: Cursor): () => Cursor | null {
+  const { length } = field.value;
+  let waits = true;
+  const enter = () => {
+    waits = false;
+    if (field.value.length === length) field.setSelectionRange(cursor.selectionStart, cursor.selectionEnd, cursor.selectionDirection ?? undefined);
+  };
+  field.addEventListener("focus", enter, { once: true });
+  return () => {
+    field.removeEventListener("focus", enter);
+    return waits && field.value.length === length ? cursor : null;
+  };
+}
+
 /** The ref of a field that shows `value` (none: it holds its own text). `also` is a ref the view itself uses. */
 export function useEmptied<E extends Field>(value?: string, also?: RefObject<E | null>): RefCallback<E> {
-  const held = useRef<{ field: E | null; left: Left | null; scroll: number }>({ field: null, left: null, scroll: 0 });
+  const held = useRef<{ field: E | null; left: Left | null; scroll: number; cursor: (() => Cursor | null) | null }>({ field: null, left: null, scroll: 0, cursor: null });
   // A hidden page's layout effects run again as it shows, after its refs and before it is drawn.
   useLayoutEffect(() => {
-    const { field, left, scroll } = held.current;
+    const { field, left } = held.current;
     if (!field || !left) return;
     held.current.left = null;
-    if (value === undefined) return;
+    if (!value) return;
     if (left.markup) field.defaultValue = value;
     field.value = value;
-    if (left.selectionStart !== null) field.setSelectionRange(left.selectionStart, left.selectionEnd, left.selectionDirection ?? undefined);
-    field.scrollTop = scroll;
+    if (left.cursor.selectionStart !== null) held.current.cursor = cursorOnEntry(field, left.cursor);
+    field.scrollTop = left.scroll;
   });
   return useCallback(
     (field: E | null) => {
@@ -53,17 +77,22 @@ export function useEmptied<E extends Field>(value?: string, also?: RefObject<E |
       const known = new WeakRef<Field>(field);
       for (const ref of away) if (ref.deref() === field) away.delete(ref);
       held.current.field = field;
+      // Another element than the one emptied: it was drawn with its text.
+      if (held.current.left?.field.deref() !== field) Object.assign(held.current, { left: null, scroll: 0 });
       if (also) also.current = field;
       // A field already out of the document says 0.
       const scrolled = () => void (held.current.scroll = field.scrollTop);
       field.addEventListener("scroll", scrolled, { passive: true });
       return () => {
         field.removeEventListener("scroll", scrolled);
-        const { selectionStart, selectionEnd, selectionDirection } = field;
-        held.current.field = null;
-        held.current.left = { selectionStart, selectionEnd, selectionDirection, markup: field.defaultValue !== "" };
+        const cursor = held.current.cursor?.() ?? cursorOf(field);
+        const { scroll } = held.current;
+        Object.assign(held.current, { field: null, cursor: null, left: { field: known, cursor, scroll, markup: field.defaultValue !== "" } });
         if (also) also.current = null;
+        const entered = field.ownerDocument.activeElement === field;
         empty(field);
+        // Emptying puts a caret in it, and one in nodes that go aborts WebKitGTK's web process (components/sheet.tsx).
+        if (entered) field.ownerDocument.getSelection()?.removeAllRanges();
         away.add(known);
       };
     },
