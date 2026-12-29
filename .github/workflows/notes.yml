@@ -1,5 +1,5 @@
 # The release notes (docs/release/*-notes.md) that a pull request changes: their size, how a stable release shows them and
-# the layout of the page (ci/github/release-notes-test.sh). Most fixes add a line there. The release scripts' own tests take
+# the layout of the page (ci/github/release-notes-test.sh), and what TestFlight's testers read of them. Most fixes add a line there. The release scripts' own tests take
 # minutes on a hosted runner and run in release.yml, which runs this script with them.
 name: Release notes
 
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: notes-${{ github.ref }}
+  group: notes-${{ github.ref }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -27,3 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - run: ci/github/release-notes-test.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: What TestFlight's testers read of the notes
+        run: python3 -I ci/github/ios-testflight-test.py Notes
