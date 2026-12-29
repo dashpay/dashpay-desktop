@@ -532,7 +532,7 @@ function MerchantRow({ net, row, query = "", wallet, catalog, selected, onOpen, 
   const works = !m && row.gift && country !== "US" ? countryName(cardCountry(row.gift, merchantProviders(row.gift)[0], country)) : null;
   const currency = row.gift && row.gift.currency !== SUPPORTED_COUNTRIES.find((c) => c.code === country)?.currency ? row.gift.currency : null;
   // Found by another store its card pays at: that store says why it is listed.
-  const paysAt = row.gift ? storesSearched(row.gift, query) : [];
+  const paysAt = row.gift ? storesSearched(row.gift, query, row.name) : [];
   const line = paysAt.length > 0 ? t("explore.merchant.cardPaysAt", { stores: new Intl.ListFormat(t.language.tag, { type: "conjunction" }).format(paysAt) }) : !m || m.kind === "online" ? [t("explore.merchant.online"), works, currency].filter(Boolean).join(" · ") : nearestLine(m);
   return (
     <li className={row.gift ? "explore-row-item has-star" : "explore-row-item"} data-favorite-key={row.gift?.key}>
