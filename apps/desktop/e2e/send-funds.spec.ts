@@ -210,6 +210,81 @@ test("a payment with a note cut short after its Dash moved: sent again without t
   expect(await made(page, MOVES)).toEqual(["unshield_to_core", "draft_broadcast"]);
 });
 
+const steps = (page: Page) => page.getByTestId("pay-sending-steps").getByRole("listitem").evaluateAll((all) => all.map((li) => `${(li as HTMLElement).dataset.step} ${(li as HTMLElement).dataset.state}`));
+
+for (const [who, dash, duffs] of [["Shielded alone", "0.5", 0], ["both balances", "2", 100_000_000]] as const)
+  test(`a payment signed here shows its steps while the Dash moves, and ends with them: ${who}`, async ({ page }) => {
+    await sendTo(page, PAYEE, dash, duffs);
+    if (duffs === 0) {
+      await openPaySection(page, "pay-add-note");
+      await page.getByTestId("pay-message").fill("Rent");
+    }
+    await review(page).and(page.locator(":enabled")).click();
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("unshield_to_core", "shieldedProof"));
+    await pressSend(page);
+    await expect.poll(() => steps(page)).toEqual(["check done", "prepare current", "arrive upcoming", "send upcoming"]);
+    await release.evaluate((go) => go());
+    await expect.poll(() => steps(page)).toEqual(["check done", "prepare done", "arrive current", "send upcoming"]);
+    const sent = await page.evaluateHandle(() => window.__dwFixture!.hold("draft_broadcast"));
+    await landed(page);
+    await expect.poll(() => steps(page), { timeout: REACHED }).toEqual(["check done", "prepare done", "arrive done", "send current"]);
+    await sent.evaluate((go) => go());
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+    await expect(page.getByTestId("pay-sending-steps")).toHaveCount(0);
+  });
+
+for (const there of [true, false])
+  test(`a payment that takes Dash moved before shows ${there ? "no steps, as that Dash is there" : "only the steps left to it"}`, async ({ page }) => {
+    await sendTo(page, PAYEE, "2", 100_000_000);
+    await review(page).and(page.locator(":enabled")).click();
+    await pressSend(page);
+    await expect.poll(() => made(page, MOVES)).toEqual(["unshield_to_core"]);
+    await lockAndUnlock(page);
+    await page.getByTestId("pay-result").getByRole("button").first().click();
+    await expect(page.getByTestId("pay-sending-steps")).toHaveCount(0);
+    // The change of that move is back in Shielded.
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      const s = f.world.pending.shielded!;
+      Object.assign(s, { balance: "24000000000", refreshUntil: undefined, unseenCredits: undefined });
+      s.unresolved = [];
+      s.activity[0].status = "confirmed";
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    if (there) await landed(page);
+    await sendTo(page, PAYEE, "2", null);
+    await review(page).and(page.locator(":enabled")).click();
+    const sent = await page.evaluateHandle(() => window.__dwFixture!.hold("draft_broadcast"));
+    await pressSend(page);
+    if (!there) {
+      await expect.poll(() => steps(page)).toEqual(["arrive current", "send upcoming"]);
+      await landed(page);
+    }
+    await expect.poll(() => steps(page), { timeout: REACHED }).toEqual(there ? [] : ["arrive done", "send current"]);
+    await sent.evaluate((go) => go());
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
+    expect(await made(page, MOVES)).toEqual(["unshield_to_core", "draft_broadcast"]);
+  });
+
+test("a payment from Shielded in one go, or from the Dash wallet, shows no steps of a move", async ({ page }) => {
+  await sendTo(page, PAYEE, "0.5", 200_000_000);
+  await review(page).click();
+  const start = await page.evaluateHandle(() => window.__dwFixture!.hold("send_route_start"));
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect.poll(() => made(page, MOVES)).toEqual(["send_route_start"]);
+  await expect(page.getByTestId("pay-sending-steps")).toHaveCount(0);
+  await start.evaluate((go) => go());
+  await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sent");
+  await sendTo(page, OTHER, "1.5", 200_000_000);
+  await review(page).click();
+  const broadcast = await page.evaluateHandle(() => window.__dwFixture!.hold("draft_broadcast"));
+  await pressSend(page);
+  await expect.poll(async () => (await made(page, MOVES)).slice(-1)).toEqual(["draft_broadcast"]);
+  await expect(page.getByTestId("pay-sending-steps")).toHaveCount(0);
+  await broadcast.evaluate((go) => go());
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});
+
 test("a balance picked before anyone is entered stays picked for whoever comes", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("hero").waitFor();
