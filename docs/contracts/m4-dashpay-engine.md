@@ -2050,7 +2050,7 @@ pub enum ShieldedError {
     EarlierUnconfirmed { txid: String },
     EarlierArrived { txid: String },
     EarlierUnchecked { txid: String },
-    PaidSince(Box<FinishReview>),
+    PaidSince(Box<super::shielded::FinishReview>),
     PaidSinceUnread { txid: String },
     SpendPending,
     SpendRefused,
@@ -3296,8 +3296,9 @@ pub struct FinishReview {
     pub txid: String,
     pub delivers: Option<u64>,
     pub paid_since: Option<PaidSince>,
-    pub payment_plan: [u8; 32],
+    pub payment_plan: [u8 ; 32],
 }
+impl std::fmt::Debug for FinishReview;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaterPayment {
     pub duffs: Option<u64>,
