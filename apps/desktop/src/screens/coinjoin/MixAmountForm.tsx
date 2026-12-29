@@ -100,6 +100,8 @@ export function MixAmountForm({
   const [explaining, setExplaining] = useState(false);
   const startButton = useRef<HTMLButtonElement>(null);
   const text = flow.text.trim();
+  const mask = shown.masked();
+  const hidden = discreet && flow.text !== "" && flow.maxText === flow.text;
   const most = coreDuffs !== null && coinjoin && settings && limits && !otherMixers.isPending
     ? mixAmountMax(coreDuffs, coinjoin, settings, limits, others)
     : null;
@@ -220,13 +222,14 @@ export function MixAmountForm({
             unit={phone ? (drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name) : undefined}
             data-autofocus
             placeholder={phone && upTo && most !== null && most > 0 ? (discreet ? shown.masked() : fieldAmount(shown, most)) : shown.placeholder}
-            value={flow.text}
+            value={hidden ? mask : flow.text}
             disabled={flow.busy}
             aria-invalid={problem !== null}
             aria-describedby={`${id}-line`}
+            onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
               setMaxProblem(null);
-              flow.setText(next);
+              flow.setText(hidden ? next.split(mask).join("") : next);
             }}
           />
         </label>
@@ -244,7 +247,7 @@ export function MixAmountForm({
           >
             {T.max}
           </DashButton>
-        {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={false} className="ph-amount-sub" testId="mix-amount-fiat" />}
+        {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={hidden} className="ph-amount-sub" testId="mix-amount-fiat" />}
       </div>
       {phone ? (
         <div className="mix-amount-slot">

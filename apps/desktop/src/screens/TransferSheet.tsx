@@ -695,8 +695,10 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const fiat = useFiat();
   const own = t.begunRoute === route;
   const text = own ? flow.text : "";
-  // Pool limits remain masked in discreet mode. The amount field itself is always readable, including Max.
+  // Pool limits remain masked in discreet mode. A Max-filled amount is the source balance, so it stays masked
+  // until the user edits it or reaches the review step.
   const mask = shown.masked();
+  const hidden = discreet && text !== "" && t.maskText[route] === text;
   const amount = useParsed(text, network);
   const blocked = why !== null || flow.running;
   const from = ROUTES[route].from;
@@ -842,15 +844,16 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             unit={drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name}
             data-autofocus
             placeholder={shown.placeholder}
-            value={text}
+            value={hidden ? mask : text}
             disabled={blocked || !own}
             aria-invalid={amountProblem !== null}
             aria-describedby={why ? `${id}-why ${id}-fee` : `${id}-fee`}
+            onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
               if (line.maxing) line.set(null);
               line.clearWholeRefusal();
               t.edited(route);
-              flow.setText(next);
+              flow.setText(hidden ? next.split(mask).join("") : next);
             }}
           />
         </label>
@@ -871,7 +874,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           {T.max}<span className="spinner" aria-hidden="true" style={{ visibility: line.maxing ? "visible" : "hidden" }} />
         </DashButton>
         <CompactOnly>
-          <FiatLine fiat={fiat} duffs={amount ?? 0} hidden={false} className="transfer-fiat ph-amount-sub" testId="transfer-amount-fiat" />
+          <FiatLine fiat={fiat} duffs={amount ?? 0} hidden={hidden} className="transfer-fiat ph-amount-sub" testId="transfer-amount-fiat" />
         </CompactOnly>
       </div>
       {isCoreRoute(route) && (pools.mixed?.movable ?? 0) > 0 && (
@@ -929,6 +932,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   const shown = useDisplay(network);
   const fmt = useTransactionAmount(network);
   const move = useModel(t.flows.move);
+  const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
   const blocked = why !== null || move.running;
   const quote = usePlatformMoveQuote(walletId, !blocked);
@@ -998,7 +1002,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
       <div className="transfer-amount-row ph-amount-row">
         <label className="form-field ph-amount-track">
           {tr("transfer.amountIn", { unit: shown.name })}
-          <input data-testid="transfer-amount" readOnly aria-readonly="true" aria-describedby={`${id}-whole`} value={q ? fieldAmount(shown, creditsToDuffs(moveReviewRows(q).taken)) : movable !== null ? fieldAmount(shown, movable) : ""} />
+          <input data-testid="transfer-amount" readOnly aria-readonly="true" aria-describedby={`${id}-whole`} value={discreet ? shown.masked() : q ? fieldAmount(shown, creditsToDuffs(moveReviewRows(q).taken)) : movable !== null ? fieldAmount(shown, movable) : ""} />
         </label>
         <DashButton variant="tintedBlue" size="medium" className="ph-amount-max" data-testid="transfer-max" aria-pressed="true" disabled why={T.wholeBalance} whyId={`${id}-whole`}>
           {T.max}

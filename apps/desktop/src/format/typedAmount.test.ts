@@ -111,8 +111,8 @@ const PAY_AMOUNT: Link[] = [["screens/pay/form.tsx", "const amount = useAmountFi
 const FIELDS: Record<string, { fields: number; path: Link[] }> = {
   "screens/Receive.tsx": { fields: 2, path: ["value={fiat.value}", "useFiatEntry(shown, { text: amountText, ", "const amt = amountText.trim();", "const checked = useDebounced(amt, 300);", "b.parseAmount(checked, shown.unit)", "b.parseAmount(amt, shown.unit)", "parseDisplayUnitAmount(amt, shown.unit)", ...FIAT_ENTRY] },
   "screens/Transactions.tsx": { fields: 2, path: ["value={minText}", "const min = useDebounced(minText.trim(), ", "backend.parseAmount(min, shown.unit)"] },
-  "screens/TransferSheet.tsx": { fields: 1, path: ["value={text}", "const text = walletText.trim();", "b.parseAmount(text, shown.unit)"] },
-  "screens/coinjoin/MixAmountForm.tsx": { fields: 1, path: ["value={flow.text}", "const text = flow.text.trim();", "b.parseAmount(text, shown.unit)"] },
+  "screens/TransferSheet.tsx": { fields: 1, path: ["value={hidden ? mask : text}", "const text = walletText.trim();", "b.parseAmount(text, shown.unit)"] },
+  "screens/coinjoin/MixAmountForm.tsx": { fields: 1, path: ["value={hidden ? mask : flow.text}", "const text = flow.text.trim();", "b.parseAmount(text, shown.unit)"] },
   "screens/dashpay/AppConnectSheet.tsx": { fields: 1, path: ["value={flow.limit}", "flow.limitValid()", ["dashpay/connect.ts", "validLimit(this.limit, "], ["dashpay/connect.ts", "const credits = limitCredits(text);"], ["dashpay/connect.ts", "limitCredits(this.limit)"]] },
   "screens/dashpay/TokenSendSheet.tsx": { fields: 2, path: ["value={amount}", "const raw = tokenUnits(amount, token.decimals);"] },
   "screens/dashpay/TopUpSheet.tsx": { fields: 2, path: ['value={choice.kind === "other" ? choice.text : ""}', 'const text = choice.kind === "other" ? choice.text.trim() : "";', "const checked = useDebounced(text, 300);", "b.parseAmount(checked, shown.unit)"] },

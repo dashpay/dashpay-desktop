@@ -1302,7 +1302,7 @@ describe("Max follows the source balance, from every source", () => {
     expect(t.maxText.shieldedToCore).toBeUndefined();
   });
 
-  it("a balance change forgets Max while the selected amount remains an amount of its own", async () => {
+  it("discreet mode's mask outlasts Max: a balance change forgets Max but keeps the mask; the user's edit drops both", async () => {
     const { t, quotes, platformShield } = model();
     quotes.platformShieldQuote.mockResolvedValue({ credits: "396000123", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "402000123", inputs: [], grant: { maxDuffs: 0, maxCredits: "402000123" } });
     t.start("platformToShielded");
@@ -1313,8 +1313,9 @@ describe("Max follows the source balance, from every source", () => {
     }, String);
     t.typed("platformToShielded", filled, 500_000);
     expect(t.isMax("platformToShielded")).toBe(false);
+    expect(t.maskText.platformToShielded).toBe(String(filled));
     t.edited("platformToShielded");
-    expect(t.maxText.platformToShielded).toBeUndefined();
+    expect(t.maskText.platformToShielded).toBeUndefined();
   });
 
   it("Max holds only for the text it filled: an edit, even back to the same digits, forgets it", async () => {
