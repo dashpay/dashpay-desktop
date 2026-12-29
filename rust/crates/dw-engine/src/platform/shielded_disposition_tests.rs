@@ -1618,8 +1618,14 @@ fn relaunch_after_an_executed_spend(cut: &str) {
         .block_on(dp.shielded_receive_address())
         .unwrap()
         .address;
-    let sent =
-        engine.block_on(dp.shielded_send(to, 2 * NOTE_VALUE, None, "g".into(), Default::default()));
+    let sent = engine.block_on(dp.shielded_send(
+        to,
+        2 * NOTE_VALUE,
+        None,
+        "g".into(),
+        Default::default(),
+        None,
+    ));
     assert_eq!(
         sent.unwrap_err().code(),
         "shielded.insufficient_funds",

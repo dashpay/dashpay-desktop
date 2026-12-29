@@ -107,7 +107,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(await made(page, ["unshield_to_core", ...AUTH])).toEqual([]);
     await confirm(page);
     await expect.poll(() => made(page, ["unshield_to_core", ...AUTH])).toEqual(["authorize_set", "unshield_to_core"]);
-    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     expect(await withdrawn(page)).toMatchObject({ kind: "withdrawal", credits: "50200000000" });
     expect(await made(page, ["dex_sell_broadcast"])).toEqual([]);
 
@@ -683,7 +683,7 @@ for (const theme of ["light", "dark"] as const) {
     await expectLanguagesFit(page);
     await page.evaluate(() => window.__dwFixture!.setLanguage("en"));
     await confirm(page);
-    await expect(page.getByTestId("pay-confirm")).toContainText("Sending… This can take a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     expect(await made(page, ["bip70_broadcast"])).toEqual([]);
     await reaches(page, 15_200_000);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: 15_000 });

@@ -21,6 +21,7 @@ import { keys, useBackend, useShieldedMost, useShieldedStatus, useWalletScanned 
 import { readScanned } from "../../api/walletScanned";
 import { t } from "../../i18n";
 import { moveSpend, outsideShieldedSpend, shieldedErrorText, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
+import { waitsForDash } from "../../payments/sendSteps";
 import { shieldedSpendsOff } from "../../shielded/spends";
 import { failureText, isContact, movedNote, notSentOutcome, orderNotSent, orderNotSentOutcome, PayFundingRefused, PayFundingUnread, paysGiftOrder, type PayFunding } from "../pay/model";
 import { asKept, JOINT, movesOf, sharesMoves } from "../pay/paymentMoves";
@@ -426,6 +427,7 @@ export async function runFunding(
   wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
   moved: string = t("giftCards.funding.moved"),
   purchase: PurchaseIntent = ofBoth(spec),
+  progressId?: number,
 ): Promise<{ estimate: TxEstimate; cost: number }> {
   const amount = fundableAmount(spec) ?? 0;
   const who = payer(walletId, purchase);
@@ -483,7 +485,7 @@ export async function runFunding(
     if (brings(await madeFor(api, walletId, purchase)) !== (plan.made ?? 0)) throw new PayFundingRefused(t("pay.error.changed"));
     let unknown = false;
     try {
-      const outcome = await outsideShieldedSpend(walletId, () => api.shieldedMove(walletId, "core", credits, grantId, false, undefined, purchase, "payment"));
+      const outcome = await outsideShieldedSpend(walletId, () => api.shieldedMove(walletId, "core", credits, grantId, false, progressId, purchase, "payment"));
       unknown = moveSpend(outcome).state === "pending";
     } catch (e) {
       // Part of it went, or all of it may have (a hand-off with no answer): that Dash counts as on its
@@ -515,6 +517,7 @@ export async function runFunding(
     const off = await syncStopped(api, walletId);
     if (off) throw new PayFundingRefused(stoppedAfterMove(onTheWay.get(who)?.unknown ?? true, card, off), true);
     if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
+    waitsForDash(progressId);
     await wait(ARRIVAL_POLL_MS);
   }
 }
@@ -635,8 +638,8 @@ export function useShieldedFunding<T extends DraftApi>(walletId: string, draft: 
           cost: plan.cost,
           moved: live.current.moved ?? t("giftCards.funding.moved"),
           // A payment that was not sent is estimated anew: what moved changes what the next one needs.
-          run: (grantId) =>
-            runFunding(b, walletId, (s) => live.current.draft.estimate(s), spec, plan, grantId, until(), said, undefined, live.current.moved, live.current.purchase).catch((e: unknown) => {
+          run: (grantId, progressId) =>
+            runFunding(b, walletId, (s) => live.current.draft.estimate(s), spec, plan, grantId, until(), said, undefined, live.current.moved, live.current.purchase, progressId).catch((e: unknown) => {
               void client.invalidateQueries({ queryKey: keys.coinsAll(walletId) });
               throw e;
             }),

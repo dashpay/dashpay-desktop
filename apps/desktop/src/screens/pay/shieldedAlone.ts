@@ -11,6 +11,7 @@ import type { AppError, OutPoint, PurchaseMove, TxEstimate, Utxo } from "../../a
 import { creditsToDuffs } from "../../api/pending";
 import { onWalletRemoved } from "../../api/walletRemoved";
 import { t } from "../../i18n";
+import { waitsForDash } from "../../payments/sendSteps";
 import { moveSpend, outsideShieldedSpend, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
 import {
   ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
@@ -168,7 +169,7 @@ export async function estimateAlone(api: AloneApi, walletId: string, spec: Draft
 /** Moves `plan`'s Dash for the payment that asked: the address it goes to. Another payment does not count on it, from
  * before the move, and one a lock cut short leaves word that Dash is on its way. `before`: the moves as that payment
  * counted them. */
-async function moveAside(api: AloneApi, walletId: string, amount: number, plan: FundingPlan, before: PurchaseMove[], grantId: string, holder: Holder, said: FundingWords, moved: string): Promise<string> {
+async function moveAside(api: AloneApi, walletId: string, amount: number, plan: FundingPlan, before: PurchaseMove[], grantId: string, holder: Holder, said: FundingWords, moved: string, progressId?: number): Promise<string> {
   await refuseUnscanned(api, walletId);
   const known = new Set(before.map((m) => m.address));
   if (before.length > 0) {
@@ -182,7 +183,7 @@ async function moveAside(api: AloneApi, walletId: string, amount: number, plan: 
   const mine: Moving = { known, holder, lost: moved };
   movingOf(walletId).add(mine);
   try {
-    const outcome = await outsideShieldedSpend(walletId, () => api.shieldedMove(walletId, "core", plan.credits!, grantId, false, undefined, { ...ALONE, duffs: amount }, "payment"));
+    const outcome = await outsideShieldedSpend(walletId, () => api.shieldedMove(walletId, "core", plan.credits!, grantId, false, progressId, { ...ALONE, duffs: amount }, "payment"));
     const { address } = outcome.view;
     if (moveSpend(outcome).state !== "pending") whole.add(address);
     // Cut short, its Dash may be the next one's already.
@@ -218,6 +219,7 @@ export async function runAlone(
   said: FundingWords,
   moved: string,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+  progressId?: number,
 ): Promise<{ estimate: TxEstimate; cost: number; release: () => void }> {
   const amount = fundableAmount(spec) ?? 0;
   const refuse = (e: unknown): never => {
@@ -242,7 +244,7 @@ export async function runAlone(
     if (holder.cut()) throw new PayFundingRefused(moved, true);
   };
   try {
-    if (moves) addresses.push(await moveAside(api, walletId, amount, plan, found.moves, grantId!, holder, said, moved).catch(refuse));
+    if (moves) addresses.push(await moveAside(api, walletId, amount, plan, found.moves, grantId!, holder, said, moved, progressId).catch(refuse));
     uncut();
     const expected = left + (moves ? plan.arrives : 0);
     const anyOwn = await api.spendUnconfirmedChange().catch(() => false);
@@ -275,6 +277,7 @@ export async function runAlone(
       const off = await syncStopped(api, walletId);
       if (off) throw new PayFundingRefused(stoppedAfterMove(!addresses.every((a) => whole.has(a)) && landed < expected, false, off), true);
       if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
+      waitsForDash(progressId);
       await wait(ARRIVAL_POLL_MS);
     }
   } catch (e) {

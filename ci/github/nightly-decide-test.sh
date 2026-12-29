@@ -53,8 +53,9 @@ write_full_jobs() {
   {"name":"Platform fee bounds","status":"completed","conclusion":"success"},
   {"name":"Fuzz the untrusted-input parsers (H-02)","status":"completed","conclusion":"success"},
   {"name":"Kill -9 matrix (H-03), shielded prover warm-up (E0-12)","status":"completed","conclusion":"success"},
-  {"name":"UI tests (Playwright WebKit, visual), shard 1 of 2","status":"completed","conclusion":"success"},
-  {"name":"UI tests (Playwright WebKit, visual), shard 2 of 2","status":"completed","conclusion":"success"},
+  {"name":"UI tests (Playwright WebKit, visual), shard 1 of 3","status":"completed","conclusion":"success"},
+  {"name":"UI tests (Playwright WebKit, visual), shard 2 of 3","status":"completed","conclusion":"success"},
+  {"name":"UI tests (Playwright WebKit, visual), shard 3 of 3","status":"completed","conclusion":"success"},
   {"name":"Phone UI tests / shard 1 of 18","status":"completed","conclusion":"success"},
   {"name":"Phone UI tests / shard 2 of 18","status":"completed","conclusion":"success"},
   {"name":"Deep links (linux)","status":"completed","conclusion":"success"},
@@ -180,12 +181,12 @@ wanted=0
 while IFS= read -r name; do
   wanted=$((wanted + 1))
   case $name in
-    *", shard "*) name="${name%, shard *}, shard \${{ matrix.shard }} of 2" ;;
+    *", shard "*) name="${name%, shard *}, shard \${{ matrix.shard }} of 3" ;;
     "Deep links ("*) name="Deep links (\${{ matrix.os }})" ;;
   esac
   grep -qxF "    name: $name" "$here/../../.github/workflows/nightly.yml" || { echo "FAIL: nightly.yml has no job named $name"; fail=1; }
 done < <(sed -n "/^required_jobs='/,/^]'/s/^  \"\(.*\)\",\{0,1\}$/\1/p" "$here/nightly-decide.sh")
-[[ $wanted == 12 ]] || { echo "FAIL: read $wanted required names, not 12"; fail=1; }
+[[ $wanted == 13 ]] || { echo "FAIL: read $wanted required names, not 13"; fail=1; }
 
 [[ $fail == 0 ]] && echo "nightly-decide-test: ok"
 exit "$fail"

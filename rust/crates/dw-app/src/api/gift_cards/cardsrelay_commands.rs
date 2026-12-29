@@ -1266,6 +1266,7 @@ pub(super) async fn cardsrelay_pay_shielded(
     order_id: String,
     reviewed: &GiftInvoice,
     grant: String,
+    progress_id: Option<u32>,
 ) -> Result<super::BroadcastOutcome, AppError> {
     checked_id(&order_id)?;
     let context = CardsRelayContext::open(state, wallet_id).await?;
@@ -1302,7 +1303,7 @@ pub(super) async fn cardsrelay_pay_shielded(
     };
     let credits = invoice.duffs().saturating_mul(CREDITS_PER_DUFF);
     let sent = dashpay
-        .shielded_send(invoice.address().to_owned(), credits, None, grant, options)
+        .shielded_send(invoice.address().to_owned(), credits, None, grant, options, progress_id)
         .await;
     let recorded = session.invoice_payment(key).await.map_err(drop);
     payment_outcome(recorded, sent.map(|o| o.state))
