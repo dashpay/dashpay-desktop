@@ -24,7 +24,8 @@ CNF
 openssl ecparam -name prime256v1 -genkey -noout -out "$dir/ca.key"
 openssl ecparam -name prime256v1 -genkey -noout -out "$dir/key.pem"
 openssl req -x509 -new -key "$dir/ca.key" -sha256 -days 2 -config "$dir/config" -extensions ca -out "$dir/ca.crt"
-openssl req -new -key "$dir/key.pem" -config "$dir/config" -subj /CN=github.com -out "$dir/csr"
+# Git Bash would take the subject for a path.
+MSYS2_ARG_CONV_EXCL='/CN=' openssl req -new -key "$dir/key.pem" -config "$dir/config" -subj /CN=github.com -out "$dir/csr"
 openssl x509 -req -in "$dir/csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -set_serial 2 -sha256 -days 2 \
   -extfile "$dir/config" -extensions leaf -out "$dir/leaf.crt" 2> /dev/null
 cat "$dir/leaf.crt" "$dir/ca.crt" > "$dir/chain.crt"
