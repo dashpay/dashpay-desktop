@@ -288,7 +288,8 @@ from the tagged commit.
 
 The signing and publishing jobs build the same SHA-256-pinned `osslsigncode` source archive.
 Both jobs use OpenSSL 4 and GnuPG as supplied by the `macos-15` runner image. The keyless macOS
-release-script tests use the same setup to exercise detached-signature verification.
+release-script tests build the same archive on `macos-26`, which has OpenSSL 4 and GnuPG too, to exercise detached-signature
+verification.
 
 ## Rotating and revoking
 
