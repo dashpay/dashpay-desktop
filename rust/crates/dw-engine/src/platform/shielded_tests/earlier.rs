@@ -342,7 +342,7 @@ fn an_answer_needs_a_look_and_an_arrival_is_shown_first() {
     assert_eq!(kept(&fx, at), None);
     assert_eq!(pay(&fx, &lib, By::Dash, true, &[]), ARRIVED);
     assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
-    assert!((kept(&fx, at).unwrap()).starts_with(r#"[{"arrived":true,"#));
+    assert_eq!(kept(&fx, at), None, "no answer of theirs to correct");
     pay(&fx, &lib, By::Dash, true, &[]).unwrap();
 }
 
@@ -603,10 +603,10 @@ fn an_arrival_is_kept_over_an_answer_that_does_not_read() {
     }
 }
 
-/// Nor does a write that fails keep it from being told. The next payment is
-/// stopped by it once more, and goes once that was seen.
+/// Nor does a write that fails keep it from being told. Once it was, the next
+/// payment goes, also where their answer could not be corrected.
 #[test]
-fn an_arrival_that_can_not_be_kept_is_told_and_stops_a_payment_once_more() {
+fn an_arrival_whose_answer_can_not_be_corrected_is_told_once() {
     for by in BOTH {
         let fx = Fixture::new(0);
         let lib = real_rows(&fx);
@@ -623,11 +623,9 @@ fn an_arrival_that_can_not_be_kept_is_told_and_stops_a_payment_once_more() {
         let said = kept(&fx, at);
         assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
         assert_eq!(kept(&fx, at), said, "nothing was written");
-        sql("DROP TRIGGER no_answer");
-        let refused = Err("shielded.earlier_arrived");
-        assert_eq!(pay(&fx, &lib, by, false, &[]), refused, "{by:?}");
-        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
-        pay(&fx, &lib, by, false, &[]).unwrap();
+        for by in [by, By::Dash] {
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
     }
 }
 
@@ -700,7 +698,7 @@ fn tells(fx: &Fixture) -> Vec<Txid> {
             .await
     });
     (marks.unwrap().iter())
-        .filter(|(_, tell)| tell != "0")
+        .filter(|(_, tell)| tell == "1")
         .map(|(key, _)| key["tell:".len()..].parse().unwrap())
         .collect()
 }
@@ -1646,6 +1644,174 @@ fn a_finish_ends_the_doubt_once_its_payment_arrived() {
             pay(&fx, &lib, by, false, &[]).unwrap();
         }
     }
+}
+
+/// A doubt that can't be stored stands all the same: the app says it without
+/// waiting, and once the payment arrived, that is told before the next one,
+/// once, from either balance, also after the wallet was locked or closed. It is
+/// stored as soon as that works again, and not after it was told.
+#[test]
+fn a_doubt_that_can_not_be_stored_is_told_all_the_same() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Works {
+        Never,
+        BeforeItArrives,
+        OnceItIsTold,
+    }
+    for works in [Works::Never, Works::BeforeItArrives, Works::OnceItIsTold] {
+        for reopens in [false, true] {
+            let case = format!("{works:?}, reopens: {reopens}");
+            let mut fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            sql(&fx, NO_DOUBT);
+            let at = no_result(&fx, &lib, false, SpentRead::Unspent);
+            assert!(listed(&fx, &lib, at).consumption_unknown, "{case}");
+            assert_eq!(tells(&fx), [], "{case}");
+            if works == Works::BeforeItArrives {
+                sql(&fx, "DROP TRIGGER no_doubt");
+                assert_eq!(standing(&fx, &lib, false).len(), 1);
+                assert_eq!(tells(&fx), [at.txid], "{case}");
+            }
+            lib.spent_reads
+                .lock()
+                .unwrap()
+                .insert(at, SpentRead::Consumed);
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            found(&fx, &lib, Finds::Check, at);
+            if reopens {
+                reopen(&mut fx, &lib);
+            }
+            for by in BOTH {
+                assert_eq!(pay(&fx, &lib, by, false, &[]), ARRIVED, "{case}");
+            }
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+            if works == Works::OnceItIsTold {
+                sql(&fx, "DROP TRIGGER no_doubt");
+            }
+            for by in BOTH {
+                pay(&fx, &lib, by, false, &[]).unwrap();
+            }
+            assert_eq!(tells(&fx), [], "{case}");
+        }
+    }
+}
+
+/// What ends a stored doubt ends one that could not be stored: it isn't told
+/// any more, and never stored later.
+#[test]
+fn a_doubt_that_can_not_be_stored_ends_as_any_other() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ends {
+        Seen,
+        Answered,
+        SentAnyway,
+        Refused,
+        Finished,
+    }
+    use Ends::*;
+    for ends in [Seen, Answered, SentAnyway, Refused, Finished] {
+        for works in [true, false] {
+            let case = format!("{ends:?}, works again: {works}");
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            sql(&fx, NO_DOUBT);
+            let at = no_result(&fx, &lib, false, SpentRead::Unspent);
+            let read = |read| {
+                lib.spent_reads.lock().unwrap().insert(at, read);
+            };
+            let arrives = || {
+                read(SpentRead::Consumed);
+                // One for the payment that went past it too.
+                for cmx in [1, 2] {
+                    let note = delivered(&lib, at, cmx);
+                    lib.sent.lock().unwrap().push(note);
+                }
+                found(&fx, &lib, Finds::Check, at);
+            };
+            match ends {
+                Seen => {
+                    arrives();
+                    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+                }
+                Answered => {
+                    read(SpentRead::Consumed);
+                    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Said));
+                }
+                SentAnyway => {
+                    // It doesn't go on without the note.
+                    pay(&fx, &lib, By::Dash, false, &[at]).unwrap_err();
+                    sql(&fx, "DROP TRIGGER no_doubt");
+                    pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
+                    sql(&fx, NO_DOUBT);
+                }
+                Refused => {
+                    read(SpentRead::Remaining { credits: 5_000_000 });
+                    for _ in 0..2 {
+                        assert_eq!(standing(&fx, &lib, false), [], "{case}");
+                    }
+                }
+                Finished => {
+                    let state = finished(&fx, &lib, at, Applied::Done);
+                    assert!(matches!(state, ShieldState::Applied { .. }), "{state:?}");
+                }
+            }
+            if works {
+                sql(&fx, "DROP TRIGGER no_doubt");
+            }
+            if matches!(ends, Answered | SentAnyway) {
+                arrives();
+            }
+            for by in BOTH {
+                pay(&fx, &lib, by, false, &[]).unwrap();
+            }
+            assert_eq!(tells(&fx), [], "{case}");
+        }
+    }
+}
+
+/// That the user saw an arrival stands over whatever a page that is out of date
+/// still asks.
+#[test]
+fn an_arrival_that_was_seen_is_not_noted_again() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = no_result(&fx, &lib, false, SpentRead::Consumed);
+    let note = delivered(&lib, at, 1);
+    lib.sent.lock().unwrap().push(note);
+    found(&fx, &lib, Finds::Check, at);
+    assert_eq!(pay(&fx, &lib, By::Dash, false, &[]), ARRIVED);
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, _| async move {
+        for doubt in [earlier::Doubt::Open, earlier::Doubt::Unconfirmed] {
+            earlier::note_doubt(&s, wallet, at.txid, doubt).await;
+        }
+        earlier::went(&s, wallet, &[at.txid]).await;
+    });
+    warned(&fx, &lib, false, &[at.txid]).unwrap();
+    pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
+    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+    assert_eq!(tells(&fx), []);
+    for by in BOTH {
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// A doubt that can't be stored goes with the wallet, and is its own: another
+/// wallet, or the same phrase on another network, has none.
+#[test]
+fn a_doubt_that_can_not_be_stored_goes_with_the_wallet() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    sql(&fx, NO_DOUBT);
+    no_result(&fx, &lib, false, SpentRead::Unspent);
+    assert!(earlier::stands(&fx.s, fx.wallet));
+    let other = Fixture::new(0);
+    assert_eq!(other.wallet, fx.wallet, "the same phrase, stored elsewhere");
+    assert!(!earlier::stands(&other.s, other.wallet));
+    earlier::forget_wallet(&fx.s, fx.wallet);
+    assert!(!earlier::stands(&fx.s, fx.wallet));
 }
 
 /// "It didn't arrive" with no answer from the network leaves the payment as it
@@ -2642,17 +2808,24 @@ fn a_look_before_the_first_scan_scans() {
     }
 }
 
-/// The first scan takes the whole look: "Couldn't check" is said of the payment
-/// all the same, and noted.
+/// The first scan takes the whole look, and may keep to itself what the look
+/// reads: "Couldn't check" is said of the payment all the same, and noted.
 #[test]
 fn a_first_scan_that_takes_the_whole_look_notes_the_doubt() {
-    for by in ["the page", "a refusal"] {
+    for (by, runs) in [
+        ("the page", false),
+        ("a refusal", false),
+        ("the page", true),
+        ("a refusal", true),
+    ] {
         let fx = Fixture::new(0);
         let lib = real_rows(&fx);
         let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
         lib.syncs.fetch_add(1, Ordering::SeqCst);
         lib.ledger_missing_after_scan.store(true, Ordering::SeqCst);
         lib.scan_hangs.store(true, Ordering::SeqCst);
+        // It may run already as the look begins.
+        lib.scan_holds.store(runs, Ordering::SeqCst);
         let unchecked = if by == "the page" {
             let wallet = fx.wallet;
             let found = run(&fx, &lib, move |s, lib| async move {
@@ -2669,8 +2842,12 @@ fn a_first_scan_that_takes_the_whole_look_notes_the_doubt() {
         } else {
             pay(&fx, &lib, By::Dash, false, &[])
         };
-        assert_eq!(unchecked, Err("shielded.earlier_unchecked"), "{by}");
-        assert_eq!(tells(&fx), [at.txid], "{by}");
+        assert_eq!(
+            unchecked,
+            Err("shielded.earlier_unchecked"),
+            "{by}, runs: {runs}"
+        );
+        assert_eq!(tells(&fx), [at.txid], "{by}, runs: {runs}");
     }
 }
 
@@ -2897,7 +3074,9 @@ fn a_held_history_refuses_after_one_wait() {
     for by in BOTH {
         let began = Instant::now();
         assert_eq!(pay(&fx, &lib, by, false, &[]), Err(unchecked));
-        assert!(began.elapsed() >= LOOK && began.elapsed() < LOOK * 2);
+        assert!(began.elapsed() >= LOOK - earlier::GLANCE && began.elapsed() < LOOK * 2);
+        assert_eq!(tells(&fx), [at.txid], "said of it, so noted");
+        untell(&fx, at);
     }
     assert_eq!(answer(&fx, &lib, at, true), Err(unchecked));
     assert_eq!(kept(&fx, at), None);

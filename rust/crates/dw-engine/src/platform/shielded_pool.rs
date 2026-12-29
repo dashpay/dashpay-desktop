@@ -4081,7 +4081,7 @@ pub(super) async fn apply(
                     // The user is told that it may have arrived, also of one
                     // that went past a warning before. A refused one did not.
                     let to = payment_recipient(session, wallet, outpoint.txid).await;
-                    if !matches!(read, SpentRead::Remaining { .. }) && matches!(to, Ok(Some(_))) {
+                    if !matches!(read, SpentRead::Remaining { .. }) && !matches!(to, Ok(None)) {
                         note_doubt(session, wallet, outpoint.txid, Doubt::Unconfirmed).await;
                     }
                     ShieldState::ConsumptionUnknown
@@ -4275,7 +4275,7 @@ async fn resume_lock(
     if matches!(state, ShieldState::Applied { .. })
         && (lib.recorded_settled().await).is_ok_and(|settled| settled.contains(&txid))
     {
-        super::earlier_payment::went(session, wallet, &[txid]).await;
+        super::earlier_payment::seen(session, wallet, txid).await;
     }
     Ok(outcome(state))
 }

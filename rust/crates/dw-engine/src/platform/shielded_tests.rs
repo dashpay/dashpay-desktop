@@ -690,8 +690,10 @@ pub(crate) struct FakeShielded {
     pub(super) history_reads: AtomicU32,
     /// Whether an address is the wallet's own can't be told.
     owner_unread: AtomicBool,
-    /// A scan with a limit takes all of it.
+    /// A scan with a limit takes all of it, and goes on after it.
     scan_hangs: AtomicBool,
+    /// A scan keeps what the wallet knows of its notes to itself.
+    scan_holds: AtomicBool,
     /// A scan holds the wallet's own history.
     history_hangs: AtomicBool,
     /// How long the wallet's own history takes to read.
@@ -989,6 +991,7 @@ impl Default for FakeShielded {
             history_reads: AtomicU32::new(0),
             owner_unread: AtomicBool::new(false),
             scan_hangs: AtomicBool::new(false),
+            scan_holds: AtomicBool::new(false),
             history_hangs: AtomicBool::new(false),
             history_takes: Mutex::default(),
             sent_unread: AtomicBool::new(false),
@@ -1511,6 +1514,9 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn ledger(&self) -> Result<Option<Ledger>, PlatformError> {
+        if self.scan_holds.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.ledger_missing_after_scan.load(Ordering::SeqCst)
             && self.syncs.load(Ordering::SeqCst) > 0
         {
@@ -1569,6 +1575,7 @@ impl ShieldedLib for FakeShielded {
 
     async fn sync_within(&self, limit: std::time::Duration) -> pool::PassOutcome {
         if self.scan_hangs.load(Ordering::SeqCst) {
+            self.scan_holds.store(true, Ordering::SeqCst);
             tokio::time::sleep(limit).await;
             return pool::PassOutcome::Stopped;
         }
