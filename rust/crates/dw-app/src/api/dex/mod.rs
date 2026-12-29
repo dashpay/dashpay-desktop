@@ -374,15 +374,15 @@ fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> Ap
 
 fn explain_address_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
     let message = provider_said(&err).to_ascii_lowercase();
-    let (role, field) = match direction {
+    let (address_role, role) = match direction {
         DexDirection::Buy if message.contains("refundto is not valid") => (DexAddressRole::Refund, "refund"),
         DexDirection::Sell if message.contains("recipient is not valid") || message.contains("bad destination address") => {
             (DexAddressRole::Destination, "destination")
         }
         _ => return err,
     };
-    address_refusal(role, format!(
-        "That {field} address isn't a valid {} address. Check it and try again.",
+    address_refusal(address_role, format!(
+        "That {role} address isn't a valid {} address. Check it and try again.",
         chain_display_name(chain)
     ))
 }
