@@ -2607,8 +2607,8 @@ mod tests {
         for err in [
             near("Failed to get quote"),
             near("No liquidity available"),
-            near("This swap was already sent. Its deposit address must not be paid again."),
-            fail("NEAR Intents declined the request (HTTP 500)."),
+            near("Unknown quote error"),
+            fail("NEAR Intents declined the request (HTTP 400)."),
         ] {
             assert_eq!(
                 explain_quote_refusal(err, DexDirection::Buy, "BTC").message,
@@ -2640,7 +2640,7 @@ mod tests {
     #[test]
     fn other_near_quote_errors_pass_through() {
         for raw in [
-            "NEAR Intents declined the request (HTTP 500).",
+            "NEAR Intents declined the request (HTTP 400).",
             "Could not reach NEAR Intents. Check your connection and try again.",
         ] {
             assert_eq!(explain_near_quote_error(fail(raw), 8, "BTC").message, raw);

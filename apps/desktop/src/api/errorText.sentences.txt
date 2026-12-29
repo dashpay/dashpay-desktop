@@ -103,14 +103,18 @@ Could not open the swap explorer link.
     The swap's page could not be opened.
 
 # dw-app/src/api/dex/providers.rs
-Could not initialize the Dash DEX network client.
-    —
+Could not reach NEAR Intents. Check your connection and try again.
+    Could not reach NEAR Intents. Check your connection and try again.
 Connection interrupted while reading swap provider response.
+    —
+Could not initialize the Dash DEX network client.
     —
 Swap provider response was unexpectedly large.
     —
-Could not reach NEAR Intents. Check your connection and try again.
-    Could not reach NEAR Intents. Check your connection and try again.
+NEAR Intents is busy. Wait a moment and try again.
+    NEAR Intents is busy. Wait a moment and try again.
+NEAR Intents is unavailable right now. Try again later.
+    NEAR Intents isn't available right now. Try again later.
 NEAR Intents declined the request.
     NEAR Intents declined the request. Check the details and try again.
 NEAR Intents declined the request (HTTP {}).
