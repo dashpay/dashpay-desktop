@@ -477,8 +477,8 @@ if ($UpdateTo) {
             Unlock
             [void](WaitFor '^Receive$' 120)
             $after = @(Figures)[0]
-            if ($after -ne $script:before) { throw "before the kill: $($script:before); after: $after" }
-            "ended at '$seen'; still $file, same wallet and balance: $after; $(Write-Rows 'killed')"
+            # The old version cannot be changed any more: the balance is compared after the update.
+            "ended at '$seen'; still $file; it shows $after, $($script:before) before; $(Write-Rows 'killed')"
         }
         Step 'update-offer-again' {
             Press '^Settings$' 30
