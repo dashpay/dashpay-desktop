@@ -1,0 +1,257 @@
+# MG-04c: shared masternodes with a hardware wallet (proposal)
+
+Status: **proposal, 2026-12-29, for the product owner to accept, narrow or drop.** No code yet. It extends
+[`MG-04b-shared-masternodes.md`](MG-04b-shared-masternodes.md) (cited "MG-04b D…") and touches MG-10b's wizard. Code
+facts are read at desktop main `97dedff2ae`; Trezor facts at trezor-firmware `349bcae857`.
+
+Origin: a user asked whether a Trezor can fund a v24 shared masternode, and a reply suggested "sign consent in the
+desktop wallet, sign the funding transaction with coins from the hardware wallet, and put the refund address on the
+Trezor". Half of that works. This document says which half, and proposes the changes that let a Trezor holder keep
+the share's principal tied to the device.
+
+D-numbers here are MG-04c's.
+
+## 1. What a Trezor can and can't do in a shared registration
+
+### 1.1 It can't sign the registration's inputs (D1)
+
+A party's coins enter a shared masternode only as inputs of the shared ProRegTx, signed `SIGHASH_ALL` over that
+transaction (MG-04b §2.4, §4). Trezor firmware can't produce that signature. Each of the following is enough on its
+own, on Model One (legacy firmware) and Model T (core firmware) alike:
+
+1. **No payload for the signed transaction.** The registration is a DIP2 special transaction (`nVersion 3`, type 1),
+   and its sighash serializes `vExtraPayload` whatever the hash type (MG-04b D102, `script/interpreter.cpp:1437-1438`).
+   Trezor's `SignTx` has no `extra_data` field (`common/protob/messages-bitcoin.proto`, `message SignTx`). The firmware
+   streams extra data only for previous and original transactions (`core/src/apps/bitcoin/sign_tx/bitcoinlike.py`,
+   `write_prev_tx_footer`; `legacy/firmware/signing.c`, `send_req_2_orig_extradata`). The device would sign a digest
+   without the payload, and Core would reject the signature.
+2. **The collateral output can't be expressed.** The 1,000 DASH output pays `SHARED_COLLATERAL_SCRIPT`
+   (`04445348437551`, `<"DSHC"> OP_DROP OP_1`; `dw-protx/src/shared/rules.rs`, `bad-protx-shares-collateral-script`).
+   A Trezor `TxOutput` is an address, a derivation path, a multisig or a zero-value OP_RETURN. It has no raw-script
+   output (`message TxOutput`).
+3. **The other parties' coins are external inputs.** Under strict safety checks, which DashPay requires
+   ([`hardware-wallets.md`](../hardware-wallets.md)), the device refuses an external input without a SLIP-19 ownership
+   proof: "Unverifiable external input." (`core/src/apps/bitcoin/sign_tx/approvers.py`, `add_external_input`;
+   `signing.c`, the same message). Neither dash-qt nor DashPay produces those proofs.
+
+An existing coin can't stand in either: a shared payload must create its collateral in the registration itself
+(`bad-protx-shares-external`, `dw-protx/src/shared/rules.rs`). The PSBT route hits the same firmware limits, and
+`dw-hw` already refuses special transactions. Changing any of this would take three changes to Trezor firmware for a
+coin that Trezor has dropped from its Safe series. This document does not pursue it.
+
+### 1.2 The owner key stays a software key (D2)
+
+A share owner signs Core's `SignCompact` over a raw 32-byte digest with no message prefix (MG-04b §4). Trezor signs
+messages only with the coin's prefix (`DarkCoin Signed Message:\n`), so it can't hold an owner key. The wallet that
+starts or joins a session stays a software wallet with a vault. Watch-only wallets, Trezor wallets among them, stay
+refused there, as `Shared.tsx`'s `landing.watchOnly` does today.
+
+### 1.3 What does work: the refund on the device
+
+The refund script is fixed at registration, and nothing can change it afterwards. Core's ProDisTx rules require every
+dissolution to pay each non-actor its principal, plus bonus, at its refund script, and the actor at most its own
+remainder at its own refund (`bad-prodis-payee`, MG-04b §5.1). ProUpShareTx changes only the reward script, and
+ProUpSharedRegTx only the operator and voting keys. So a share whose refund is a Trezor address has this property:
+
+> Whoever holds the share's owner key, the principal can only ever go back to the Trezor.
+
+A stolen or compromised software wallet can redirect the share's future rewards (`update_share`) and force an early
+exit that costs at most the penalty plus a 0.01 DASH fee (`create_standby`, `dissolve`). It can't take the principal.
+That is most of what a hardware-wallet holder wants, and today's flow can't offer it: MG-04b D10 always takes the
+refund as a fresh receive address of the session wallet (`own_row`, `masternodes/shared/flow.rs`).
+
+The coins still have to pass through the software wallet on the way in (§1.1). Section 4 keeps that window short and
+explicit.
+
+## 2. Proposal
+
+| # | Change | Slice |
+|---|---|---|
+| D3 | The refund can be **another wallet in this app**, a Trezor wallet included | S1 |
+| D4 | A hardware-wallet refund or reward is **verified on the device** before the row is recorded | S1 |
+| D5 | The reward can be another wallet in this app too | S1 |
+| D6 | Dissolution states when the refund doesn't pay the session wallet | S1 |
+| D7 | The refund can be **a given address** (P2PKH or P2SH) | S2, optional |
+| D8 | Start and join can take **exact contribution coins** | S3 |
+| D9 | **Fund from another wallet:** a prefilled ordinary payment from the Trezor, made just before joining | S3 |
+| D10 | A **return** action for the coins of a session that didn't go through | S3 |
+
+Unchanged: the session protocol and both envelopes (dash-qt sees addresses only), the consent and funding checks,
+the charges, the fences, the D17 reservation rules, the mainnet gate (start and join are testnet-only today), and the
+no-operator-signing guard.
+
+## 3. Refund and reward destinations (S1, S2)
+
+### 3.1 Requests
+
+```rust
+pub enum RefundChoice {
+    ThisWallet,                    // today's D10: a fresh receive address of the session wallet (the default)
+    Wallet { wallet: WalletId },   // D3: a fresh receive address issued in another wallet of this app
+    Address { address: String },   // D7 (S2): a given P2PKH or P2SH address
+}
+pub enum RewardChoice { Refund, NewAddress, Address { address: String }, Wallet { wallet: WalletId } } // + D5
+```
+
+`StartSharedRequest` and `JoinSharedRequest` gain `refund: RefundChoice`, and `update_share` takes the new
+`RewardChoice::Wallet`. `own_row` issues the address in the chosen wallet with `issue_address(wallet,
+REFUND_LABEL)` (or `REWARD_LABEL`), so the receiving wallet's address book names it. The record keeps which wallet it
+came from (`refund_wallet`, `reward_wallet`), and the views show "Returns to: *wallet name*" in place of a bare
+address. `dwcli mn shared start|join` gains `--refund this|wallet:ID|ADDR`, and `--reward` gains `wallet:ID`.
+
+Checks come before anything is reserved or issued, in this order:
+
+1. The wallet is open, on the session's network, and not the session wallet itself (that is `ThisWallet`).
+2. For `Address`: it parses on the network as P2PKH or P2SH (MG-04b `check_reward`'s rule). It isn't the address of
+   one of the session wallet's keys-only accounts: owner, voting, operator, identity or asset-lock keys (MG-04 D55).
+   Such a coin would be invisible and unspendable from the app.
+3. MG-04b's Core rules, unchanged and run on the built row: refund scripts unique, never the voting key or any owner
+   key (`-dup-refund`, `-payee-reuse`).
+
+The follow-up "issue the refund and reward addresses after Core's rules and coin selection pass" (MG-04b Follow-ups)
+lands with S1, because S1 issues them in a second wallet.
+
+### 3.2 Device verification (D4)
+
+When the refund or reward wallet is a hardware wallet, `start_shared` and `join_shared` take an `operation_id` and
+run `trezor_verify_address` (`send/psbt/hardware.rs`) on the issued address before they record the row. A refusal,
+cancel or timeout records nothing. The issued address stays in the hardware wallet's book, as a Receive address that
+nobody paid. The session stores the time of verification, and the views show "Verified on Trezor".
+
+Verification is **required** here, while Receive only recommends it. The reason: the refund binds at least 100 DASH
+for good. A swapped address (malware in the renderer, a corrupt account key) can't be corrected after registration,
+and the user has the device at hand when choosing it.
+
+### 3.3 After the row is recorded
+
+The row, with its refund and reward, is what the consent checks compare against (MG-04b §4, "its own row … exactly as
+it recorded them"). A coordinator that edits it is refused `shared_funding_mismatch{row_changed}`, as today. A party
+that wants another refund leaves the draft and joins again: there is no "change refund" call, matching D17.
+
+### 3.4 Interop
+
+A dash-qt party sees an address in `refundAddress` and nothing else. No key or envelope field is added (MG-04b D6).
+The standby file's text ("Store this file with your refund-address backup") gets a variant for a hardware-wallet
+refund: "Your Trezor's recovery words are the backup for the refund address."
+
+### 3.5 Charges and grants
+
+Unchanged. The funding signature is charged the session wallet's net debit `I − C` (MG-04b §6.3), which is already
+the whole share: from that wallet's side the principal leaves at funding, wherever the refund points. A dissolution
+is charged what the share gives up, the penalty plus fee, which doesn't depend on the refund script. No grant is
+needed in the refund wallet, because nothing is signed there. Device verification is a prompt, not a spend.
+
+## 4. Dissolution states when the refund pays another wallet (D6)
+
+MG-04b D81 relies on one fact: every dissolution except an own one that omits its actor output pays the session
+wallet's refund, so it shows up in the session wallet's history. With D3 or D7 that is no longer true for this
+wallet's share. The rule becomes:
+
+1. **Refund in another wallet of this app:** the engine looks for the dissolution in **the refund wallet's** history
+   (BIP158 matches the refund script there). It reads `confirmed` for this session's own transaction, `conflicted`
+   for another one that spends the collateral, and `dead{delisted}` as D94, all with D81's scan-height guard on that
+   wallet's checkpoint. When the refund wallet is closed or removed, it falls back to rule 2.
+2. **Refund at a given address, or a fallback:** D81's list rule extends to every dissolve, standby and
+   dissolve-together row whose transaction pays no script of the session wallet. Once the masternode is out of the
+   synced list and the scan bound holds, the row reads `confirmed` with the reason `delisted_unseen`. The wallet
+   can't tell its own dissolution from another party's here, so the view says "Dissolved; the refund went to *address*"
+   and shows no amount. A party that dissolved first could have paid the penalty bonus too.
+
+The reward split, the registration's outflow in the session wallet's history, and MG-03's role scan (by owner key)
+are unchanged.
+
+## 5. Funding from a hardware wallet (S3)
+
+### 5.1 Exact contribution coins (D8)
+
+`StartSharedRequest` and `JoinSharedRequest` gain `inputs: Option<Vec<OutPoint>>`. When it is set, the contribution
+is exactly those coins: each must be a candidate of `shared_candidates` (spendable, unlocked, held by no other row),
+and their total must cover the target (share, plus the fee for the coordinator). Change follows today's rule: none
+when it is below dust, which goes to the fee, otherwise a fresh internal address. With `None`, selection stays
+largest-first. Every D17 rule holds: once recorded, no re-selection.
+
+### 5.2 Fund from another wallet (D9)
+
+When the session wallet can't cover the target, or the user picks a hardware wallet as the source, the start or join
+screen offers "Move *amount* from *Trezor wallet*":
+
+1. It opens the ordinary Send from the source wallet, prefilled with exactly the target, the recipient a fresh
+   receive address of the session wallet labelled "Shared masternode funding", and the fee paid by the source wallet
+   on top. This is the existing hardware path: an ordinary P2PKH payment that the device displays and approves.
+   There is no new signing path.
+2. Once that coin is spendable by the candidate rules, the screen continues the start or join with
+   `inputs: [that coin]`, so the contribution has no change.
+3. A one-line note says what the user is accepting: "These coins sit in *wallet name* from now until the masternode
+   is registered. After that, its share always returns to your Trezor."
+
+The window can't be shorter. The consent digest commits to every prevout (MG-04b §4), so a participant's coins are
+fixed when it joins, and the coordinator locks the terms over them.
+
+### 5.3 Return (D10)
+
+A session that ends without a registration leaves its coins in the session wallet: a draft discarded, an abandon
+spend that confirmed (MG-04b D26), a conflict. Its pane then shows "Return *amount* to *Trezor wallet*". That opens
+Send from the session wallet, prefilled to a fresh address of the source wallet that was verified on the device, and
+charged under the normal Spend grant. The abandon spend itself still pays the session wallet (D26). Pointing it at
+another wallet would turn a fee-only exit into an outflow, which needs that wallet's grant.
+
+## 6. Tests
+
+Engine (`masternodes/shared/tests`), each with a mutant that a test kills:
+
+- `own_row` with `Wallet`: the refund is the other wallet's fresh receive address, labelled there, and recorded with
+  its wallet. Mutant: issued in the session wallet.
+- Hardware refund: the row is recorded only after a successful `trezor_verify_address`. Refusal, cancel and timeout
+  record nothing and reserve nothing. Mutant: verification skipped. Uses the existing emulator double in unit tests;
+  the opt-in emulator run follows `hardware-wallets.md`.
+- `Address`: a keys-only account address of the session wallet is refused (one per account type, as MG-04 D55's
+  test); P2PKH and P2SH are accepted; a non-standard script is refused.
+- The three-wallet in-process creation (MG-04b's T0) with one participant's refund in a fourth, watch-only wallet:
+  the registration's share table carries that script, the consent and funding checks pass, and the dissolution
+  confirms through the refund wallet's history (D6 rule 1). Mutants: the history lookup reads the session wallet; the
+  scan guard uses the session wallet's checkpoint.
+- D6 rule 2: an `Address` refund's own dissolution and another party's both read `confirmed{delisted_unseen}` only
+  once the scan bound holds.
+- `inputs`: exactly the given coins, a coin of another row refused, short of the target refused, dust change folded
+  into the fee. Mutant: the selection falls back to largest-first.
+- dash-qt oracle: an envelope whose participant refund is an outside address parses and merges unchanged (MG-04b
+  D78's fixture with one refund replaced).
+
+UI (MG-10b): the destination picker, the device prompt, "Returns to", the funding note and Return, each in light and
+dark, with before and after images on the PR (repo `CLAUDE.md`).
+
+## 7. Slices
+
+- **S1, refund and reward to another wallet (D3–D6).** Engine, `dwcli`, the facade fields with their E0-13 rows,
+  [`mn-engine.md`](../contracts/mn-engine.md)'s contract delta, and the MG-10b picker. This one delivers the
+  security property of §1.3.
+- **S2, refund to a given address (D7).** Small on top of S1. It is listed separately because it lets a typo or a
+  swapped clipboard bind the principal to a stranger. Recommendation: ship it with the full-address review that Send
+  uses, or drop it if the owner prefers wallets in the app only. P2SH also allows a multisig refund.
+- **S3, funding (D8–D10).** Coin control on start and join, plus the prefilled Send and Return. Without S3, a Trezor
+  holder can still get S1's property by sending to the software wallet by hand first.
+
+The tier is MG-04b's: engine review Y, and all three slices go through the funds gate.
+
+## 8. Not proposed
+
+- Signing the registration on a Trezor, directly or through PSBT (D1).
+- An owner key on the device (D2).
+- Other hardware vendors: the app supports Trezor only (`hardware-wallets.md`).
+- A Core change to allow external collateral for shared masternodes: consensus, not this wallet.
+- Anything operator-side (repo `CLAUDE.md`, product scope).
+
+## D-rows
+
+| D | Decision | Rationale |
+|---|---|---|
+| D1 | No Trezor signing of a shared registration, directly or through PSBT. | Three independent firmware limits: no current-transaction payload, no raw-script output, external inputs refused under strict checks (§1.1). An existing coin can't be the collateral (`bad-protx-shares-external`). |
+| D2 | Owner keys stay keychain keys of a software session wallet; watch-only wallets stay refused as session wallets. | Consent and maintenance signatures are raw-digest compact signatures; Trezor signs only prefixed messages. |
+| D3 | `RefundChoice { ThisWallet, Wallet, Address }`; `ThisWallet` stays the default. | The refund is immutable and consensus-enforced, so a hardware refund pins the principal to the device (§1.3). The default keeps MG-04b's behavior and MG-04 D55's "refund lands in the balance". |
+| D4 | A hardware refund or reward address is verified on the device before the row is recorded; there is no unverified path. | The binding is permanent and covers at least 100 DASH; the device is at hand when choosing. |
+| D5 | `RewardChoice::Wallet`, verified the same way when the wallet is a hardware wallet. | Rewards are the part an owner key can redirect later; starting them on the device costs nothing extra. |
+| D6 | The dissolution state comes from the refund wallet's history; otherwise D81's list rule, extended, with `delisted_unseen`. | The session wallet no longer sees the payment; claiming more than the list shows would be a guess. |
+| D7 | The given-address refund is a separate, optional slice. | It is the only part where a user error loses principal; the owner may want wallets in the app only. |
+| D8 | `inputs` on start and join; the D17 rules unchanged. | Funding from a hardware wallet needs the contribution to be exactly the coin it sent, with no change. |
+| D9 | Funding from a hardware wallet is an ordinary prefilled Send to the session wallet, made just before joining. | It is the only transaction the device can authorize (§1.1). The window is as short as the protocol allows, and the user is told so. |
+| D10 | Return is a prefilled Send under the normal grant; the abandon spend keeps paying the session wallet. | Redirecting the abandon spend would turn a fee-only exit into an outflow that needs another grant. |
