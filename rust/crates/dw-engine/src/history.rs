@@ -2679,14 +2679,23 @@ impl WalletHistory {
 
     /// The payment `txid` is no longer abandoned: it was sent again. From now on it is one
     /// only read from storage, as after a start: key-wallet does not hold it.
-    pub(crate) fn waits_again(&mut self, txid: &Txid) {
-        self.abandoned_here.remove(txid);
-        self.swept.remove(txid);
-        self.session_held.remove(txid);
-        if let Some(e) = self.txs.get_mut(txid) {
+    pub(crate) fn waits_again(
+        &mut self,
+        txid: Txid,
+        mark: &crate::tx_actions::SentMark,
+        network: Network,
+    ) {
+        self.abandoned_here.remove(&txid);
+        self.swept.remove(&txid);
+        self.session_held.remove(&txid);
+        let sent = crate::tx_actions::Sent::from([(txid, mark.clone())]);
+        // One whose copy did not read is not listed yet.
+        self.add_unrecorded_sends(&sent, &HashSet::new(), network);
+        if let Some(e) = self.txs.get_mut(&txid) {
             e.abandoned = false;
-            self.bump_revision();
         }
+        // A lock is stored for an abandoned payment, or for one with a mark.
+        self.claim_marks.get_or_insert_default().extend(sent);
     }
 
     /// Whether the history has `txid` in `block`, only read from storage.

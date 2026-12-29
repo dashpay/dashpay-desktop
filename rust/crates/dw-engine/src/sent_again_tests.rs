@@ -38,6 +38,8 @@ struct Net {
     ends: Handed,
     /// The network locks the payment before the hand-over returns.
     locks: bool,
+    /// The app's database does not read the sent marks once, right after the hand-over.
+    unread: bool,
     session: std::sync::Weak<NetworkSession>,
     wallet: WalletId,
     seen: Mutex<Vec<Seen>>,
@@ -68,6 +70,11 @@ impl TestBroadcaster for Net {
         };
         if self.locks {
             lock_heard(&session, tx);
+        }
+        if self.unread {
+            let path = session.data_dir().join(dw_appdb::APP_DB_FILE);
+            let stage = dw_appdb::fault::Stage::Before;
+            dw_appdb::fault::arm(&path, "settings.read_sent:", stage);
         }
         let heard = match self.locks {
             true => std::time::Duration::from_millis(300),
@@ -224,6 +231,7 @@ impl Wallet {
         let net = Arc::new(Net {
             ends,
             locks: false,
+            unread: false,
             session: Arc::downgrade(&session),
             wallet: self.id,
             seen: Mutex::default(),
@@ -297,6 +305,7 @@ impl Wallet {
         let net = Arc::new(Net {
             ends: Handed::Over,
             locks,
+            unread: false,
             session: Arc::downgrade(&session),
             wallet: self.id,
             seen: Mutex::default(),
@@ -604,6 +613,210 @@ fn a_payment_not_stored_as_sent_again_stays_abandoned() {
     let (sent, _) = wallet.send(source, amount, whole, Handed::Over, None);
     assert_eq!(sent.unwrap(), first.txid().to_string());
     wallet.assert_waits(&first, "sent again");
+}
+
+/// One whose abandon's copy does not read, so that Activity does not list it, waits as well.
+#[test]
+fn a_payment_sent_again_waits_where_its_copy_does_not_read() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let key = format!("abandoned:{}", first.txid());
+    let session = wallet.session();
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    (appdb.set_setting(&wallet.id.to_string(), &key, Some("not a transaction"))).unwrap();
+    drop((session, appdb));
+    wallet.restart();
+    assert_eq!(wallet.row(&first), None);
+    wallet.assert_free_but(&[], 0, "not listed");
+    let (sent, _) = wallet.send(source, amount, whole, Handed::Over, None);
+    assert_eq!(sent.unwrap(), first.txid().to_string());
+    for when in ["sent again", "a start", "another start"] {
+        wallet.assert_waits(&first, when);
+        wallet.restart();
+    }
+}
+
+/// The app's database does not read just after the hand-over: a lock heard later is kept.
+#[test]
+fn a_lock_is_kept_where_nothing_reads_after_the_hand_over() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let session = wallet.session();
+    let net = Arc::new(Net {
+        ends: Handed::Over,
+        locks: false,
+        unread: true,
+        session: Arc::downgrade(&session),
+        wallet: wallet.id,
+        seen: Mutex::default(),
+    });
+    let (draft, prepared) = wallet.prepared(&net, source, amount, whole, None);
+    let sent = wallet.engine.block_on(draft.broadcast(prepared)).unwrap();
+    dw_appdb::fault::disarm(&session.data_dir().join(dw_appdb::APP_DB_FILE));
+    drop((draft, session));
+    assert_eq!(sent.txid, first.txid().to_string());
+    wallet.assert_waits(&first, "sent again");
+    wallet.hear_a_lock(&first);
+    for when in ["locked", "a start", "another start"] {
+        assert!(!wallet.can_abandon(&first), "{when}");
+        wallet.assert_free_but(&[&first], 0, when);
+        wallet.restart();
+    }
+}
+
+/// One that never left, and whose abandon can't be stored again, is held as one that is sent,
+/// and can be abandoned after a start.
+#[test]
+fn a_payment_whose_abandon_can_not_be_put_back_waits() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let path = wallet.session().data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_abandon BEFORE INSERT ON settings_kv \
+         WHEN NEW.key LIKE 'abandoned:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    let (sent, _) = wallet.send(source, amount, whole, Handed::Not, None);
+    assert!(
+        matches!(
+            sent,
+            Err(EngineError::Send(
+                crate::send::SendFailure::HeldUntilRestart
+            ))
+        ),
+        "{sent:?}"
+    );
+    db.execute_batch("DROP TRIGGER no_abandon;").unwrap();
+    for when in ["not sent", "a start", "another start"] {
+        wallet.assert_waits(&first, when);
+        wallet.restart();
+    }
+    abandon(&wallet.engine, &wallet.session(), wallet.id, first.txid());
+    wallet.scan();
+    wallet.assert_abandoned(&first, "abandoned once more");
+}
+
+/// Where that was stored after all, it is abandoned and its Dash is back after the next start.
+#[test]
+fn a_payment_whose_abandon_was_put_back_after_all_is_free_after_a_start() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let session = wallet.session();
+    let (appdb, scope) = (
+        Arc::clone(&session.live().unwrap().appdb),
+        wallet.id.to_string(),
+    );
+    let before = appdb.settings_with_prefix_lossy(&scope, "").unwrap();
+    let path = session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_abandon BEFORE INSERT ON settings_kv \
+         WHEN NEW.key LIKE 'abandoned:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    let (sent, _) = wallet.send(source, amount, whole, Handed::Not, None);
+    assert!(sent.is_err());
+    db.execute_batch("DROP TRIGGER no_abandon;").unwrap();
+    wallet.assert_waits(&first, "not sent");
+    let txid = first.txid().to_string();
+    let its = before.iter().filter(|(key, _)| key.ends_with(&txid));
+    let writes: Vec<_> = its.map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+    appdb.set_settings_durable(&scope, &writes).unwrap();
+    drop((session, appdb));
+    for when in ["a start", "another start"] {
+        wallet.restart();
+        wallet.assert_abandoned(&first, when);
+    }
+}
+
+/// One that can't be stored as sent, nor as it was before, is held until the next start.
+#[test]
+fn a_payment_that_nothing_can_be_stored_of_is_held() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let path = wallet.session().data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_mark BEFORE INSERT ON settings_kv \
+         WHEN NEW.key LIKE 'sent:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    let (sent, seen) = wallet.send(source, amount, whole, Handed::Over, None);
+    db.execute_batch("DROP TRIGGER no_mark;").unwrap();
+    assert!(sent.is_err() && seen.is_empty(), "{sent:?}");
+    wallet.assert_free_but(&[&first], 0, "not stored");
+    for when in ["a start", "another start"] {
+        wallet.restart();
+        wallet.assert_abandoned(&first, when);
+    }
+}
+
+/// Abandoned once more, its Dash is back as soon as the wallet is closed and opened.
+#[test]
+fn a_payment_abandoned_once_more_is_free_once_the_wallet_is_opened_again() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let (sent, _) = wallet.send(source, amount, whole, Handed::Over, None);
+    assert_eq!(sent.unwrap(), first.txid().to_string());
+    let session = wallet.session();
+    abandon(&wallet.engine, &session, wallet.id, first.txid());
+    wallet.scan();
+    wallet.assert_free_but(&[&first], 0, "abandoned once more");
+    (wallet.engine.block_on(session.unload_wallet(wallet.id))).unwrap();
+    (wallet.engine.block_on(session.load_wallet(wallet.id))).unwrap();
+    wallet.scan();
+    wallet.assert_abandoned(&first, "opened again");
+}
+
+/// Abandoned after a try without an answer, and tried again: a write that failed and was stored
+/// all the same does not leave it abandoned once it goes on.
+#[test]
+fn a_repeat_after_a_write_that_only_seemed_to_fail_waits() {
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let first = wallet.abandoned(source.clone(), amount, whole, None);
+    let session = wallet.session();
+    let net = Arc::new(Net {
+        ends: Handed::Maybe,
+        locks: false,
+        unread: false,
+        session: Arc::downgrade(&session),
+        wallet: wallet.id,
+        seen: Mutex::default(),
+    });
+    let (draft, prepared) = wallet.prepared(&net, source, amount, whole, None);
+    let send = || {
+        wallet
+            .engine
+            .block_on(draft.broadcast(Arc::clone(&prepared)))
+    };
+    assert!(send().is_err());
+    wallet.assert_waits(&first, "no answer");
+    abandon(&wallet.engine, &session, wallet.id, first.txid());
+    wallet.scan();
+    assert_eq!(wallet.row(&first), Some(Abandoned));
+    let path = session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let stage = dw_appdb::fault::Stage::After;
+    dw_appdb::fault::arm(&path, crate::send::SENT_MARK_FAULT, stage);
+    let failed = send();
+    dw_appdb::fault::disarm(&path);
+    assert!(matches!(failed, Err(EngineError::Storage(_))), "{failed:?}");
+    assert_eq!(marks(&session, wallet.id, first.txid()), (true, false));
+    wallet.assert_free_but(&[&first], 0, "not known how it is stored");
+    let _ = send();
+    wallet.assert_waits(&first, "tried again");
+    drop((draft, prepared, session));
+    for when in ["a start", "another start"] {
+        wallet.restart();
+        wallet.assert_waits(&first, when);
+    }
 }
 
 /// Another abandoned payment of one of its coins stays abandoned.

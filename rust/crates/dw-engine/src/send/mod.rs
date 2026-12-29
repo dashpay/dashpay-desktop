@@ -38,7 +38,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dashcore::address::Payload;
-use dashcore::consensus::encode::serialize_hex;
 use dashcore::script::PushBytesBuf;
 use dashcore::{Address, OutPoint, PubkeyHash, ScriptBuf, ScriptHash, Transaction, TxOut};
 use dw_uri::keyio::{AddressKind, Destination, classify_address};
@@ -636,7 +635,6 @@ impl PendingSpends {
     }
 
     /// The coins `owner` holds.
-    #[cfg(test)]
     pub(crate) fn held_by(&self, wallet: &WalletId, owner: SpendOwner) -> HashSet<OutPoint> {
         self.map()
             .get(wallet)
@@ -2441,7 +2439,7 @@ impl TxDraft {
                 contact,
                 own_inputs: None,
                 held: Default::default(),
-                abandoned: Default::default(),
+                again: Default::default(),
             }));
         }
 
@@ -2513,7 +2511,7 @@ impl TxDraft {
             contact,
             own_inputs: None,
             held: Default::default(),
-            abandoned: Default::default(),
+            again: Default::default(),
         }))
     }
 
@@ -2566,7 +2564,7 @@ impl TxDraft {
             contact: None,
             own_inputs,
             held: Default::default(),
-            abandoned: Default::default(),
+            again: Default::default(),
         })
     }
 
@@ -2665,6 +2663,18 @@ impl TxDraft {
             .await
     }
 
+    /// The same payment, abandoned before, waits again, unless its marks were put back.
+    async fn ends_abandon(&self, prepared: &PreparedTx) {
+        let again = prepared.again.lock().unwrap().take();
+        let Some(again) = again else { return };
+        // Not sent, but its marks could not be put back.
+        let held = prepared.held.lock().unwrap().is_some();
+        match held {
+            true => (self.session.hold_until_a_start(self.wallet_id, again, true)).await,
+            false => self.session.waits_again(self.wallet_id, again).await,
+        }
+    }
+
     /// Records `prepared` as held this session, by txid, for the ProTx
     /// Discard (`WalletHistory::held_here`).
     fn note_held(&self, prepared: &PreparedTx) {
@@ -2756,6 +2766,13 @@ impl TxDraft {
             }
             self.settle_contact(&prepared, first, next).await;
             *prepared.phase() = next;
+            let again = prepared.again.lock().unwrap().take();
+            if let Some(again) = again {
+                let hold = self
+                    .session
+                    .hold_until_a_start(self.wallet_id, again, false);
+                hold.await;
+            }
             return Err(e);
         }
         let (mut outcome, mut next) = match &prepared.lease {
@@ -2808,12 +2825,10 @@ impl TxDraft {
             outcome,
             Ok(_) | Err(EngineError::Send(SendFailure::BroadcastUnknown { .. }))
         );
+        self.ends_abandon(&prepared).await;
         if dispatched {
             if let Ok(txid) = prepared.summary.txid.parse::<dashcore::Txid>() {
                 self.session.hub.note_announced(txid);
-                if prepared.abandoned.lock().unwrap().take().is_some() {
-                    self.session.waits_again(self.wallet_id, txid).await;
-                }
             }
             if let Err(e) = self
                 .session
@@ -3453,8 +3468,8 @@ pub struct PreparedTx {
     /// Never handed off, but its sent mark may stand: neither sent again
     /// nor released until a restart.
     held: Mutex<Option<Held>>,
-    /// The marks of the same payment, abandoned before this one was sent.
-    abandoned: Mutex<crate::tx_actions::AbandonedMarks>,
+    /// The same payment, abandoned before this one was sent.
+    again: Arc<Mutex<Option<crate::tx_actions::SentAgain>>>,
 }
 
 /// Why a [`PreparedTx`] is held: its sent mark could not be dropped after
@@ -3636,7 +3651,7 @@ impl TxDraft {
             (self.session.hub.history)
                 .read_wallet(&self.wallet_id, |h| h.claimed_at_load.contains(&t))
         });
-        if claimed && prepared.abandoned.lock().unwrap().is_none() {
+        if claimed && prepared.again.lock().unwrap().is_none() {
             return true;
         }
         let dropped = self.mark_sent(prepared, false, invoice).await;
@@ -3656,99 +3671,71 @@ impl TxDraft {
         sent: bool,
         invoice: Option<[u8; 32]>,
     ) -> Result<(), EngineError> {
-        let txid = prepared.summary.txid.clone();
+        let id = prepared.summary.txid.clone();
         let scope = self.wallet_id.to_string();
-        let keys = [
-            format!("{}{txid}", crate::tx_actions::SENT_PREFIX),
-            format!("{}{txid}", crate::tx_actions::SENT_TX_PREFIX),
-            format!("{}{txid}", crate::tx_actions::SENT_IN_PREFIX),
+        let prefixes = [
+            crate::tx_actions::SENT_PREFIX,
+            crate::tx_actions::SENT_TX_PREFIX,
+            crate::tx_actions::SENT_IN_PREFIX,
         ];
-        let all = || prepared.summary.inputs.iter().map(|i| i.outpoint).collect();
-        let own: Vec<OutPoint> = prepared.own_inputs.clone().unwrap_or_else(all);
-        let coins = sent.then(|| {
-            own.iter()
-                .map(OutPoint::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        });
-        let inputs = sent.then(|| {
-            (prepared.summary.inputs.iter())
-                .filter(|i| own.contains(&i.outpoint))
-                .filter_map(|i| {
-                    Some(format!(
-                        "{} {} {}",
-                        i.outpoint,
-                        i.amount,
-                        i.address.as_ref()?
-                    ))
-                })
-                .collect::<Vec<_>>()
-                .join(",")
-        });
+        let is_own =
+            |o: &OutPoint| (prepared.own_inputs.as_ref()).is_none_or(|own| own.contains(o));
+        let mut own: Vec<_> = (prepared.summary.inputs.iter())
+            .filter(|i| is_own(&i.outpoint))
+            .map(|i| (i.outpoint, i.address.clone().map(|a| (i.amount, a))))
+            .collect();
+        let listed: HashSet<OutPoint> = own.iter().map(|(coin, _)| *coin).collect();
+        // A repeat's summary can lack some of the wallet's own.
+        own.extend(
+            (prepared.own_inputs.iter().flatten())
+                .filter(|coin| !listed.contains(*coin))
+                .map(|coin| (*coin, None)),
+        );
+        let tx = prepared.transaction();
         // The coins an earlier write may have saved that stay: this wallet's
         // inputs of the transaction (a shared registration's recorded
         // contribution, not a co-party's).
         let ours: HashSet<OutPoint> = match &prepared.own_inputs {
             Some(own) => own.iter().copied().collect(),
-            None => (prepared.transaction().iter())
+            None => (tx.iter())
                 .flat_map(|tx| tx.input.iter().map(|i| i.previous_output))
                 .collect(),
         };
-        let tx = (prepared.transaction())
-            .filter(|_| sent)
-            .map(|tx| serialize_hex(&tx));
-        let before = match sent {
-            true => None,
-            false => prepared.abandoned.lock().unwrap().take(),
-        };
-        let found = self
-            .session
+        let again = Arc::clone(&prepared.again);
+        let listed = self.session.lists_abandoned(self.wallet_id, &id);
+        self.session
             .appdb_op(move |db| {
                 #[cfg(all(test, debug_assertions))]
                 db.fault_point(SENT_MARK_FAULT, dw_appdb::fault::Stage::Before)?;
-                let found = match sent {
-                    true => crate::tx_actions::abandoned_marks(db, &scope, &txid)?,
-                    false => None,
+                let writes = if sent {
+                    let txid = dashcore::Txid::from_str(&id)
+                        .map_err(|e| dw_appdb::AppDbError::Invalid(e.to_string()))?;
+                    let sent = crate::tx_actions::sent_writes(
+                        db,
+                        &scope,
+                        (txid, tx.as_ref()),
+                        &own,
+                        &ours,
+                        listed,
+                    )?;
+                    // Kept before the write, which can be stored and still fail.
+                    if sent.again.is_some() {
+                        *again.lock().unwrap() = sent.again;
+                    }
+                    sent.writes
+                } else {
+                    match &*again.lock().unwrap() {
+                        Some(again) => again.before.clone(),
+                        None => prefixes.map(|p| (format!("{p}{id}"), None)).into(),
+                    }
                 };
-                // A repeat's summary can lack coins spent since: what an
-                // earlier write saved of `ours` stays.
-                let merged = |key: &str, new: Option<String>| {
-                    let Some(new) = new else { return Ok(None) };
-                    let old = db.setting_lossy(&scope, key)?.unwrap_or_default();
-                    let kept = (old.split(',')).filter(|e| {
-                        let outpoint = e.split(' ').next().and_then(|o| OutPoint::from_str(o).ok());
-                        outpoint.is_some_and(|o| ours.contains(&o))
-                    });
-                    let all: std::collections::BTreeSet<&str> = (new.split(',').chain(kept))
-                        .filter(|e| !e.is_empty())
-                        .collect();
-                    Ok::<_, dw_appdb::AppDbError>(Some(
-                        all.into_iter().collect::<Vec<_>>().join(","),
-                    ))
-                };
-                let coins = merged(&keys[0], coins)?;
-                let inputs = merged(&keys[2], inputs)?;
-                let gone = crate::tx_actions::no_longer_abandoned(&txid);
-                let writes: Vec<(&str, Option<&str>)> = match &before {
-                    Some(before) => (before.iter())
-                        .map(|(key, value)| (key.as_str(), value.as_deref()))
-                        .collect(),
-                    None => [
-                        (keys[0].as_str(), coins.as_deref()),
-                        (keys[1].as_str(), tx.as_deref()),
-                        (keys[2].as_str(), inputs.as_deref()),
-                    ]
-                    .into_iter()
-                    .chain(
-                        gone.iter()
-                            .filter(|_| found.is_some())
-                            .map(|key| (key.as_str(), None)),
-                    )
-                    .collect(),
-                };
+                let writes = crate::tx_actions::as_settings(&writes);
+                let txid = id;
                 let Some(invoice) = invoice else {
                     db.set_settings_durable(&scope, &writes)?;
-                    return Ok(found);
+                    #[cfg(all(test, debug_assertions))]
+                    db.fault_point(SENT_MARK_FAULT, dw_appdb::fault::Stage::After)?;
+                    return Ok(());
                 };
                 let key = hex::encode(invoice);
                 let existing = db.setting(INVOICE_SCOPE, &key)?;
@@ -3762,7 +3749,7 @@ impl TxDraft {
                             "the invoice already has a different transaction".into(),
                         ))
                     } else {
-                        db.set_settings_durable(&scope, &writes).map(|()| found)
+                        db.set_settings_durable(&scope, &writes)
                     };
                 }
                 let mut scoped: Vec<_> = writes
@@ -3780,11 +3767,11 @@ impl TxDraft {
                         "the invoice payment changed".into(),
                     ));
                 }
-                Ok(found)
+                Ok(())
             })
             .await?;
-        if found.is_some() {
-            *prepared.abandoned.lock().unwrap() = found;
+        if !sent {
+            *prepared.again.lock().unwrap() = None;
         }
         Ok(())
     }

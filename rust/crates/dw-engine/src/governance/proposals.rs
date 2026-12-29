@@ -25,6 +25,7 @@ use dw_governance::params::PROPOSAL_FEE_CONFIRMATIONS;
 use dw_governance::proposal::{self, ChainPoint, Draft};
 use dw_governance::sync::Phase;
 use dw_governance::validate::check_object;
+use platform_wallet::PlatformWalletError;
 
 use super::reads::now;
 use super::records::{
@@ -42,6 +43,7 @@ use crate::platform::{FlowKind, PlatformError};
 use crate::send::{
     CoinSource, SendFailure, SpendOwner, TxDraft, attempt_outcome, broadcast_result,
 };
+use crate::tx_actions::OwnCoin;
 use crate::{EngineError, NetworkSession, WalletId};
 
 /// Confirmations a Core peer needs before it takes a proposal at all
@@ -799,15 +801,26 @@ impl Governance {
         let saved = self.saved(wallet, hash)?;
         let handle = self.session.wallet(&wallet).await?;
         let inputs: Vec<OutPoint> = saved.fee.input.iter().map(|i| i.previous_output).collect();
-        {
+        let txid = saved.fee.txid();
+        let owner = SpendOwner::Tx(txid);
+        let (own, release) = {
             let fence = self.session.coin_fence(wallet).await?;
             let unavailable = |o: OutPoint| -> GovernanceError {
                 EngineError::Send(SendFailure::OutpointUnavailable(o)).into()
             };
-            // Once the wallet has the fee, its coins are the fee's.
+            // Once the wallet has the fee, its coins are the fee's, unless it was
+            // abandoned: they are free then.
             let tip = self.session.hub.tracker().tip_height().unwrap_or(0);
             let (depth, _) = fee_statuses(&self.session, &wallet, &[&saved.fee], tip)[0];
-            if depth.is_none() {
+            let abandoned = self.session.lists_abandoned(wallet, &txid.to_string())
+                || self.session.read_abandon_mark(wallet, txid).await?;
+            let known = (self.session.hub.history)
+                .get(&wallet, &txid)
+                .map_or_else(Default::default, |e| e.own_inputs);
+            let mut own: Vec<OwnCoin> = (inputs.iter().zip(0..))
+                .map(|(o, n)| (*o, known.get(&n).map(|(value, a)| (*value, a.to_string()))))
+                .collect();
+            if depth.is_none() || abandoned {
                 // Each coin is unspent, held by no asset lock, whose holds
                 // outlive a restart (`coins.rs`; validator r1 Major-1,
                 // Minor-1), not locked by the user since, as a
@@ -815,28 +828,74 @@ impl Governance {
                 // for its transaction to reach the history (it may be a
                 // ProRegTx's collateral).
                 let snapshot = self.session.coin_snapshot(&fence, &handle).await?;
-                let free: HashSet<OutPoint> = (snapshot.coins.iter())
-                    .filter(|c| !c.lock_input && !c.unresolved_lock && !c.user_locked)
-                    .filter(|c| !c.awaiting_history)
-                    .map(|c| c.utxo.outpoint)
-                    .collect();
-                if let Some(&o) = inputs.iter().find(|o| !free.contains(o)) {
-                    return Err(unavailable(o));
+                let locked = self.session.locked_outpoints(wallet).await?;
+                // By another payment since the abandon.
+                let spent: HashSet<OutPoint> = (self.session.hub.history).read(&wallet, |txs| {
+                    (txs.iter())
+                        .filter(|(t, e)| **t != txid && !e.is_abandoned())
+                        .flat_map(|(_, e)| e.tx.input.iter().map(|i| i.previous_output))
+                        .collect()
+                });
+                for (o, of) in &mut own {
+                    let coin = snapshot.coins.iter().find(|c| c.utxo.outpoint == *o);
+                    let free = match coin {
+                        Some(c) => {
+                            *of = Some((c.utxo.value(), c.utxo.address.to_string()));
+                            !c.lock_input
+                                && !c.unresolved_lock
+                                && !c.user_locked
+                                && !c.awaiting_history
+                        }
+                        // One of an abandoned fee can still wait for a scan.
+                        None => depth.is_some() && !spent.contains(o),
+                    };
+                    if !free || locked.contains(o) {
+                        return Err(unavailable(*o));
+                    }
                 }
             }
-            let owner = SpendOwner::Tx(saved.fee.txid());
+            // An abandoned one's coins are free again where it is not sent.
+            let claimed = !self.session.spends.held_by(&wallet, owner).is_empty();
             (self.session.spends)
                 .reserve_unless_held(wallet, owner, &inputs)
                 .map_err(unavailable)?;
-        }
+            (own, abandoned && !claimed)
+        };
         let (at, hash) = (unix_now(), saved.row.hash);
-        (self.session)
+        let marked = (self.session)
             .appdb_op(move |db| {
                 db.mark_proposal_resending(&wallet.to_string(), &hash, at, RESEND_IN_PROGRESS)
             })
-            .await?;
-        let txid = saved.fee.txid();
-        let abandoned = self.session.abandoned_no_more(wallet, txid).await?;
+            .await;
+        // An abandoned one is stored as sent before it is handed over.
+        let stored = match marked {
+            Ok(_) => {
+                (self
+                    .session
+                    .store_sent(wallet, saved.fee.clone(), own, true))
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        let stored = match stored {
+            Ok((_, again, Ok(()))) => Ok(again),
+            Ok((_, again, Err(e))) => {
+                if let Some(again) = again
+                    && let Err(undo) =
+                        (self.session.write_settings(wallet, again.before.clone())).await
+                {
+                    tracing::warn!(%wallet, error = %undo, "an abandoned proposal fee that was not sent is held until a start");
+                    self.session.hold_until_a_start(wallet, again, false).await;
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        };
+        let again = stored.inspect_err(|_| {
+            if release {
+                self.session.spends.release(&wallet, owner);
+            }
+        })?;
         #[cfg(test)]
         let seam = self.runtime()?.fee_broadcaster.lock().unwrap().clone();
         let sent = async {
@@ -848,10 +907,32 @@ impl Governance {
         }
         .await;
         // A repeat: whatever it ran into, the bytes may be out already.
-        let sent = broadcast_result(sent, false);
-        if abandoned {
-            self.session.waits_again(wallet, txid).await;
+        let mut first = false;
+        let mut held = false;
+        if let Some(again) = again {
+            // Certainly not sent this time: abandoned as before.
+            if matches!(&sent, Err(PlatformWalletError::TransactionBroadcast(_))) {
+                let undone = self.session.write_settings(wallet, again.before.clone());
+                match undone.await {
+                    Ok(()) => first = true,
+                    Err(e) => {
+                        tracing::warn!(%wallet, error = %e, "an abandoned proposal fee that was not sent stays pending");
+                        held = true;
+                    }
+                }
+            }
+            if held {
+                self.session.hold_until_a_start(wallet, again, true).await;
+            } else if !first {
+                self.session.waits_again(wallet, again).await;
+            } else if release {
+                self.session.spends.release(&wallet, owner);
+            }
         }
+        let sent = match held {
+            true => Err(SendFailure::HeldUntilRestart.into()),
+            false => broadcast_result(sent, first),
+        };
         let error = sent.as_ref().err().map(ToString::to_string);
         let recorded = (self.session)
             .appdb_op(move |db| db.set_proposal_error(&wallet.to_string(), &hash, error.as_deref()))

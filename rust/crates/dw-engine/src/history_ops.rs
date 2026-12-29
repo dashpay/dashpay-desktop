@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{OutPoint, ScriptBuf, Txid};
+use dashcore::{OutPoint, ScriptBuf, Transaction, Txid};
 use dw_appdb::{AppDb, LabelKind};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
@@ -2009,49 +2009,84 @@ impl NetworkSession {
         Some(headers)
     }
 
-    /// Drops the marks of `txid`'s abandon before it is handed to the network again by
-    /// something other than a draft or a PSBT, which do so with their sent mark. Returns whether
-    /// it was abandoned: [`Self::waits_again`] follows the hand-over.
-    pub(crate) async fn abandoned_no_more(
+    /// Stores `tx`, which spends the coins `own` of `wallet`, as sent and no longer as
+    /// abandoned; `abandoned_only`: nothing where it is not. Whether it was stored as sent
+    /// before, what was abandoned, and how the write ended: one that fails can be stored.
+    pub(crate) async fn store_sent(
         &self,
         wallet: WalletId,
-        txid: Txid,
-    ) -> Result<bool, EngineError> {
-        let (scope, txid) = (wallet.to_string(), txid.to_string());
-        self.appdb_op(move |db| {
-            let found = crate::tx_actions::abandoned_marks(db, &scope, &txid)?.is_some();
-            if found {
-                let gone = crate::tx_actions::no_longer_abandoned(&txid);
-                db.set_settings_durable(&scope, &gone.each_ref().map(|key| (key.as_str(), None)))?;
-            }
-            Ok(found)
-        })
-        .await
+        tx: Transaction,
+        own: Vec<crate::tx_actions::OwnCoin>,
+        abandoned_only: bool,
+    ) -> Result<
+        (
+            bool,
+            Option<crate::tx_actions::SentAgain>,
+            Result<(), EngineError>,
+        ),
+        EngineError,
+    > {
+        let ours = own.iter().map(|(coin, _)| *coin).collect();
+        let listed = self.lists_abandoned(wallet, &tx.txid().to_string());
+        let scope = wallet.to_string();
+        let (marked, again, written) = self
+            .appdb_op(move |db| {
+                let of = (tx.txid(), Some(&tx));
+                let sent = crate::tx_actions::sent_writes(db, &scope, of, &own, &ours, listed)?;
+                let writes = crate::tx_actions::as_settings(&sent.writes);
+                let written = match abandoned_only && sent.again.is_none() {
+                    true => Ok(()),
+                    false => db.set_settings_durable(&scope, &writes),
+                };
+                Ok((sent.marked, sent.again, written))
+            })
+            .await?;
+        Ok((marked, again, written.map_err(EngineError::from)))
     }
 
-    /// The abandoned payment `txid` of `wallet` was sent again: it waits as any other the app
+    /// Whether Activity shows the payment `txid` of `wallet` as abandoned.
+    pub(crate) fn lists_abandoned(&self, wallet: WalletId, txid: &str) -> bool {
+        (txid.parse::<Txid>()).is_ok_and(|txid| {
+            (self.hub.history).read_wallet(&wallet, |h| {
+                h.txs.get(&txid).is_some_and(|e| e.is_abandoned())
+            })
+        })
+    }
+
+    /// Stores `writes` of `wallet`'s settings, all or none.
+    pub(crate) async fn write_settings(
+        &self,
+        wallet: WalletId,
+        writes: Vec<(String, Option<String>)>,
+    ) -> Result<(), EngineError> {
+        let scope = wallet.to_string();
+        let write = move |db: &AppDb| {
+            db.set_settings_durable(&scope, &crate::tx_actions::as_settings(&writes))
+        };
+        self.appdb_op(write).await
+    }
+
+    /// The abandoned payment `again` of `wallet` was sent again: it waits as any other the app
     /// has sent, and its coins are held at once. key-wallet leaves it out until a block has it,
     /// so they are claimed too, after the call when something holds the abandon gate: the
     /// caller itself may, and a resend does until the network answers.
-    pub(crate) async fn waits_again(self: &Arc<Self>, wallet: WalletId, txid: Txid) {
-        let coins: Vec<OutPoint> = self.hub.history.read_wallet(&wallet, |h| {
-            let inputs = h.txs.get(&txid).into_iter().flat_map(|e| &e.tx.input);
-            inputs.map(|i| i.previous_output).collect()
-        });
-        if coins.is_empty() {
+    pub(crate) async fn waits_again(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        again: crate::tx_actions::SentAgain,
+    ) {
+        let (txid, mark) = (again.txid, again.mark);
+        let Ok(live) = self.live() else { return };
+        if live.store.is_unloaded(&wallet.0) {
             return;
         }
-        self.hub.hold_sent_again(wallet, coins.into_iter());
-        // A lock is stored for an abandoned payment, or for one with a mark.
-        let sent = self.sent_mark(wallet, txid).await;
-        (self.hub.history).with_wallet(wallet, |h| {
-            h.claim_marks.get_or_insert_default().extend(sent);
-            h.waits_again(&txid);
-        });
+        self.hub.hold_sent_again(wallet, txid, &mark.coins);
+        let network = self.network.core_network();
+        (self.hub.history).with_wallet(wallet, |h| h.waits_again(txid, &mark, network));
         self.hub.pump.mark_balances(wallet);
         self.hub.pump.mark_history(wallet, Some(&[txid]));
         if let Ok(_abandon) = self.abandon_gate(wallet).try_write_owned() {
-            self.claim_sent_again(wallet, txid).await;
+            self.claim_sent_again(wallet, txid, mark).await;
             return;
         }
         let (gate, this) = (self.abandon_gate(wallet), Arc::downgrade(self));
@@ -2062,7 +2097,7 @@ impl NetworkSession {
             if let Some(this) = this.upgrade()
                 && let Ok(_op) = this.try_enter()
             {
-                this.claim_sent_again(wallet, txid).await;
+                this.claim_sent_again(wallet, txid, mark).await;
             }
             #[cfg(test)]
             drop(running);
@@ -2070,26 +2105,41 @@ impl NetworkSession {
         self.reread_balances(wallet).await;
     }
 
-    /// The sent mark of `txid`, if it is stored and reads.
-    async fn sent_mark(&self, wallet: WalletId, txid: Txid) -> crate::tx_actions::Sent {
-        let read = move |db: &AppDb| Ok(crate::tx_actions::load_sent(db, wallet));
-        match self.appdb_op(read).await {
-            Ok((mut sent, _)) => {
-                sent.retain(|t, _| *t == txid);
-                sent
-            }
-            Err(error) => {
-                tracing::warn!(%wallet, %txid, %error, "a payment sent again claims its coins from the next start on");
-                Default::default()
-            }
+    /// The abandoned payment `again` of `wallet` was not sent, and a write that failed can
+    /// have it stored as sent or as abandoned: the next start tells. Its coins are held until
+    /// then, and not claimed: a claim is stored, and would outlast that. `as_sent`: it is most
+    /// likely stored as sent, and shows so.
+    pub(crate) async fn hold_until_a_start(
+        &self,
+        wallet: WalletId,
+        again: crate::tx_actions::SentAgain,
+        as_sent: bool,
+    ) {
+        let Ok(live) = self.live() else { return };
+        if live.store.is_unloaded(&wallet.0) {
+            return;
         }
+        (self.hub).hold_sent_again(wallet, again.txid, &again.mark.coins);
+        if as_sent {
+            let network = self.network.core_network();
+            (self.hub.history)
+                .with_wallet(wallet, |h| h.waits_again(again.txid, &again.mark, network));
+            self.hub.pump.mark_history(wallet, Some(&[again.txid]));
+        }
+        self.hub.pump.mark_balances(wallet);
+        self.reread_balances(wallet).await;
     }
 
-    /// Claims the coins of `txid`, sent again after an abandon, from its sent mark, as a load
+    /// Claims the coins of `txid`, sent again after an abandon, from its sent `mark`, as a load
     /// does ([`Self::restore_unmined_spends`]). The caller holds the abandon gate.
-    async fn claim_sent_again(&self, wallet: WalletId, txid: Txid) {
+    async fn claim_sent_again(
+        &self,
+        wallet: WalletId,
+        txid: Txid,
+        mark: crate::tx_actions::SentMark,
+    ) {
         let Ok(live) = self.live() else { return };
-        let sent = self.sent_mark(wallet, txid).await;
+        let sent = crate::tx_actions::Sent::from([(txid, mark)]);
         let history = &self.hub.history;
         let heights = history.read(&wallet, crate::history::rival_heights);
         self.apply_spend_claims(&live.manager, wallet, heights, |_, proves_final| {

@@ -2,7 +2,7 @@
 //! under a "Proposal" lease and saved before its broadcast, and the
 //! submission pace against Core's postponed-object rules (D6, D19, D20).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -1957,31 +1957,183 @@ fn the_proposal_preview_ends_at_the_read_budget_against_a_stuck_read() {
     assert!(reached, "the read was stuck");
 }
 
-/// A fee that was abandoned in Activity waits again once it is sent again.
+/// A proposal whose fee was sent and then abandoned in Activity, which gave its coins back.
+struct AbandonedFee {
+    p: Props,
+    hash: [u8; 32],
+    fee: Transaction,
+}
+
+impl AbandonedFee {
+    fn new() -> Self {
+        let p = props(Mode::Unconfirmed);
+        let _ = p.create(p.spend(2 * COIN));
+        let hash = p.rows()[0].hash;
+        let fee = p.fee(&hash);
+        let owner = crate::send::SpendOwner::Tx(fee.txid());
+        p.f.session.spends.release(&p.f.wallet, owner);
+        p.confirm(&hash, 0);
+        let copy = dashcore::consensus::encode::serialize_hex(&fee);
+        (p.lib.appdb)
+            .set_setting(
+                &p.f.wallet.to_string(),
+                &format!("abandoned:{}", fee.txid()),
+                Some(&copy),
+            )
+            .unwrap();
+        p.f.session.hub.history.with_wallet(p.f.wallet, |h| {
+            h.txs.get_mut(&fee.txid()).unwrap().abandoned = true;
+        });
+        Self { p, hash, fee }
+    }
+
+    fn resend(&self) -> Result<(), GovernanceError> {
+        let resend = self.p.gov.resend_fee(self.p.f.wallet, &self.hash);
+        self.p.f.engine.block_on(resend)
+    }
+
+    fn sent(&self) -> usize {
+        self.p.lib.sent.lock().unwrap().len()
+    }
+
+    /// Whether it is abandoned, as Activity has it and as the app has it stored.
+    fn abandoned(&self) -> (bool, bool) {
+        let (wallet, txid) = (self.p.f.wallet, self.fee.txid());
+        let entry = self.p.f.session.hub.history.get(&wallet, &txid).unwrap();
+        let marks = crate::tx_actions::abandoned_txids(&self.p.lib.appdb, wallet).unwrap();
+        (entry.is_abandoned(), marks.contains(&txid))
+    }
+
+    fn sent_mark(&self) -> Option<crate::tx_actions::SentMark> {
+        let (sent, _) = crate::tx_actions::load_sent(&self.p.lib.appdb, self.p.f.wallet);
+        sent.get(&self.fee.txid()).cloned()
+    }
+
+    fn held(&self) -> HashSet<OutPoint> {
+        let owner = crate::send::SpendOwner::Tx(self.fee.txid());
+        (self.p.f.session.spends).held_by(&self.p.f.wallet, owner)
+    }
+}
+
+/// A fee that was abandoned in Activity waits again once it is sent again, and is stored as sent
+/// also where nothing said so any more, as after the wallet was removed and imported.
 #[test]
 fn an_abandoned_fee_sent_again_waits() {
-    let p = props(Mode::Unconfirmed);
-    let _ = p.create(p.spend(2 * COIN));
-    let hash = p.rows()[0].hash;
-    let fee = p.fee(&hash);
-    let owner = crate::send::SpendOwner::Tx(fee.txid());
-    p.f.session.spends.release(&p.f.wallet, owner);
-    p.confirm(&hash, 0);
-    let (scope, key) = (p.f.wallet.to_string(), format!("abandoned:{}", fee.txid()));
-    let copy = dashcore::consensus::encode::serialize_hex(&fee);
-    p.lib.appdb.set_setting(&scope, &key, Some(&copy)).unwrap();
-    let abandoned = |set: Option<bool>| {
-        p.f.session.hub.history.with_wallet(p.f.wallet, |h| {
-            let e = h.txs.get_mut(&fee.txid()).unwrap();
-            e.abandoned = set.unwrap_or(e.abandoned);
-            e.abandoned
-        })
-    };
-    assert!(abandoned(Some(true)));
-    let sent = p.lib.sent.lock().unwrap().len();
-    let _ = p.f.engine.block_on(p.gov.resend_fee(p.f.wallet, &hash));
-    assert_eq!(p.lib.sent.lock().unwrap().len(), sent + 1);
-    assert!(!abandoned(None));
-    let marks = crate::tx_actions::abandoned_txids(&p.lib.appdb, p.f.wallet).unwrap();
-    assert!(!marks.contains(&fee.txid()));
+    for mark_gone in [false, true] {
+        let f = AbandonedFee::new();
+        if mark_gone {
+            for prefix in ["sent:", "senttx:", "sentin:"] {
+                let key = format!("{prefix}{}", f.fee.txid());
+                (f.p.lib.appdb)
+                    .set_setting(&f.p.f.wallet.to_string(), &key, None)
+                    .unwrap();
+            }
+            assert!(f.sent_mark().is_none());
+        }
+        let sent = f.sent();
+        let _ = f.resend();
+        assert_eq!(f.sent(), sent + 1, "{mark_gone}");
+        assert_eq!(f.abandoned(), (false, false), "{mark_gone}");
+        let mark = f.sent_mark().expect("stored as sent");
+        let coins: BTreeSet<OutPoint> = f.fee.input.iter().map(|i| i.previous_output).collect();
+        assert_eq!(mark.coins, coins, "{mark_gone}");
+        assert_eq!(mark.tx.as_ref(), Some(&f.fee), "{mark_gone}");
+        assert_eq!(mark.inputs.len(), coins.len(), "{mark_gone}");
+    }
+}
+
+/// One that Activity shows as abandoned waits again also where the app has it stored as sent, as
+/// after a write that failed and was stored all the same.
+#[test]
+fn a_fee_only_activity_has_as_abandoned_waits_once_it_is_sent_again() {
+    let f = AbandonedFee::new();
+    let key = format!("abandoned:{}", f.fee.txid());
+    (f.p.lib
+        .appdb
+        .set_setting(&f.p.f.wallet.to_string(), &key, None))
+    .unwrap();
+    assert_eq!(f.abandoned(), (true, false));
+    let _ = f.resend();
+    assert_eq!(f.abandoned(), (false, false));
+    assert!(f.sent_mark().is_some());
+}
+
+/// One that certainly was not sent is abandoned as before.
+#[test]
+fn an_abandoned_fee_that_never_left_again_stays_abandoned() {
+    let f = AbandonedFee::new();
+    let before = f.sent_mark();
+    *f.p.lib.mode.lock().unwrap() = Mode::Reject;
+    let sent = f.sent();
+    let failed = f.resend().unwrap_err();
+    assert!(
+        matches!(
+            failed.engine(),
+            Some(EngineError::Send(SendFailure::BroadcastRejected { .. }))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(f.sent(), sent + 1);
+    assert_eq!(f.abandoned(), (true, true));
+    assert_eq!(f.sent_mark(), before);
+    assert!(f.held().is_empty(), "its coins are free");
+    *f.p.lib.mode.lock().unwrap() = Mode::Accept;
+    f.resend().unwrap();
+    assert_eq!(f.abandoned(), (false, false));
+}
+
+/// One that was not sent, and whose abandon can't be stored again, waits: its coins are held
+/// until it is abandoned after a start.
+#[test]
+fn an_abandoned_fee_whose_abandon_can_not_be_put_back_waits() {
+    let f = AbandonedFee::new();
+    let path = f.p.f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_abandon BEFORE INSERT ON settings_kv \
+         WHEN NEW.key LIKE 'abandoned:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    *f.p.lib.mode.lock().unwrap() = Mode::Reject;
+    let failed = f.resend().unwrap_err();
+    assert!(
+        matches!(
+            failed.engine(),
+            Some(EngineError::Send(SendFailure::HeldUntilRestart))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(f.abandoned(), (false, false));
+    assert!(f.sent_mark().is_some() && !f.held().is_empty());
+}
+
+/// A coin of an abandoned fee that was locked since, or that another payment spends, is not the
+/// resend's to spend.
+#[test]
+fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
+    for locked in [true, false] {
+        let f = AbandonedFee::new();
+        let coin = f.fee.input[0].previous_output;
+        let session = &f.p.f.session;
+        if locked {
+            let lock = session.lock_outpoints(f.p.f.wallet, vec![coin]);
+            f.p.f.engine.block_on(lock).unwrap();
+        } else {
+            let mut other = f.fee.clone();
+            other.output.truncate(1);
+            f.p.confirm_tx(other, 0);
+            let id = f.p.f.wallet;
+            let forget = async {
+                let wallet = session.wallet(&id).await.unwrap();
+                let mut state = wallet.state_mut().await;
+                let account = (state.core_wallet.accounts.standard_bip44_accounts).get_mut(&0);
+                account.unwrap().utxos.remove(&coin);
+            };
+            f.p.f.engine.block_on(forget);
+        }
+        let sent = f.sent();
+        assert_unavailable(&f.resend().unwrap_err(), coin);
+        assert_eq!(f.sent(), sent, "locked {locked}: nothing handed off");
+        assert_eq!(f.abandoned(), (true, true), "locked {locked}");
+    }
 }

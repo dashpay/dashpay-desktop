@@ -1451,39 +1451,111 @@ pub(crate) fn load_drop_inputs(
         .collect()
 }
 
-/// What the app database has of an abandoned payment that is sent again: its sent marks and
-/// those of its abandon. `None` when it is not abandoned, or can never be valid.
-pub(crate) type AbandonedMarks = Option<Vec<(String, Option<String>)>>;
+/// An abandoned payment that is sent again, as the app stored that before the hand-over.
+/// Nothing of it is read back afterwards.
+#[derive(Debug, Clone)]
+pub(crate) struct SentAgain {
+    pub txid: Txid,
+    /// The sent mark it has now.
+    pub mark: SentMark,
+    /// Its sent marks and those of its abandon, as they were.
+    pub before: Vec<(String, Option<String>)>,
+}
 
-pub(crate) fn abandoned_marks(
+/// One of a wallet's coins a payment spends, with its value and address where they are known.
+pub(crate) type OwnCoin = (OutPoint, Option<(u64, String)>);
+
+/// What stores a payment as sent ([`sent_writes`]).
+pub(crate) struct SentWrites {
+    pub writes: Vec<(String, Option<String>)>,
+    /// It was stored as sent before.
+    pub marked: bool,
+    /// It was abandoned, which these writes end.
+    pub again: Option<SentAgain>,
+}
+
+/// The writes that store the payment `tx` of `scope`'s wallet, which spends its coins `own`, as
+/// sent, and no longer as abandoned (`listed_abandoned`: Activity has it so, whatever is
+/// stored). What an earlier write saved of `ours` stays: a repeat can
+/// know fewer of its coins.
+pub(crate) fn sent_writes(
     db: &AppDb,
     scope: &str,
-    txid: &str,
-) -> Result<AbandonedMarks, dw_appdb::AppDbError> {
+    (txid, tx): (Txid, Option<&Transaction>),
+    own: &[OwnCoin],
+    ours: &HashSet<OutPoint>,
+    listed_abandoned: bool,
+) -> Result<SentWrites, dw_appdb::AppDbError> {
     let read = |prefix: &str| {
         let key = format!("{prefix}{txid}");
         db.setting_lossy(scope, &key).map(|value| (key, value))
     };
-    if read(ABANDONED_PREFIX)?.1.is_none() || read(DROPPED_PREFIX)?.1.is_some() {
-        return Ok(None);
-    }
-    let prefixes = [
-        SENT_PREFIX,
-        SENT_TX_PREFIX,
-        SENT_IN_PREFIX,
-        ABANDONED_PREFIX,
-        ABANDON_RELEASE_PREFIX,
+    let [coins, copy, inputs] = [
+        read(SENT_PREFIX)?,
+        read(SENT_TX_PREFIX)?,
+        read(SENT_IN_PREFIX)?,
     ];
-    prefixes
-        .into_iter()
-        .map(read)
-        .collect::<Result<_, _>>()
-        .map(Some)
+    let marked = coins.1.is_some() || copy.1.is_some();
+    let with = |old: &Option<String>, new: Vec<String>| {
+        let kept = (old.iter().flat_map(|old| old.split(','))).filter(|e| {
+            let coin = e.split(' ').next().and_then(|o| OutPoint::from_str(o).ok());
+            coin.is_some_and(|o| ours.contains(&o))
+        });
+        let all: BTreeSet<&str> = (new.iter().map(String::as_str).chain(kept))
+            .filter(|e| !e.is_empty())
+            .collect();
+        all.into_iter().collect::<Vec<_>>().join(",")
+    };
+    let new_coins = with(&coins.1, own.iter().map(|(o, _)| o.to_string()).collect());
+    let values = own.iter().filter_map(|(o, of)| {
+        let (value, address) = of.as_ref()?;
+        Some(format!("{o} {value} {address}"))
+    });
+    let new_inputs = with(&inputs.1, values.collect());
+    // One whose copy does not read is abandoned as well.
+    let key = format!("{ABANDONED_PREFIX}{txid}");
+    let stored = (db.settings_with_prefix_lossy(scope, &key)?.into_iter()).find(|(k, _)| *k == key);
+    let is_abandoned = stored.is_some() || listed_abandoned;
+    let abandoned = (key, stored.map(|(_, value)| value.unwrap_or_default()));
+    let abandoned = (is_abandoned && read(DROPPED_PREFIX)?.1.is_none()).then_some(abandoned);
+    let mut writes = vec![
+        (coins.0.clone(), Some(new_coins)),
+        (copy.0.clone(), tx.map(serialize_hex)),
+        (inputs.0.clone(), Some(new_inputs)),
+    ];
+    let again = match abandoned {
+        Some(abandoned) => {
+            let release = read(ABANDON_RELEASE_PREFIX)?;
+            let text = |n: usize| writes[n].1.as_deref().unwrap_or_default();
+            let mark = SentMark {
+                coins: (text(0).split(','))
+                    .filter_map(|o| OutPoint::from_str(o).ok())
+                    .collect(),
+                tx: tx.cloned(),
+                kept: tx.is_some(),
+                inputs: parse_inputs(text(2)),
+            };
+            writes.extend([(abandoned.0.clone(), None), (release.0.clone(), None)]);
+            Some(SentAgain {
+                txid,
+                mark,
+                before: vec![coins, copy, inputs, abandoned, release],
+            })
+        }
+        None => None,
+    };
+    Ok(SentWrites {
+        writes,
+        marked,
+        again,
+    })
 }
 
-/// The writes that go with the sent mark of `txid`: it is no longer abandoned.
-pub(crate) fn no_longer_abandoned(txid: &str) -> [String; 2] {
-    [ABANDONED_PREFIX, ABANDON_RELEASE_PREFIX].map(|prefix| format!("{prefix}{txid}"))
+/// `writes` as [`AppDb::set_settings_durable`] takes them.
+pub(crate) fn as_settings(writes: &[(String, Option<String>)]) -> Vec<(&str, Option<&str>)> {
+    (writes.iter())
+        .map(|(key, value)| (key.as_str(), value.as_deref()))
+        .collect()
 }
 
 /// The txids `wallet`'s abandoned marks name, each by its key (an Abandon's
