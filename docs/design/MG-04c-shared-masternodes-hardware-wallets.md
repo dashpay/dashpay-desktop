@@ -9,6 +9,11 @@ desktop wallet, sign the funding transaction with coins from the hardware wallet
 Trezor". Half of that works. This document says which half, and proposes the changes that let a Trezor holder keep
 the share's principal tied to the device.
 
+**Verdict.** Funding a shared masternode straight from a Trezor can't be done: the firmware can't sign the
+registration (§1.1). That part stops here. What the device can do safely is hold the share's **refund address**,
+which it only displays, never signs for. That pins the principal to the Trezor (§1.3). The smallest version worth
+building is that alone (§7): funding stays the ordinary payment to the software wallet that users already make.
+
 D-numbers here are MG-04c's.
 
 ## 1. What a Trezor can and can't do in a shared registration
@@ -60,8 +65,23 @@ exit that costs at most the penalty plus a 0.01 DASH fee (`create_standby`, `dis
 That is most of what a hardware-wallet holder wants, and today's flow can't offer it: MG-04b D10 always takes the
 refund as a fresh receive address of the session wallet (`own_row`, `masternodes/shared/flow.rs`).
 
-The coins still have to pass through the software wallet on the way in (§1.1). Section 4 keeps that window short and
-explicit.
+The coins still have to pass through the software wallet on the way in (§1.1). Section 5.2 says how long, and §8 how
+they come back when a session fails.
+
+The flip side: the principal is only as safe as the Trezor's recovery words. If they are lost, nobody can spend the
+refund. A refund in a hidden wallet also needs the same passphrase to spend it. The app says so where the user
+chooses the Trezor (§3.2).
+
+### 1.4 What the device shows before the user approves
+
+The Trezor does only two things in this design, and both are things it already does for ordinary use:
+
+| Step | Device request | What the device shows | What it can't show |
+|---|---|---|---|
+| Choosing the refund (D4) | `GetAddress` with `show_display` (`dw_hw::verify_address`), the same request as Receive's "Verify on Trezor" | the full address, for the user to compare with the app's screen; approve or cancel | that the address will become a masternode refund; the share, the terms, the other parties |
+| Funding: the ordinary payment from the Trezor to the session wallet (made by hand in S1; prefilled by D9) | an ordinary `SignTx` of a P2PKH payment from the Trezor account | each recipient address and amount, the fee and the total; change to its own account is not shown as a recipient | that the recipient is this user's software wallet, or what the coins will fund |
+
+Nothing about the masternode is ever on the device's screen. Section 6 lists what the app checks in its place.
 
 ## 2. Proposal
 
@@ -75,6 +95,9 @@ explicit.
 | D8 | Start and join can take **exact contribution coins** | S3 |
 | D9 | **Fund from another wallet:** a prefilled ordinary payment from the Trezor, made just before joining | S3 |
 | D10 | A **return** action for the coins of a session that didn't go through | S3 |
+
+The smallest version worth building is S1 alone (§7); S2 and S3 are described so the owner can see what they would
+cost, and are out of the first version.
 
 Unchanged: the session protocol and both envelopes (dash-qt sees addresses only), the consent and funding checks,
 the charges, the fences, the D17 reservation rules, the mainnet gate (start and join are testnet-only today), and the
@@ -121,6 +144,9 @@ nobody paid. The session stores the time of verification, and the views show "Ve
 Verification is **required** here, while Receive only recommends it. The reason: the refund binds at least 100 DASH
 for good. A swapped address (malware in the renderer, a corrupt account key) can't be corrected after registration,
 and the user has the device at hand when choosing it.
+
+Before the prompt, the choice reads: "This share's Dash comes back only to this Trezor wallet. Keep its recovery words
+(and its passphrase, for a hidden wallet): without them the Dash can't be spent when the masternode ends."
 
 ### 3.3 After the row is recorded
 
@@ -195,7 +221,65 @@ Send from the session wallet, prefilled to a fresh address of the source wallet 
 charged under the normal Spend grant. The abandon spend itself still pays the session wallet (D26). Pointing it at
 another wallet would turn a fee-only exit into an outflow, which needs that wallet's grant.
 
-## 6. Tests
+## 6. What the app checks because the device can't show it
+
+The device sees an address, or an ordinary payment, and never the masternode (§1.4). Every fact below is checked by
+the app, in the software session wallet, before the step it guards:
+
+| Fact the user relies on | Checked by | When |
+|---|---|---|
+| The refund address belongs to the chosen Trezor account | the address is issued from that wallet's own receive chain and resolved to its derivation path (`hardware_address`, `own_funds_address_info`); the device derives it at that path, and the app refuses the result unless the device returns exactly the address it computed (`dw_hw` `display`, `Error::Mismatch`) | choosing the refund (D4) |
+| The user compared it on the device | the row is recorded only after the device's approval; there is no unverified path | choosing the refund (D4) |
+| The registration pays the principal back to that address | MG-04b's consent check: the transaction's share table carries this wallet's row exactly as recorded (owner key, amount, refund, reward), else `shared_funding_mismatch{row_changed}`; `payloadMatchesEnvelope` | every consent and funding signature (MG-04b §4) |
+| Nothing else of the wallet is spent, and the debit is exactly the share | MG-04b's own-debit rule `I − C`, `foreign_input`, `signedOnlyOwnInputs` | every consent and funding signature |
+| The terms are the ones the user saw (operator key, voting key, penalty, period) | MG-04b's terms diff and consent digest | approval |
+| The address is valid as a refund under Core's rules | `dw-protx::shared::rules`: P2PKH or P2SH, unique among refunds, not the voting key or an owner key | building the row |
+| The principal is still bound to that address after registration | the registration as mined is the one the wallet signed (txid in the history); dissolutions are checked against `BuildDissolution` (MG-04b §5.1) | every dissolution the wallet signs |
+| (D9 only) The Trezor payment goes to this user's session wallet, for exactly the share | the recipient is a fresh receive address the app issued in the session wallet and resolves as that wallet's own; the amount equals the target; the user compares the address on the device with the app | building the prefilled payment |
+
+## 7. Smallest version worth building, and what stays out
+
+**Build: S1 alone (D3–D6), with a Trezor wallet as the only other wallet offered.** The user funds the session
+wallet with an ordinary payment from the Trezor beforehand, as `hardware-wallets.md` already describes for funding a
+software wallet, then starts or joins and picks the Trezor as the refund. This needs no new signing request, no new
+transaction type on the device and no envelope change. It delivers the property that matters (§1.3): once the
+masternode is registered, its share can only go back to the Trezor.
+
+S1's parts: `RefundChoice::{ThisWallet, Wallet}`, `RewardChoice::Wallet`, the device verification, D6's state rule,
+`dwcli`, the facade fields with their E0-13 rows, [`mn-engine.md`](../contracts/mn-engine.md)'s contract delta, the
+MG-10b picker and its copy. It goes through the funds gate (engine review Y, as MG-04b).
+
+**Out of the first version:**
+- **S2, a typed refund address (D7).** It is the one place a typo or a swapped clipboard binds at least 100 DASH to a
+  stranger for good. Reconsider only on demand, and then with Send's full-address review.
+- **S3, coin control and the prefilled funding and Return (D8–D10).** These are conveniences: they shorten nothing
+  that §5.2's protocol limit doesn't already fix, and the manual payment works today.
+- Signing the registration on a Trezor, directly or through PSBT (D1).
+- An owner key on the device (D2).
+- Other hardware vendors: the app supports Trezor only (`hardware-wallets.md`).
+- A Core change to allow external collateral for shared masternodes: consensus, not this wallet.
+- Anything operator-side (repo `CLAUDE.md`, product scope).
+
+## 8. Failure and recovery
+
+Each party's Dash stays in that party's own wallet until the registration is mined. No party, the coordinator
+included, ever holds another party's coins. MG-04b adds no timeout (D20), and neither does this design.
+
+| Where it stops | Whose Dash is held, where | For how long | How it comes back |
+|---|---|---|---|
+| The device refuses, is unplugged, times out or is the wrong wallet while verifying the refund | nobody's: nothing is reserved before the row is recorded | — | start or join again with the device connected; the unused address stays in the Trezor's book |
+| The Trezor's funding payment is refused or unplugged before approval | nobody's: nothing was sent | — | pay again; the existing hardware Send behavior |
+| The funding payment's result is unknown (approved, then disconnect) | the user's, either still on the Trezor or already in the session wallet | until it shows in Activity | the existing rule: check Activity for the transaction ID before paying again |
+| Funded the session wallet, never joined | the user's, unreserved, in the session wallet | until the user acts | an ordinary Send back to the Trezor (S3 makes it one button) |
+| Joined or started, before this wallet's funding signature left (`out_at` unset): another party goes silent, or the user changes their mind | the user's contribution, locked by the session in the session wallet | until the user discards | `discard_shared_session` releases the locks at once (MG-04b §9.3); then the Send back |
+| This wallet's funding signature left (`out_at` set), and the registration never appears: a party stopped, double-spent or under-funded, or the coordinator never sent | the user's contribution, still locked in the session wallet; the registration could still be mined while every signature exists | until the registration is mined or the user abandons | `abandon_shared_session` spends one of the session's coins back to the session wallet (one ordinary fee); once that or the registration is in a block (about 2.5 minutes), the locks are released; then the Send back. Before that block, the registration may still win the race, and then the masternode simply exists with the refund on the Trezor |
+| Registered, then a party wants out or disappears | the principal, in the collateral; no party can spend it except by a dissolution | until a dissolution | any owner can dissolve alone: early, its own share pays the penalty and the fee; after the early period, only the fee. Every dissolution pays this share's principal to the Trezor refund. The standby file (MG-04b §9.4) lets the user dissolve even after losing the software wallet |
+| The software wallet is stolen or compromised after registration | the principal, still in the collateral | — | the thief can redirect this share's rewards or dissolve early, costing at most the penalty plus 0.01 DASH; the principal still goes to the Trezor |
+| The Trezor's recovery words are lost | the principal, paid to the refund address on dissolution | permanently | none. The choice screen says so (§3.2) |
+
+A mixed session with dash-qt parties behaves the same: the refund is just an address in the envelope (§3.4).
+
+## 9. Tests
 
 Engine (`masternodes/shared/tests`), each with a mutant that a test kills:
 
@@ -204,42 +288,22 @@ Engine (`masternodes/shared/tests`), each with a mutant that a test kills:
 - Hardware refund: the row is recorded only after a successful `trezor_verify_address`. Refusal, cancel and timeout
   record nothing and reserve nothing. Mutant: verification skipped. Uses the existing emulator double in unit tests;
   the opt-in emulator run follows `hardware-wallets.md`.
-- `Address`: a keys-only account address of the session wallet is refused (one per account type, as MG-04 D55's
-  test); P2PKH and P2SH are accepted; a non-standard script is refused.
 - The three-wallet in-process creation (MG-04b's T0) with one participant's refund in a fourth, watch-only wallet:
   the registration's share table carries that script, the consent and funding checks pass, and the dissolution
   confirms through the refund wallet's history (D6 rule 1). Mutants: the history lookup reads the session wallet; the
   scan guard uses the session wallet's checkpoint.
-- D6 rule 2: an `Address` refund's own dissolution and another party's both read `confirmed{delisted_unseen}` only
-  once the scan bound holds.
-- `inputs`: exactly the given coins, a coin of another row refused, short of the target refused, dust change folded
-  into the fee. Mutant: the selection falls back to largest-first.
+- D6 rule 2, with the refund wallet removed: an own dissolution and another party's both read
+  `confirmed{delisted_unseen}`, and only once the scan bound holds.
+- Recovery: discard before `out_at` releases the locks, and abandon after it keeps them until a block. These are
+  MG-04b's existing tests, re-run with a Trezor refund.
 - dash-qt oracle: an envelope whose participant refund is an outside address parses and merges unchanged (MG-04b
   D78's fixture with one refund replaced).
+- S2 and S3, if built later: `Address` refuses the session wallet's keys-only account addresses (as MG-04 D55's test)
+  and non-standard scripts; `inputs` uses exactly the given coins and refuses a coin of another row. Mutant: falls
+  back to largest-first.
 
-UI (MG-10b): the destination picker, the device prompt, "Returns to", the funding note and Return, each in light and
+UI (MG-10b): the destination picker, the device prompt, the recovery-words note and "Returns to", each in light and
 dark, with before and after images on the PR (repo `CLAUDE.md`).
-
-## 7. Slices
-
-- **S1, refund and reward to another wallet (D3–D6).** Engine, `dwcli`, the facade fields with their E0-13 rows,
-  [`mn-engine.md`](../contracts/mn-engine.md)'s contract delta, and the MG-10b picker. This one delivers the
-  security property of §1.3.
-- **S2, refund to a given address (D7).** Small on top of S1. It is listed separately because it lets a typo or a
-  swapped clipboard bind the principal to a stranger. Recommendation: ship it with the full-address review that Send
-  uses, or drop it if the owner prefers wallets in the app only. P2SH also allows a multisig refund.
-- **S3, funding (D8–D10).** Coin control on start and join, plus the prefilled Send and Return. Without S3, a Trezor
-  holder can still get S1's property by sending to the software wallet by hand first.
-
-The tier is MG-04b's: engine review Y, and all three slices go through the funds gate.
-
-## 8. Not proposed
-
-- Signing the registration on a Trezor, directly or through PSBT (D1).
-- An owner key on the device (D2).
-- Other hardware vendors: the app supports Trezor only (`hardware-wallets.md`).
-- A Core change to allow external collateral for shared masternodes: consensus, not this wallet.
-- Anything operator-side (repo `CLAUDE.md`, product scope).
 
 ## D-rows
 
@@ -255,3 +319,4 @@ The tier is MG-04b's: engine review Y, and all three slices go through the funds
 | D8 | `inputs` on start and join; the D17 rules unchanged. | Funding from a hardware wallet needs the contribution to be exactly the coin it sent, with no change. |
 | D9 | Funding from a hardware wallet is an ordinary prefilled Send to the session wallet, made just before joining. | It is the only transaction the device can authorize (§1.1). The window is as short as the protocol allows, and the user is told so. |
 | D10 | Return is a prefilled Send under the normal grant; the abandon spend keeps paying the session wallet. | Redirecting the abandon spend would turn a fee-only exit into an outflow that needs another grant. |
+| D11 | The first version is S1 with a Trezor wallet as the only other wallet; S2 and S3 stay out. | S1 alone gives the property that matters (§1.3) with no new device request; S2 adds the only path where a user error loses principal; S3 is convenience over a manual payment that already works. |
