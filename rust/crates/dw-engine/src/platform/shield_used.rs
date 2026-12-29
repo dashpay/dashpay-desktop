@@ -366,10 +366,11 @@ async fn payment(
         // First: a pass may end between two reads, and a payment it found
         // must not count without a note that came back with it.
         let sent = lib.sent_notes().await?;
-        let (rows, spent) = lib.known_history().await?;
+        let (rows, spends) = lib.known_history().await?;
+        let outputs = spends.into_iter().flat_map(|(_, (outputs, _))| outputs);
         Ok::<_, PlatformError>(Some(Notes {
             rows,
-            spent,
+            spent: outputs.collect(),
             linked: linked.into_iter().map(|(_, row)| row).collect(),
             own: lib.all_notes().await?,
             sent,

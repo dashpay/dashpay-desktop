@@ -6,7 +6,7 @@
 import { biometricMethod, credentialChanged, ONBOARDING_PIN_WAIT_MS, unlockMethod, useDeviceProtected, useDeviceUnlock, useKeysAreItsBackup, usePinAvailable, usePinOfferDecided, useUnlockMethodName } from "../app/useDeviceUnlock";
 import { isPinWallet } from "../app/pin";
 import { PinChoices } from "../components/PinChoices";
-import { PinDots, PinKeys, PinStatus, useNewPin } from "../components/PinPad";
+import { PinAsked, PinDots, PinKeys, PinStatus, useNewPin } from "../components/PinPad";
 import { useBackHandler, useBackSuspended } from "../app/navigation";
 import { useCompact } from "../app/layout";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -44,6 +44,7 @@ import { VectorIcon } from "../components/icons/vector";
 import { focusIsLost } from "../components/sheet";
 import { AdvancedDisclosure } from "../components/AdvancedDisclosure";
 import { SwitchInput } from "../components/adaptive";
+import { useEmptied } from "../app/emptiedField";
 
 const BACK_STEPS: ReadonlySet<OnboardingStep> = new Set([
   "hardware",
@@ -759,6 +760,7 @@ function FileDetails({ model, network }: { model: OnboardingModel; network: stri
   const plan = file.plan!;
   const info = file.info!;
   const [passphrase, setPassphrase] = useState("");
+  const passphraseField = useEmptied<HTMLInputElement>(passphrase);
   const [name, setName] = useState("");
   const backup = plan.kind === "dwBackup";
   // One of the app's own is told by when it was made: its file's name is only a long id.
@@ -806,6 +808,7 @@ function FileDetails({ model, network }: { model: OnboardingModel; network: stri
               <div className="form-field">
                 <label htmlFor={`${id}-pass`}>{t(backup ? "onboarding.file.backupPassphrase" : "onboarding.file.walletDatPassphrase")}</label>
                 <input
+                  ref={passphraseField}
                   id={`${id}-pass`}
                   type="password"
                   data-testid="restore-file-passphrase"
@@ -979,11 +982,12 @@ function SetPin({ model, offerBiometric, onPassphrase }: { model: OnboardingMode
   // What was read of a wallet wiped before this one says nothing of the new PIN.
   useEffect(() => credentialChanged(client), [client]);
   const { entry, confirming, mismatch, choose } = useNewPin({ disabled: model.busy, onPin: (pin) => model.choosePin(pin, offerBiometric) });
-  // The title changes in place: focus stays on the step, and a screen reader hears the new title.
+  const asked = confirming ? t("lock.pin.confirm") : t("lock.pin.set");
   return (
     <div className="pin-step" data-testid="onboarding-pin">
       <div className="pin-step-head">
-        <Title key={confirming ? "confirm" : "set"}>{confirming ? t("lock.pin.confirm") : t("lock.pin.set")}</Title>
+        <Title key={confirming ? "confirm" : "set"}>{asked}</Title>
+        <PinAsked>{asked}</PinAsked>
         <PinDots entry={entry} testId="onboarding-pin" />
         <PinStatus testId="onboarding-pin-status" status={mismatch ? t("lock.pin.mismatch") : model.passphraseError} refusal={entry.shake} />
       </div>
@@ -1088,6 +1092,8 @@ export function CreateAdvanced({ model, onUnsaved }: { model: OnboardingModel; o
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const newField = useEmptied<HTMLInputElement>(text);
+  const repeatField = useEmptied<HTMLInputElement>(confirmation);
   const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const added = model.bip39Passphrase !== "";
@@ -1171,11 +1177,11 @@ export function CreateAdvanced({ model, onUnsaved }: { model: OnboardingModel; o
               <form className="secret-form" onSubmit={submit}>
                 <div className="form-field">
                   <label htmlFor={`${id}-new`}>{t("components.phrase.bip39")}</label>
-                  <input id={`${id}-new`} type="password" autoComplete="off" data-testid="create-bip39-new" value={text} onChange={(e) => edit({ text: e.target.value })} />
+                  <input ref={newField} id={`${id}-new`} type="password" autoComplete="off" data-testid="create-bip39-new" value={text} onChange={(e) => edit({ text: e.target.value })} />
                 </div>
                 <div className="form-field">
                   <label htmlFor={`${id}-repeat`}>{t("components.passphrase.repeat")}</label>
-                  <input id={`${id}-repeat`} type="password" autoComplete="off" data-testid="create-bip39-repeat" value={confirmation} onChange={(e) => edit({ confirmation: e.target.value })} />
+                  <input ref={repeatField} id={`${id}-repeat`} type="password" autoComplete="off" data-testid="create-bip39-repeat" value={confirmation} onChange={(e) => edit({ confirmation: e.target.value })} />
                 </div>
                 <label className="check-row">
                   <input

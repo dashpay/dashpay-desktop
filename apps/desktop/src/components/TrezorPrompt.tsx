@@ -5,6 +5,7 @@ import { useT } from "../i18n";
 import { DashButton, VisuallyHidden } from "./basics";
 import { Sheet } from "./sheet";
 import { hiddenWalletAnswer, passphraseProblem, PIN_GRID, PIN_MAX, PinEntry, type PassphraseProblem } from "./trezorEntry";
+import { useEmptied } from "../app/emptiedField";
 
 export function TrezorPromptHost() {
   const prompt = useTrezorPrompt();
@@ -112,6 +113,8 @@ function HiddenWalletForm({ prompt }: { prompt: ShownTrezorPrompt }) {
   const pair = prompt.kind === "pairPassphrase";
   const field = useRef<HTMLInputElement>(null);
   const repeat = useRef<HTMLInputElement>(null);
+  const emptied = useEmptied(undefined, field);
+  const repeatEmptied = useEmptied(undefined, repeat);
   const [filled, setFilled] = useState(false);
   const [problem, setProblem] = useState<PassphraseProblem | null>(null);
   const wipe = () => {
@@ -119,12 +122,6 @@ function HiddenWalletForm({ prompt }: { prompt: ShownTrezorPrompt }) {
     if (repeat.current) repeat.current.value = "";
     setFilled(false);
   };
-  useLayoutEffect(() => {
-    const inputs = [field.current, repeat.current];
-    return () => {
-      for (const input of inputs) if (input) input.value = "";
-    };
-  }, []);
   const edit = () => {
     const text = field.current?.value ?? "";
     setFilled(text !== "");
@@ -160,7 +157,7 @@ function HiddenWalletForm({ prompt }: { prompt: ShownTrezorPrompt }) {
       <div className="form-field">
         <label htmlFor={`${id}-field`}>{t("onboarding.hardware.prompt.field")}</label>
         <input
-          ref={field}
+          ref={emptied}
           id={`${id}-field`}
           type="password"
           autoComplete="off"
@@ -178,7 +175,7 @@ function HiddenWalletForm({ prompt }: { prompt: ShownTrezorPrompt }) {
         <div className="form-field">
           <label htmlFor={`${id}-repeat`}>{t("onboarding.hardware.prompt.repeat")}</label>
           <input
-            ref={repeat}
+            ref={repeatEmptied}
             id={`${id}-repeat`}
             type="password"
             autoComplete="off"

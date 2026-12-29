@@ -14,6 +14,7 @@ import { CaptureGuard, ui } from "../app/ui";
 import { DashButton } from "./basics";
 import { SheetClose } from "./sheet";
 import { PinPadView, useCountdown, usePinEntry, type PinBiometricKey } from "./PinPad";
+import { useEmptied } from "../app/emptiedField";
 
 /** Four bars and the strength's name. */
 export function StrengthMeter({ strength }: { strength: Strength }) {
@@ -54,6 +55,8 @@ export function NewPassphraseForm({
   const id = useId();
   const [text, setText] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const newField = useEmptied<HTMLInputElement>(text);
+  const repeatField = useEmptied<HTMLInputElement>(confirmation);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const [a, b] = [text, confirmation];
@@ -67,6 +70,7 @@ export function NewPassphraseForm({
       <div className="form-field">
         <label htmlFor={`${id}-new`}>{t("components.passphrase.new")}</label>
         <input
+          ref={newField}
           id={`${id}-new`}
           type="password"
           autoComplete="new-password"
@@ -85,6 +89,7 @@ export function NewPassphraseForm({
       <div className="form-field">
         <label htmlFor={`${id}-repeat`}>{t("components.passphrase.repeat")}</label>
         <input
+          ref={repeatField}
           id={`${id}-repeat`}
           type="password"
           autoComplete="new-password"
@@ -290,6 +295,7 @@ export function PassphrasePrompt({
   const t = useT();
   const id = useId();
   const [text, setText] = useState("");
+  const emptied = useEmptied<HTMLInputElement>(text);
   const device = useDeviceProtected();
   const unknown = useDeviceProtectedUnknown();
   const unlock = useDeviceUnlock();
@@ -359,6 +365,7 @@ export function PassphrasePrompt({
       <div className="form-field">
         <label htmlFor={id}>{t("components.passphrase.passphrase")}</label>
         <input
+          ref={emptied}
           id={id}
           type="password"
           autoComplete="current-password"

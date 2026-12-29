@@ -9,6 +9,7 @@ import {
   cardsrelayStatusHint,
   combineOrders,
   findMerchantForOrder,
+  merchantToBuyAgain,
   forgetSignedOutOrders,
   mergeMerchants,
   pickOffersForAmount,
@@ -119,6 +120,24 @@ describe("CardsRelay cards in pounds and euros", () => {
     expect(findMerchantForOrder("Mock Dual", inPounds)).toBe(inPounds[0]);
     expect(findMerchantForOrder("Mock Dual Gift Card £10", inPounds)).toBe(inPounds[0]);
     for (const list of [rows, [...rows].reverse()]) expect(findMerchantForOrder("Mock Dual", list)?.currency).toBe("USD");
+  });
+
+  it("are never what \"Buy again\" opens for an order in another currency", () => {
+    const onlyPounds = mergeMerchants([], [], [], [], [pounds]);
+    expect(onlyPounds.map((r) => [r.key, r.currency])).toEqual([["mock dual", "GBP"]]);
+    expect(merchantToBuyAgain("Mock Dual Gift Card $25", "USD", onlyPounds)).toBeNull();
+    expect(merchantToBuyAgain("Mock Dual Gift Card £10", "GBP", onlyPounds)).toBe(onlyPounds[0]);
+    for (const cards of [[dollars, pounds], [pounds, dollars]]) {
+      const rows = mergeMerchants([], [], [], [], cards);
+      for (const currency of ["USD", "GBP"]) expect(merchantToBuyAgain("Mock Dual", currency, rows)?.currency).toBe(currency);
+      expect(merchantToBuyAgain("Mock Dual", "EUR", rows)).toBeNull();
+    }
+  });
+
+  it("don't send \"Buy again\" to another brand whose name starts the same", () => {
+    const rows = mergeMerchants([], [], [], [], [pounds, listing({ id: "mock", name: "Mock", countries: ["GLOBAL"] })]);
+    expect(rows.map((r) => [r.key, r.currency])).toEqual([["mock dual", "GBP"], ["mock", "USD"]]);
+    expect(merchantToBuyAgain("Mock Dual", "USD", rows)).toBeNull();
   });
 
   it("are a row each beside the same name in dollars, whichever comes first, with a star each that lasts", () => {

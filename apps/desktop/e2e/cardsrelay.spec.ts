@@ -158,6 +158,68 @@ test("a card in pounds that is gone leads to another of its name in pounds, not 
   await expect(page.getByTestId("gift-purchase-pane").getByLabel("Card value (GBP)")).toBeVisible();
 });
 
+test("an expired CTX order in dollars leads to Stores when its name is sold in pounds only", async ({ page }) => {
+  await openCardsRelay(page, "light");
+  await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const order = {
+      id: "ctx-order-1", walletId: world.wallets[0].summary.walletId, merchantName: "Fixture Barcode", cents: 2500, status: "unpaid",
+      invoice: { address: "yMsgnH1xKGa85n4bq2imrZbG2KgrmGttAV", duffs: 12_345_678 }, request: null, txid: null, paymentUnknown: false,
+      createdAt: 1_700_000_000, expiresAt: 1_700_000_120, paid: false, redeemHost: null,
+    } as NonNullable<typeof world.ctxGiftCards>["orders"][number];
+    world.ctxGiftCards = { account: { kind: "signedIn", email: "ctx@example.invalid" }, pendingEmail: null, orders: [order], nextOrderId: 2 };
+  });
+  await page.getByTestId("sidebar-settings").click();
+  await page.getByRole("checkbox", { name: "CTX", exact: true }).check({ timeout: 3000 });
+  await page.getByTestId("sidebar-explore").click();
+  await page.getByTestId("explore-scope-all").click();
+  await pickCountry(page, "GB");
+  await expect(giftRow(page, "fixture barcode")).toContainText("Worldwide · USD");
+
+  // Sold in both: again in dollars.
+  await openOrder(page, "ctx-order-1");
+  await page.getByRole("button", { name: "Buy again" }).click();
+  await page.getByTestId("gift-amount-2500").click();
+  await expect(page.getByTestId("gift-summary")).toContainText("$24.83");
+
+  // An order of a brand sold here in pounds only: the way on is Stores, not that card.
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxGiftCards!.orders[0].merchantName = "Fixture Bookshop"));
+  await page.getByTestId("gift-purchase-pane").locator(".gift-close").click();
+  await openOrder(page, "ctx-order-1");
+  await expect(page.getByTestId("gift-order-pane")).toContainText("Fixture Bookshop");
+  await expect(page.getByTestId("gift-order-pane")).toContainText("$25.00");
+  await expect(page.getByRole("button", { name: "Buy again" })).toHaveCount(0);
+  await page.getByTestId("gift-other-store").click();
+  await expect(page.getByTestId("gift-cards")).toHaveCount(0);
+  await expect(page.getByTestId("explore-search")).toHaveValue("");
+});
+
+test("an expired order in pounds can be bought again, or leads to Stores where such cards are not sold", async ({ page }) => {
+  await openCardsRelay(page, "light");
+  await pickCountry(page, "GB");
+  await openGift(page, "fixture bookshop");
+  await page.getByTestId("gift-amount-5000").click();
+  await page.getByTestId("gift-quote-submit").click();
+  await signInInline(page);
+  await page.getByTestId("gift-quote-submit").click();
+  await expect(page.getByRole("button", { name: "Continue to Pay" })).toBeVisible();
+  await page.clock.setSystemTime(Date.now() + 31 * 60_000);
+
+  await openOrder(page, "cr-order-1");
+  await page.getByRole("button", { name: "Buy again" }).click();
+  await page.getByTestId("gift-amount-5000").click();
+  await expect(page.getByTestId("gift-summary")).toContainText("£47.50");
+
+  await page.getByTestId("gift-purchase-pane").locator(".gift-close").click();
+  await page.getByTestId("explore-my-cards-back").click();
+  await pickCountry(page, "US");
+  await openOrder(page, "cr-order-1");
+  await expect(page.getByTestId("gift-order-pane")).toContainText("This price expired");
+  await expect(page.getByRole("button", { name: "Buy again" })).toHaveCount(0);
+  await page.getByTestId("gift-other-store").click();
+  await expect(page.getByTestId("gift-cards")).toHaveCount(0);
+});
+
 test("a new price for a card in pounds never opens the card of that name in dollars", async ({ page }) => {
   await openCardsRelay(page, "light");
   await pickCountry(page, "GB");

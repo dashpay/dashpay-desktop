@@ -15,7 +15,8 @@ import type { ReviewAtPress } from "../components/sheet";
 type Api = Pick<Backend, "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "authorizePlatformSend" | "authorizeSet" | "listWallets">>;
 
 /** A vault purpose. `handsOver`: a `platformOp` that gives away something the spending limit can't
- * count (a username, tokens), so it is asked for each time, as a payment over the limit is. `pays`: the
+ * count (a username, tokens), or a `shieldPayment` that may pay someone twice, so it is asked for each time, as a
+ * payment over the limit is. `pays`: the
  * payment a move is for, approved with it under a grant of its own (`spendGrant`). */
 type VaultAsk = GrantPurposeSpec & { handsOver?: boolean; pays?: { maxDuffs: number; to: PaymentTarget } };
 
@@ -25,8 +26,8 @@ type IssuedGrant = AuthGrant & { spendGrant?: AuthGrant };
 export type GrantAsk = VaultAsk | { kind: "platformSend"; operation: string; credits?: string };
 
 export function grantPurposes(ask: VaultAsk): [GrantPurposeSpec] | [GrantPurposeSpec, GrantPurposeSpec] {
-  if (ask.kind !== "platformOp") return [ask];
   const { pays, handsOver: _, ...move } = ask;
+  if (move.kind !== "platformOp") return [move];
   return pays === undefined ? [move] : [move, { kind: "payment", ...pays }];
 }
 
@@ -37,7 +38,7 @@ export function grantPurposes(ask: VaultAsk): [GrantPurposeSpec] | [GrantPurpose
 export function needsPassphrase(purpose: GrantAsk, lock: LockStatus, paymentAuth: boolean): boolean {
   if (!lock.encrypted) return false;
   if (purpose.kind === "appConnect" || purpose.kind === "appDisconnect" || purpose.kind === "appSign") return true;
-  if (purpose.kind === "platformOp" && purpose.handsOver) return true;
+  if ((purpose.kind === "platformOp" || purpose.kind === "shieldPayment") && purpose.handsOver) return true;
   if (purpose.kind === "spend" || purpose.kind === "payment" || purpose.kind === "platformOp" || purpose.kind === "platformSend" || purpose.kind === "shieldPayment") return paymentAuth || lock.state !== "unlocked";
   return lock.state !== "unlocked";
 }
