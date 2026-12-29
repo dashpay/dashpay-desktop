@@ -382,8 +382,8 @@ used caches, so a branch whose workflows still save their own caches can push `m
 were `ci-Linux` 5.0 GB, `ci-macOS` 1.8 GB, `ci-Windows` 3.1 GB when last saved, and about 0.4 GB of node, apt and
 pinned-source caches: with `ci-mingw-Linux` (1.6 GB) as well they did not fit, and `ci-Windows` was evicted.
 Without it they come to about 10.3 GB at the old `ci-Windows` size, which the smaller Windows cache (no
-`cargo build --workspace` units) brings under the limit, though with little headroom. The Windows deep-link job builds `dw-app` from `ci-Windows`, which no longer holds `dw-app`'s dependencies,
-so it compiles more of its graph than before; it runs beside the engine job and finishes well before it.
+`cargo build --workspace` units) brings under the limit, though with little headroom. The Windows deep-link job builds `dw-app` from `ci-Windows` too. On 12-29 the caches
+came to 11.6 GB, no `ci-Windows` was among them, and the nightly's Windows jobs compiled everything.
 
 **Disk.** The hosted runners have less free disk than agentbox, so the workflows set
 `DWD_MIN_FREE_GB=5` for `scripts/disk-guard.sh`. The nightly and release jobs and `ci.yml`'s Tauri E2E
@@ -623,7 +623,7 @@ So, trimming only (no new runners):
 | Phone UI tests | `phone-ui.yml` with all three projects of `playwright.mobile.config.ts`, in 18 shards, six at a time. |
 | Deep links (linux, macos, windows) | U-01: debug `--features selftest` bundle per OS (deb, app, NSIS) tested with `ci/github/deep-links.sh` (scheme registration, OS-opened links, and cold start with a saved `network.json`). |
 | macOS (engine) | `cargo test --workspace --locked -j2` on `macos-latest` (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), saving the `ci-macOS` Rust cache on `main`. |
-| Windows (engine) | `cargo test --workspace --exclude dw-app --locked` and MSVC `cargo clippy --workspace --all-targets`, then `-p dw-app --features selftest`, on `windows-latest` (the only Windows lint), saving the `ci-Windows` Rust cache on `main`. |
+| Windows (engine) | `cargo test --workspace --locked` (`dw-app` included, #3148) and MSVC `cargo clippy --workspace --all-targets`, then `-p dw-app --features selftest`, on `windows-latest` (the only Windows lint), saving the `ci-Windows` Rust cache on `main`. |
 
 GitHub runs `schedule` triggers only from the repository's default branch, which is `main`. To start a run by
 hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the ten
@@ -869,12 +869,12 @@ each write. Nothing is signed by hand and no PGP key is involved before 1.0; see
    shim, an upstream fix, or the `x86_64-pc-windows-gnu` target that dash-evo-tool ships with.
 
    The shim is on the include path of every C file the Windows jobs compile, not only rs-x11-hash's.
-6. **`dw-app`'s tests are left out on Windows.** Tauri's Windows binaries need the Common Controls v6
-   manifest, and `tauri_build` embeds it into the app's bins only, so test binaries that link Tauri fail to
-   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). The Windows job runs
-   `cargo test --workspace --exclude dw-app`. The fix belongs
-   in G-01's `rust/crates/dw-app/build.rs`: embed the manifest for every target of the crate, as the projects
-   in tauri#13419 do. Then drop the `--exclude`. On Windows, `clippy` checks `dw-app` and the deep-link job builds and links it.
+6. **Closed: `dw-app`'s tests were left out on Windows (#3148).** Tauri's Windows binaries need the Common Controls v6
+   manifest, and `tauri_build` embeds it into the app's bins only, so test binaries that link Tauri failed to
+   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). `rust/crates/dw-app/build.rs` has the linker embed the same
+   manifest (`windows/app.manifest`) in every target of the crate instead. A test that cannot run on Windows says why
+   beside it (`cfg_attr(windows, ignore = "…")`): the saved WalletConnect sessions, the logo cache on disk and the
+   AppImage's data folders.
 7. **Closed: the nightly SwiftCrossUI AT-SPI demo.** Retired with the Swift apps; the Tauri app's Linux
    screen-reader check is `apps/desktop/scripts/atspi-walk-docker.sh`.
 8. **Closed: `tauri-selftest.yml` retired.** Superseded by `e2e-tauri-linux`, `macos-qa.yml`, and `rc-smoke.yml` (`gate.yml` was retired after G-02/G-03).
