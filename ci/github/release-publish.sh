@@ -468,10 +468,11 @@ phone_notes() {
   elif [[ "$android_missing" == failed ]]; then
     echo "- **Android**: no APK in this candidate: its build or signing job failed."
   fi
+  local ios="- **iOS**: iPhone and iPad, iOS 18 or later. Install it with TestFlight, Apple's app for test versions: open https://testflight.apple.com/join/paJDbEfq on the device. TestFlight also brings you the next versions and keeps your wallet; this one can arrive there some hours after this page. Do not delete the app to update: deleting it deletes the wallet. The project has tested it on the iOS simulator only, so report what looks wrong."
   if ((has_ipa)); then
-    echo "- **iOS** ([$ipa_name]($base/$ipa_name)): iPhone and iPad, iOS 18 or later, **unsigned**. Install it by re-signing it with your own Apple ID in AltStore, SideStore, Sideloadly or Xcode. With a free Apple ID the app stops opening after 7 days until you re-sign it, and re-signing with the same tool and Apple ID keeps its data. On iOS a wallet needs a passphrase (there is no keychain or Face ID unlock yet). Not yet run on a device."
+    echo "$ios To sign it yourself instead, use the **unsigned** [$ipa_name]($base/$ipa_name)."
   elif [[ -n "$ios_missing" ]]; then
-    echo "- **iOS**: no IPA in this candidate: its build job failed."
+    echo "$ios There is no IPA in this candidate: its build job failed."
   fi
 }
 

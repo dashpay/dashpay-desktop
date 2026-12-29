@@ -16,10 +16,13 @@
 # `update_to` by a stand-in for github.com on the runner (ci/update-test/), installs them and restarts. Only those steps
 # run, and they spend nothing.
 #
-#   gh workflow run macos-qa.yml --ref <branch> -f tag=v1.0.0-rc.N -f sha=<commit the tag points at>
+# The release checks start the app on Apple silicon only. With mac=intel this starts the other half, which no release up to
+# 1.0.2 did (#3146).
+#
+#   gh workflow run macos-qa.yml --ref <branch> -f tag=v1.0.0-rc.N -f sha=<commit the tag points at> [-f mac=intel]
 name: macOS release QA
-# promotion-gate.sh and ship.sh find the run by this title. A run of only some steps gets another one.
-run-name: ${{ inputs.build && format('macOS app test{0} of {1}, build {2}, files {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.build, inputs.files) || inputs.manifest && format('macOS update test before release{0} from {1} to v{2}, update manifest {3}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to, inputs.manifest) || inputs.sums && format('macOS app test{0} of {1}, SHA256SUMS {2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('macOS update test{0} from {1} to v{2}', inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('macOS release QA of {0}', inputs.tag) }}
+# promotion-gate.sh and ship.sh find the run by this title. A run on an Intel Mac or of only some steps gets another one.
+run-name: ${{ inputs.build && format('macOS app test{0} of {1}, build {2}, files {3}', inputs.mac == 'intel' && ' on Intel' || inputs.only && ' (some steps)' || '', inputs.tag, inputs.build, inputs.files) || inputs.manifest && format('macOS update test before release{0} from {1} to v{2}, update manifest {3}', inputs.mac == 'intel' && ' on Intel' || inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to, inputs.manifest) || inputs.sums && format('macOS app test{0} of {1}, SHA256SUMS {2}', inputs.mac == 'intel' && ' on Intel' || inputs.only && ' (some steps)' || '', inputs.tag, inputs.sums) || inputs.update_to && format('macOS update test{0} from {1} to v{2}', inputs.mac == 'intel' && ' on Intel' || inputs.only && ' (some steps)' || '', inputs.tag, inputs.update_to) || format('macOS release QA{0} of {1}', inputs.mac == 'intel' && ' on Intel' || '', inputs.tag) }}
 
 on:
   workflow_dispatch:
@@ -41,6 +44,11 @@ on:
         type: choice
         options: [light, dark]
         default: light
+      mac:
+        description: The machine. Only an Intel one starts the Intel half of the app; promotion-gate.sh doesn't count that run
+        type: choice
+        options: [arm64, intel]
+        default: arm64
       only:
         description: Steps to run, a regex of step names with their prerequisites (empty runs every step)
         type: string
@@ -97,7 +105,7 @@ env:
 jobs:
   macos:
     name: Installed macOS
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac == 'intel' && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,6 +225,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: macos-qa-${{ inputs.tag }}-${{ inputs.theme }}${{ inputs.update_to != '' && '-update' || '' }}${{ inputs.build && '-build' || '' }}
+          name: macos-qa-${{ inputs.tag }}-${{ inputs.theme }}${{ inputs.update_to != '' && '-update' || '' }}${{ inputs.build && '-build' || '' }}${{ inputs.mac == 'intel' && '-intel' || '' }}
           path: ${{ runner.temp }}/macos-qa/
           if-no-files-found: warn
