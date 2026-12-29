@@ -1926,7 +1926,7 @@ impl NetworkSession {
     /// there. Returns whether any changed.
     pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
         let mut changed: Vec<Txid> = Vec::new();
-        let held = loop {
+        let mut held = loop {
             let (replacements, in_blocks, demoted, spent) =
                 (self.hub.history).read_wallet(&wallet, |h| {
                     let candidates = (h.fork_demoted_blocks(), h.spent_in_blocks());
@@ -1981,9 +1981,16 @@ impl NetworkSession {
             return false;
         }
         self.hub.pump.mark_history(wallet, Some(&changed));
-        if let Ok(live) = self.live() {
-            let appdb = Arc::clone(&live.appdb);
-            tokio::task::spawn_blocking(move || crate::fork_marks::clear(&appdb, wallet, &held));
+        if let Ok(appdb) = self.live().map(|live| Arc::clone(&live.appdb)) {
+            // One that left its block again meanwhile has a new mark.
+            let _marks = self.fork_marks.lock().await;
+            (self.hub.history).read(&wallet, |txs| {
+                held.retain(|t| (txs.get(t)).is_some_and(|e| e.context.block_info().is_some()));
+            });
+            let clear = move || crate::fork_marks::clear(&appdb, wallet, &held);
+            if let Err(error) = tokio::task::spawn_blocking(clear).await {
+                tracing::warn!(%wallet, %error, "the marks of records back in their block stay");
+            }
         }
         true
     }

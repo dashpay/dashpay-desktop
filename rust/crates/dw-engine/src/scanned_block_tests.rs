@@ -1929,6 +1929,12 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
     );
     // The payment is in its block while the headers have it.
     engine.block_on(session.reread_balances(id));
+    // Its old mark is not cleared yet when it leaves the block again.
+    let old = crate::fork_marks::writes(&[(txid, stored)], &Default::default());
+    let old = [(old[0].0.as_str(), old[0].1.as_deref())];
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    appdb.set_settings_durable(&id.to_string(), &old).unwrap();
+    drop(appdb);
     header_chain(&session, &[(height, hash(SAVED))]);
     engine.block_on(session.note_replaced_blocks());
     session.hub.settle_rereads();

@@ -909,6 +909,13 @@ impl NetworkSession {
                 .filter_map(|e| Some(e.context.block_info()?.block_hash()))
                 .collect()
         });
+        // One back in its block is no longer marked, whatever is still to be cleared.
+        let marks: HashMap<Txid, _> = (self.hub.history).read_wallet(&wallet, |h| {
+            let is_in = |t: &Txid| h.txs.get(t)?.context.block_info().map(|b| b.block_hash());
+            (marks.into_iter())
+                .filter(|(txid, mark)| mark.block.is_none() || is_in(txid) != mark.block)
+                .collect()
+        });
         let left_out = move |txid: &Txid, block: &BlockHash| {
             abandoned.contains(txid)
                 || own.as_ref().is_some_and(|own| !own.contains(txid))
@@ -1029,6 +1036,7 @@ impl NetworkSession {
         let known = appdb_job(Arc::clone(&live.appdb), known).await?;
         locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
         let marks = crate::fork_marks::writes(&records, &locked);
+        let _marks = self.fork_marks.lock().await;
         let write = move |db: &AppDb| {
             let marks: Vec<_> = (marks.iter())
                 .map(|(key, value)| (key.as_str(), value.as_deref()))

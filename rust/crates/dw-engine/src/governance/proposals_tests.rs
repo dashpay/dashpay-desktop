@@ -2082,6 +2082,30 @@ fn an_abandoned_fee_that_never_left_again_stays_abandoned() {
     assert_eq!(f.abandoned(), (false, false));
 }
 
+/// Where the app can't store that it is sent, nothing is sent, and it can be submitted again at
+/// once.
+#[test]
+fn an_abandoned_fee_that_can_not_be_stored_as_sent_can_be_submitted_again() {
+    let f = AbandonedFee::new();
+    let path = f.p.f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_mark BEFORE DELETE ON settings_kv \
+         WHEN OLD.key LIKE 'abandoned:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    let sent = f.sent();
+    assert!(f.resend().is_err());
+    db.execute_batch("DROP TRIGGER no_mark;").unwrap();
+    assert_eq!((f.sent(), f.abandoned()), (sent, (true, true)));
+    assert!(f.held().is_empty(), "its coins are free");
+    let mine = f.p.gov.my_proposals(f.p.f.wallet).unwrap();
+    // Submit is offered.
+    assert_eq!(mine[0].state, MyProposalState::FeePaid { confirmations: 0 });
+    let _ = (f.p.f.engine).block_on(f.p.gov.submit_proposal(f.p.f.wallet, display_hex(&f.hash)));
+    assert_eq!((f.sent(), f.abandoned()), (sent + 1, (false, false)));
+}
+
 /// One that was not sent, and whose abandon can't be stored again, waits: its coins are held
 /// until it is abandoned after a start.
 #[test]
