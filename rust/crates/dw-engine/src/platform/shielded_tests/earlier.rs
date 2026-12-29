@@ -1705,12 +1705,13 @@ fn a_doubt_that_can_not_be_stored_ends_as_any_other() {
     enum Ends {
         Seen,
         Answered,
+        Corrected,
         SentAnyway,
         Refused,
         Finished,
     }
     use Ends::*;
-    for ends in [Seen, Answered, SentAnyway, Refused, Finished] {
+    for ends in [Seen, Answered, Corrected, SentAnyway, Refused, Finished] {
         for works in [true, false] {
             let case = format!("{ends:?}, works again: {works}");
             let fx = Fixture::new(0);
@@ -1738,6 +1739,12 @@ fn a_doubt_that_can_not_be_stored_ends_as_any_other() {
                     read(SpentRead::Consumed);
                     assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Said));
                 }
+                Corrected => {
+                    read(SpentRead::Consumed);
+                    // It isn't taken without the note.
+                    answer(&fx, &lib, at, false).unwrap_err();
+                    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Said));
+                }
                 SentAnyway => {
                     // It doesn't go on without the note.
                     pay(&fx, &lib, By::Dash, false, &[at]).unwrap_err();
@@ -1759,7 +1766,7 @@ fn a_doubt_that_can_not_be_stored_ends_as_any_other() {
             if works {
                 sql(&fx, "DROP TRIGGER no_doubt");
             }
-            if matches!(ends, Answered | SentAnyway) {
+            if matches!(ends, Answered | Corrected | SentAnyway) {
                 arrives();
             }
             for by in BOTH {
@@ -1795,6 +1802,50 @@ fn an_arrival_that_was_seen_is_not_noted_again() {
     assert_eq!(tells(&fx), []);
     for by in BOTH {
         pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// That the user saw an arrival, or went past the warning, stands also while it
+/// can't be stored: what the app says of the payment then notes nothing more.
+#[test]
+fn what_ended_a_doubt_stands_before_it_is_stored() {
+    for seen in [true, false] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = no_result(&fx, &lib, false, SpentRead::Unspent);
+        assert_eq!(tells(&fx), [at.txid]);
+        sql(
+            &fx,
+            "CREATE TRIGGER no_end BEFORE INSERT ON settings_kv
+             WHEN NEW.key LIKE 'tell:%' AND NEW.value <> '1'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        let arrives = || {
+            (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+            // One for the payment that went past it too.
+            for cmx in [1, 2] {
+                let note = delivered(&lib, at, cmx);
+                lib.sent.lock().unwrap().push(note);
+            }
+            found(&fx, &lib, Finds::Check, at);
+        };
+        if seen {
+            arrives();
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        } else {
+            pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
+        }
+        assert!(earlier::stands(&fx.s, fx.wallet), "seen: {seen}");
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            earlier::note_doubt(&s, wallet, at.txid, earlier::Doubt::Open).await;
+        });
+        if !seen {
+            arrives();
+        }
+        for by in BOTH {
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
     }
 }
 
