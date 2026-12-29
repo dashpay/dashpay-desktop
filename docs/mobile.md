@@ -707,8 +707,8 @@ size by itself. It is read at start.
   `front` to the shell (`Privacy.kt` `fronted`, `Presence.swift` `deliver`), and neither
   takes a page reloading under the cover for a drawn one
   (`data-dw-return-watch`). The shell keeps its other events until the page
-  first takes links, which Welcome and the screens of a network that did not
-  open never do; `presence` goes out at once (`Shell::send`), or the cover
+  first takes links, which Welcome before a network is chosen and the screens
+  of a network that did not open never do; `presence` goes out at once (`Shell::send`), or the cover
   would stay over them. A page that
   loads again after its `front` (the OS killed its web content process in
   the background) calls `device_page_loaded` once its shell-event listener

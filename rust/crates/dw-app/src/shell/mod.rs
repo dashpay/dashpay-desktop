@@ -358,9 +358,9 @@ impl Shell {
     /// notification), or keeps it until the renderer has started.
     ///
     /// Presence never waits: a phone's cover stays up until the page hears
-    /// `front`, and Welcome and the screens of a network that did not open
-    /// take no links. A page that was not listening yet gets it again
-    /// ([`Shell::page_loaded`]).
+    /// `front`, and Welcome before a network is chosen and the screens of a
+    /// network that did not open take no links. A page that was not listening
+    /// yet gets it again ([`Shell::page_loaded`]).
     pub fn send(&self, event: ShellEvent) {
         if !matches!(event, ShellEvent::Presence { .. })
             && let Some(waiting) = self
