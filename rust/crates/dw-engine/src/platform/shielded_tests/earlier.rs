@@ -1982,6 +1982,26 @@ fn a_new_payment_ends_no_other_doubt() {
     }
 }
 
+/// Nor does it end the doubt about a payment to someone else.
+#[test]
+fn a_new_payment_ends_no_doubt_about_someone_else() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let theirs = used_payment_to(&fx, &lib, super::paid_again::another());
+        let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+        lib.spent_reads
+            .lock()
+            .unwrap()
+            .insert(theirs, SpentRead::Unspent);
+        assert!(listed(&fx, &lib, theirs).consumption_unknown);
+        untell(&fx, at);
+        assert_eq!(tells(&fx), [theirs.txid], "{by:?}");
+        pay(&fx, &lib, by, false, &[at]).unwrap();
+        assert_eq!(tells(&fx), [theirs.txid], "{by:?}");
+    }
+}
+
 /// Records without a noted doubt read as they did: a payment that arrived is
 /// told where the kept answer says that it didn't, and only there.
 #[test]
