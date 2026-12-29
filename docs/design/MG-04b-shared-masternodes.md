@@ -1166,9 +1166,8 @@ MG-05's FlowKind gains `SharedMasternode` (1a) and `Dissolution` (2) (MG-05 D8).
   hard `fundingCheck` where DAPI answers.
 - A one-call abandon that also voids every pending key change of a masternode the wallet funds (D25, D26).
 - Shared evonodes once `evo_shares` can activate (D4).
-- Proposal [MG-04c](MG-04c-shared-masternodes-hardware-wallets.md): a refund and reward in another wallet (a
-  Trezor's, verified on the device), exact contribution coins, and funding from a hardware wallet. A Trezor can't
-  sign the registration itself.
+- [MG-04c](MG-04c-shared-masternodes-hardware-wallets.md), accepted for release 1.1 as S1: a refund and reward in
+  a Trezor wallet of the app, verified on the device. A Trezor can't sign the registration itself.
 - Tor/I2P/CJDNS/domain services in the net info (D5).
 - Issue the refund and reward addresses after Core's rules and coin selection pass in `start_shared`,
   `join_shared` and `update_share` (validator r1 of 1b, n4), so a refused call doesn't take receive addresses (MG-04's register has the same order; issuing is
