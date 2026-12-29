@@ -305,6 +305,46 @@ test("the button is busy while the address is looked up, and an answer after 5 s
   expect(await resumed(page)).toBe(0);
 });
 
+for (const [gone, moved] of [["for good", true], ["for a moment", true], ["for good", false]] as const)
+  test(`the payment goes ${gone} while the address is looked up, which ${moved ? "is another now: this Finish ends, and nothing is sent" : "is the same: this Finish goes on"}`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", "light"));
+    await page.getByTestId("toolbar").waitFor();
+    await seedFinish(page, { alone: true, moved });
+    /** What the wallet lists: the payment, or none of it. */
+    const list = (there: boolean) =>
+      page.evaluate((there) => {
+        const f = window.__dwFixture!;
+        const s = f.world.pending.shielded!;
+        const w = window as unknown as { kept: typeof s.pendingShields };
+        w.kept ??= s.pendingShields;
+        // Another transfer keeps Home's lines there.
+        const other = { txid: "7".repeat(64), duffs: 30_000_000, proved: true, consumptionUnknown: true };
+        s.pendingShields = there ? w.kept : [other];
+        f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+      }, there);
+    const button = page.getByTestId("pending-checking-action");
+    await page.evaluate(() => void ((window as unknown as { free: () => void }).free = window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true)));
+    await button.click();
+    await expect(button).toHaveAttribute("aria-busy", "true");
+    await list(false);
+    await expect(page.getByText(/0\.30* tDASH/).first()).toBeVisible();
+    await page.evaluate(() => (window as unknown as { free: () => void }).free());
+    if (!moved) {
+      await expect(page.locator("input[type=password]")).toBeVisible();
+      return;
+    }
+    await expect(button).toBeEnabled();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await resumed(page)).toBe(0);
+    if (gone === "for good") return;
+    await list(true);
+    await expect(page.getByText(/0\.50* tDASH/).first()).toBeVisible();
+    await button.click();
+    await expect(receives(page)).toContainText("another address now");
+    expect(await resumed(page)).toBe(0);
+  });
+
 test("the keyboard is back on the button after the review of a former address", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("toolbar").waitFor();
