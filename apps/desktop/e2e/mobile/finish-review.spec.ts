@@ -39,6 +39,24 @@ test("the review is whole at 360 wide and text size 1.3 in every long language, 
   await expect(page.getByTestId("shielded-done")).toBeVisible();
 });
 
+test("a review longer than the screen opens at its top: the address and what was paid to it are read first", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");
+  for (const lang of ["en", "de", "fr", "ru"]) {
+    await page.evaluate((l) => window.__dwFixture!.setLanguage(l), lang);
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await seedFinish(page, { count: 2, user: false, unnamed: true });
+    await openReview(page);
+    await settle(page);
+    await expect(page.getByTestId("finish-address")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("finish-lead")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("finish-back")).toBeFocused();
+    await page.getByTestId("finish-back").tap();
+    await expect(page.getByTestId("finish-lead")).toHaveCount(0);
+    await settle(page);
+  }
+});
+
 test("Send's warning keeps its three buttons apart and in reach at 360 wide and text size 1.3", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await openPhone(page, "dashpay-registered", "light", "&textScale=1.3");

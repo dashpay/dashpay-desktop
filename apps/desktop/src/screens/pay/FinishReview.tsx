@@ -64,7 +64,7 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
         )}
       </dl>
       <div className="sheet-actions">
-        <DashButton variant="tintedGray" size="large" data-autofocus data-testid="finish-back" onClick={() => flow.decideFinish(false)}>
+        <DashButton variant="tintedGray" size="large" data-autofocus="top" data-testid="finish-back" onClick={() => flow.decideFinish(false)}>
           {t("transfer.shielded.unrecorded.back")}
         </DashButton>
         <DashButton variant="filledBlue" size="large" arm data-testid="finish-go" onClick={() => flow.decideFinish(true)}>
