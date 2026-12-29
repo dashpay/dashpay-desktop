@@ -58,8 +58,8 @@ fn encode_viewing_key(network: Network, ivk: &[u8; 64]) -> Zeroizing<String> {
     Zeroizing::new(bech32::encode::<bech32::Bech32m>(hrp, ivk).expect("64 bytes fit"))
 }
 
-/// [`ShieldedFundraising::received_notes`]: the account's notes, spent ones
-/// too, each once, from the store the balance and spends read; `None` until
+/// [`ShieldedFundraising::received_notes`]: account 0's notes, spent ones
+/// too, each once (a tip account has a viewing key of its own), from the store the balance and spends read; `None` until
 /// a completed pass established the ledger this session. The store holds no
 /// note before that pass (the library keeps notes in memory, and each launch
 /// scans the pool again), and a pass holds the store until it completes, so
@@ -68,7 +68,7 @@ pub(super) async fn received_notes(lib: &impl ShieldedLib) -> Result<Option<u32>
     if lib.ledger().await?.is_none() {
         return Ok(None);
     }
-    let notes: HashSet<[u8; 32]> = (lib.all_notes().await?.iter()).map(|n| n.cmx).collect();
+    let notes: HashSet<[u8; 32]> = (lib.main_notes().await?.iter()).map(|n| n.cmx).collect();
     Ok(Some(u32::try_from(notes.len()).unwrap_or(u32::MAX)))
 }
 

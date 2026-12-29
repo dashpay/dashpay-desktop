@@ -666,7 +666,8 @@ function Shell() {
   const finishOnboarding = async (id: string | null) => {
     const result = await wallets.refetch();
     if (!walletReadyToOpen(id, result.data)) return;
-    const fundraiser = !!id && ui.get().fundraiser === "adding";
+    const opened = result.data?.find((w) => w.walletId === id);
+    const fundraiser = !!opened && !opened.watchOnly && ui.get().fundraiser === "adding";
     ui.set({ onboarding: false, ...(id ? { walletId: id } : {}) });
     if (fundraiser) navigate("receive", { fundraiser: "open" });
     else navigate("home");

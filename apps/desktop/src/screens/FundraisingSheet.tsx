@@ -10,7 +10,7 @@ import { hasCode, isAppError } from "../api/backend";
 import type { NetworkInfo, ShieldedViewingKey } from "../api/generated/types";
 import { SHIELDED_CODES } from "../api/pending";
 import { platformHoldText } from "../api/platformHold";
-import { keys, SHIELDED_SCAN_POLL_MS, useBackend, useLockStatus } from "../api/queries";
+import { keys, SHIELDED_SCAN_POLL_MS, useBackend, useLockStatus, useShieldedSyncInfo } from "../api/queries";
 import { ui, useSecretScreen } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { CopyDashButton } from "../components/copy";
@@ -70,6 +70,7 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
     retry: false,
     refetchInterval: (q) => (q.state.data?.receivedNotes == null ? SHIELDED_SCAN_POLL_MS : false),
   });
+  const scanFailed = useShieldedSyncInfo(walletId).data?.lastPassFailed === true;
   const protection = useSecretScreen(step === "reveal");
   const guarded = protection === "on" || protection === "unavailable";
   const key = model.step === "shown" ? model.secret : null;
@@ -79,6 +80,12 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
     setStep("terms");
   };
 
+  // Not every Linux desktop lets the app keep its window out of a recording.
+  const screenWarning = protection === "unavailable" && (
+    <p className="field-hint" data-testid="fundraising-screen-warning">
+      {t("masternodes.keys.screenWarning")}
+    </p>
+  );
   const address = read.data?.address;
   const failed = read.isError && !address && !hasCode(read.error, SHIELDED_CODES.notSynced);
   const title = t(step === "terms" ? `${P}.terms.title` : `${P}.title`);
@@ -87,6 +94,7 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
       {step === "wallet" ? (
         <WalletStep
           received={read.data?.receivedNotes ?? null}
+          scanFailed={scanFailed}
           problem={failed ? (platformHoldText(read.error, false) ?? shieldedErrorText(read.error, fmt.credits, fmt.duffs)) : null}
           ready={!!address}
           onNext={() => setStep("terms")}
@@ -126,6 +134,7 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
           ) : model.encrypted ? (
             <>
               <p className="sheet-text">{t(`${P}.confirm`)}</p>
+              {screenWarning}
               <PassphrasePrompt testId="fundraising-passphrase" pinOnly error={model.lock.message ?? model.error} busy={working} disabled={model.lock.blocked} submitLabel={t(`${P}.show`)} onSubmit={(p) => model.reveal(p)} />
             </>
           ) : (
@@ -135,6 +144,7 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
                   {model.error}
                 </p>
               )}
+              {screenWarning}
               <DashButton variant="filledBlue" size="large" fill data-autofocus data-testid="fundraising-reveal" disabled={working} onClick={() => void model.reveal("")}>
                 {t(working ? `${P}.showing` : `${P}.show`)}
               </DashButton>
@@ -150,10 +160,11 @@ export function FundraisingSheet({ walletId, network, onClose }: { walletId: str
 }
 
 /** `received`: the notes the key would show today, change included; `null` while the wallet still checks. */
-function WalletStep({ received, problem, ready, onNext }: { received: number | null; problem: string | null; ready: boolean; onNext: () => void }) {
+function WalletStep({ received, scanFailed, problem, ready, onNext }: { received: number | null; scanFailed: boolean; problem: string | null; ready: boolean; onNext: () => void }) {
   const t = useT();
-  const unused = received === 0;
-  const checking = t(`${P}.checking`);
+  const state = received === null ? (scanFailed ? "unchecked" : "checking") : received === 0 ? "unused" : "used";
+  const unused = state === "unused";
+  const says = { checking: t(`${P}.checking`), unchecked: t(`${P}.unchecked`), unused: t(`${P}.unused`), used: t(`${P}.used`, { count: received ?? 0 }) };
   return (
     <>
       <p className="sheet-text">{t(`${P}.intro`)}</p>
@@ -164,14 +175,17 @@ function WalletStep({ received, problem, ready, onNext }: { received: number | n
       ) : (
         // The longest answer keeps its room, so the buttons stay where they are when it comes.
         <div className="fundraising-stack">
-          <p className={received ? "sheet-warning" : "fundraising-note"} role="status" data-testid="fundraising-wallet" data-state={received === null ? "checking" : unused ? "unused" : "used"}>
-            {received === null ? checking : unused ? t(`${P}.unused`) : t(`${P}.used`, { count: received })}
+          <p className={state === "used" ? "sheet-warning" : "fundraising-note"} role="status" data-testid="fundraising-wallet" data-state={state}>
+            {says[state]}
           </p>
           <p className="sheet-warning fundraising-sizer" aria-hidden="true">
             {t(`${P}.used`, { count: 999 })}
           </p>
           <p className="fundraising-note fundraising-sizer" aria-hidden="true">
-            {checking}
+            {says.unchecked}
+          </p>
+          <p className="fundraising-note fundraising-sizer" aria-hidden="true">
+            {says.checking}
           </p>
         </div>
       )}

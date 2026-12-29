@@ -577,6 +577,10 @@ pub(crate) trait ShieldedLib: Send + Sync {
     fn holds(&self) -> impl Future<Output = Result<Vec<Hold>, PlatformError>> + Send;
     /// Every note of the account, spent ones too.
     fn all_notes(&self) -> impl Future<Output = Result<Vec<ShieldedNote>, PlatformError>> + Send;
+    /// [`Self::all_notes`] of account 0 alone, without the tip accounts'.
+    fn main_notes(&self) -> impl Future<Output = Result<Vec<ShieldedNote>, PlatformError>> + Send {
+        self.all_notes()
+    }
     /// The notes the account sent, which its viewing key recovered.
     fn sent_notes(
         &self,
@@ -7164,6 +7168,12 @@ impl ShieldedLib for PwShielded {
             rows.extend(store.get_all_notes(account).map_err(store_error)?);
         }
         Ok(rows)
+    }
+
+    async fn main_notes(&self) -> Result<Vec<ShieldedNote>, PlatformError> {
+        let main = SubwalletId::new(self.pw.wallet_id.0, SHIELDED_ACCOUNT);
+        let store = self.coordinator.store().read().await;
+        store.get_all_notes(main).map_err(store_error)
     }
 
     async fn sent_notes(&self) -> Result<Vec<ShieldedOutgoingNote>, PlatformError> {

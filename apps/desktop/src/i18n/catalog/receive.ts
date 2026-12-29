@@ -51,7 +51,10 @@ export const receive = {
     loading: "Getting the fundraiser's address",
     /** No scan has completed since the app started: whether the wallet was used is not known yet. */
     checking: "Checking whether this wallet's Shielded balance has been used before. If it has, its past payments will be public too.",
-    unused: "This wallet's Shielded balance hasn't been used before. Keep the wallet for the fundraiser only.",
+    /** The last scan failed; the wallet tries again by itself. */
+    unchecked: "Couldn't check whether this wallet's Shielded balance has been used before. If it has, its past payments will be public too. The wallet keeps trying.",
+    /** Dash only: past token payments are not known here, and the next step says that they show. */
+    unused: "No Dash has come into this wallet's Shielded balance before. Keep the wallet for the fundraiser only.",
     /** "Change": what a payment out of Shielded brings back to the wallet. */
     used: {
       one: "This wallet's Shielded balance has been used before. {count} past payment would be public too, so a separate wallet is better.",
@@ -76,6 +79,7 @@ export const receive = {
     show: "Show address and key",
     showing: "Opening…",
     protectionFailed: "DashPay Desktop could not keep this window out of screenshots and screen sharing, so it will not show the viewing key until it can.",
+    "protectionFailed@mobile": "DashPay Desktop could not keep this screen out of screenshots and screen sharing, so it will not show the viewing key until it can.",
     ready: "Copy both to your fundraiser page. What people give arrives in this wallet's Shielded balance.",
     address: "Fundraiser address",
     copyAddress: "Copy address",

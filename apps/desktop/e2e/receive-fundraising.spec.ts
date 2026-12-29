@@ -142,6 +142,27 @@ test("without the window's capture protection no passphrase is asked until Try a
   expect(errors).toEqual([]);
 });
 
+test("where a recording cannot be kept out, the warning comes before the passphrase", async ({ page }) => {
+  const { errors, sheet } = await openSheet(page, "light", () => void (window.__dwFixture!.world.captureUnavailable = true));
+  const field = await toPassphrase(page);
+  await expect(field).toBeVisible();
+  await expect(sheet.getByTestId("fundraising-screen-warning")).toHaveText("Stop any screen sharing or recording, and make sure no one can see your screen.");
+  expect(errors).toEqual([]);
+});
+
+test("a Trezor added instead opens Home: it has no Shielded balance", async ({ page }) => {
+  const { errors, sheet } = await openSheet(page);
+  await sheet.getByTestId("fundraising-create-wallet").click();
+  await page.getByTestId("onboarding-trezor").click();
+  await page.getByTestId("hardware-connect").click();
+  await page.getByTestId("onboarding-open").click();
+  await expect(page.getByTestId("page-home")).toBeVisible();
+  await page.getByTestId("sidebar-receive").click();
+  await expect(page.getByTestId("receive-card")).toBeVisible();
+  await expect(sheet).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("an unused wallet is ready to use, and the buttons stay put when that is known", async ({ page }) => {
   const { errors, sheet } = await openSheet(page, "light", () => {
     window.__dwFixture!.world.pending.shielded!.ready = false;
@@ -153,8 +174,20 @@ test("an unused wallet is ready to use, and the buttons stay put when that is kn
   const before = await use.boundingBox();
   await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.ready = true));
   await expect(wallet).toHaveAttribute("data-state", "unused", { timeout: 15_000 });
-  await expect(wallet).toHaveText("This wallet's Shielded balance hasn't been used before. Keep the wallet for the fundraiser only.");
+  await expect(wallet).toHaveText("No Dash has come into this wallet's Shielded balance before. Keep the wallet for the fundraiser only.");
   expect(await use.boundingBox()).toEqual(before);
+  expect(errors).toEqual([]);
+});
+
+test("a check that failed says so, and the answer still comes", async ({ page }) => {
+  const { errors, sheet } = await openSheet(page, "light", () => {
+    Object.assign(window.__dwFixture!.world.pending.shielded!, { ready: false, lastPassFailed: true });
+  });
+  const wallet = sheet.getByTestId("fundraising-wallet");
+  await expect(wallet).toHaveAttribute("data-state", "unchecked");
+  await expect(wallet).toContainText("The wallet keeps trying.");
+  await page.evaluate(() => void Object.assign(window.__dwFixture!.world.pending.shielded!, { ready: true, lastPassFailed: false }));
+  await expect(wallet).toHaveAttribute("data-state", "used", { timeout: 15_000 });
   expect(errors).toEqual([]);
 });
 
