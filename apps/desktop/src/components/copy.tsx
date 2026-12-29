@@ -43,8 +43,8 @@ export function CopiedLabel() {
 }
 
 /** A text button (DashButton) that copies `text`. `children` is its label; "Copied" replaces it for a moment. */
-export function CopyDashButton({ text, children, ...rest }: { text: string | null; children: ReactNode } & Omit<ComponentProps<typeof DashButton>, "onClick" | "children">) {
-  const { copied, copy } = useCopy();
+export function CopyDashButton({ text, secret = false, children, ...rest }: { text: string | null; secret?: boolean; children: ReactNode } & Omit<ComponentProps<typeof DashButton>, "onClick" | "children">) {
+  const { copied, copy } = useCopy(COPIED_MS, secret);
   return (
     <DashButton {...rest} onClick={() => text !== null && void copy(text)} data-copied={copied || undefined}>
       {copied ? <CopiedLabel /> : children}
