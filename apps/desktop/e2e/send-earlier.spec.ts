@@ -282,6 +282,24 @@ test("while the wallet can't keep that the arrival was read, Review from the ref
   await expect(note(page)).toContainText(PRIVATE);
 });
 
+test("an answer that finds the payment arrived leaves no button of its question, while the next look runs and after", async ({ page }) => {
+  await open(page);
+  await seedEarlier(page, { used: true, look: "arrived" });
+  await toMallory(page);
+  await amount(page, "0.5");
+  await expect(page.getByTestId("earlier-not-arrived")).toBeEnabled();
+  const look = await page.evaluateHandle(() => window.__dwFixture!.hold("earlier_payments", undefined, true));
+  await page.getByTestId("earlier-not-arrived").click();
+  await expect(page.getByTestId("earlier-answer-status")).toHaveText("Checking your earlier payment…");
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("earlier-arrived").and(page.locator(":enabled"))).toHaveCount(0);
+  await expect(page.getByTestId("earlier-not-arrived").and(page.locator(":enabled"))).toHaveCount(0);
+  await look.evaluate((go) => go());
+  await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+  await expect(page.getByTestId("earlier-arrived")).toHaveCount(0);
+  await expect(review(page)).toBeEnabled();
+});
+
 test("an earlier payment that arrived after all is told on the form where the amount needs both balances, which pay then", async ({ page }) => {
   await open(page, 100_000_000);
   await seedEarlier(page, CAME);
@@ -298,6 +316,40 @@ test("an earlier payment that arrived after all is told on the form where the am
   await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
   await expect(review(page)).toBeEnabled();
 });
+
+for (const why of ["scrolled out of view", "covered", "the page hidden"] as const)
+  test(`on the form too, an arrival doesn't count as read unless it was on the screen: ${why}`, async ({ page }) => {
+    await open(page, 100_000_000);
+    await seedEarlier(page, CAME);
+    await toMallory(page);
+    // Filled, not typed: no press yet.
+    await amount(page, "2");
+    const line = page.getByTestId("earlier-shown");
+    await expect(line).toContainText("arrived");
+    const away = (on: boolean) =>
+      page.evaluate(([why, on]) => {
+        const el = document.querySelector<HTMLElement>("[data-testid=earlier-shown]")!;
+        if (why === "scrolled out of view") el.style.cssText = on ? "position: relative; top: 3000px" : "";
+        else if (why === "covered") {
+          document.getElementById("cover")?.remove();
+          if (!on) return;
+          const cover = document.body.appendChild(document.createElement("div"));
+          cover.id = "cover";
+          cover.style.cssText = "position: fixed; inset: 0; z-index: 99999; background: #000";
+        } else Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (on ? "hidden" : "visible") });
+      }, [why, on] as const);
+    await away(true);
+    await page.keyboard.press("End");
+    await page.mouse.click(5, 5);
+    await page.waitForTimeout(300);
+    expect(await untold(page)).toBe(1);
+    await expect(note(page)).toContainText(PRIVATE);
+    await away(false);
+    await page.getByTestId("pay-amount").press("End");
+    await expect.poll(() => untold(page)).toBe(0);
+    await expect(note(page)).toContainText(PUBLIC);
+    await expect(line).toContainText("arrived");
+  });
 
 test("an earlier payment found to have arrived as the user said it didn't: that stays on the form, also with Review pressed at once", async ({ page }) => {
   await open(page);
