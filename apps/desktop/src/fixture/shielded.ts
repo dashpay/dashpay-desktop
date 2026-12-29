@@ -938,8 +938,9 @@ function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, 
 /** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
 function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): EarlierPayment[] {
   settleArrived(s, to, payee);
+  const untold = (s.untold ?? []).filter((p) => paidThem(p, to, payee)).map((p): EarlierPayment => ({ txid: p.txid, duffs: delivers(s, p) ?? null, state: "arrived" }));
   const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
-  return same.flatMap((p): EarlierPayment[] => {
+  const open = same.flatMap((p): EarlierPayment[] => {
     if (p.said) return [];
     // The oldest is the first: one with a later payment to them waits for no Finish.
     const finishes = p.recipient === to && !p.paidSince && p === same[same.length - 1];
@@ -947,6 +948,7 @@ function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): Ear
     const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
     return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
   });
+  return [...untold, ...open];
 }
 
 /** `p` once its recipient was paid `duffs` after it: its Finish needs an approval of that too. */
@@ -1240,7 +1242,14 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     return shieldQuoteOf(ctx, walletId, amount);
   },
   shield_payment_quote: ({ walletId, to, amountDuffs, coins }: { walletId: string; to: string; amountDuffs: number; coins: OutPoint[] | null }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs, coins),
-  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => earlierOf(shieldedOf(ctx, walletId, "earlier_payments"), to, payee),
+  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => {
+    const s = shieldedOf(ctx, walletId, "earlier_payments");
+    const open = s.pendingShields.length;
+    const found = earlierOf(s, to, payee);
+    // One that the look found arrived.
+    if (s.pendingShields.length !== open) ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "shielded" } });
+    return found;
+  },
   earlier_warned: ({ walletId, to, payee, txids }: { walletId: string; to: string; payee: ShieldPayee | null; txids: string[] }, ctx: Ctx): void => {
     const s = shieldedOf(ctx, walletId, "earlier_warned");
     const open = s.pendingShields.filter((p) => txids.includes(p.txid) && !p.said && paidThem(p, to, payee)).map((p) => p.txid);

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { dashWalletHolds, made } from "../sendFunds";
+import { IDENTITY } from "../../src/fixture/dashpay";
+import { seedEarlier } from "../earlierPayment";
 import { authorize } from "../helpers";
 import { horizontalOverflow, openPhone, settle } from "./phone";
 
@@ -51,6 +53,27 @@ for (const balance of ["core", "shielded"] as const)
     await take("core");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
   });
+
+test("an earlier payment that arrived after all is told first, and the next one goes to their Dash address", async ({ page }, info) => {
+  await openPhone(page, "dashpay-registered", "light", "", os(info.project.name));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, 500_000_000);
+  await seedEarlier(page, { used: true, said: { arrived: false, at: 1 }, look: "arrived" });
+  await page.getByTestId("shortcut-send").tap();
+  await page.getByTestId("pay-address").fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+  await expect(page.getByTestId("pay-recipient-note")).toContainText("privately in Shielded");
+  if (!(await page.getByTestId("amount-keypad").isVisible())) await page.getByTestId("pay-amount").tap();
+  for (const k of ["1", "point", "5"]) await page.getByTestId(`amount-key-${k}`).tap();
+  await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect(page.getByTestId("pay-route-refused")).toContainText("arrived");
+  await settle(page);
+  await page.getByTestId("pay-route-review-again").tap();
+  await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Dash address");
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
+  await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();
+  await expect(page.getByTestId("pay-confirm-from-core")).toContainText("Dash wallet");
+});
 
 test("both pay: the review names each with its part, on lines of their own", async ({ page }, info) => {
   await open(page, info.project.name, "2", 100_000_000);

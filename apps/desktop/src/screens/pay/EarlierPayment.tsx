@@ -23,21 +23,25 @@ export const EARLIER_TEXT = "earlier-text";
 
 /** What the Dash wallet's earlier payments to the person at `to` ask before a new one
  * (`earlierPayments`): `asks`, the first that holds Review; `warns`, those the user is warned of
- * once they choose Review; `looking`, while one that may be in the way is looked at. */
-export function useEarlier(walletId: string, to: string | null, tip: TipRecipient | undefined) {
+ * once they choose Review; `looking`, while one that may be in the way is looked at. One that arrived is none of these:
+ * the payment itself is refused then, and says so. Only with `noWay`, where this payment can't be reviewed to them, the
+ * form says it (`tells`), or that it couldn't look. */
+export function useEarlier(walletId: string, to: string | null, tip: TipRecipient | undefined, noWay = false) {
   const status = useShieldedStatus(walletId, false, to !== null).data ?? null;
   const read = useEarlierPayments(walletId, to, tip ? { identity: tip.identity, username: tip.username } : null);
-  const found = to === null ? [] : (read.data ?? []);
+  const all = to === null ? [] : (read.data ?? []);
+  const found = all.filter((p) => p.state !== "arrived");
   const known = to !== null && !!status && mayStandInTheWay(status, to, tip);
   const asked = found.find((p) => p.state !== "warn");
-  const looking = known && read.isFetching && !asked && (read.data === undefined || read.isPlaceholderData);
+  const looking = (known || noWay) && read.isFetching && !asked && (read.data === undefined || read.isPlaceholderData);
   // A question whose next look failed is not asked again: it may have been answered.
-  const unread: EarlierPayment | null = read.isError && (known || asked) ? { txid: "", duffs: null, state: "unchecked" } : null;
+  const unread: EarlierPayment | null = read.isError && (known || asked || noWay) ? { txid: "", duffs: null, state: "unchecked" } : null;
   const asks = unread ?? asked ?? null;
   return {
     to,
     asks,
     warns: asks || looking ? [] : found,
+    tells: noWay && !asks && !looking ? (all.find((p) => p.state === "arrived") ?? null) : null,
     looking,
     holds: looking || asks !== null,
     /** A look runs that was asked for again: what the last one said stands meanwhile. */
@@ -106,13 +110,19 @@ export function AnswerButtons({ txid, answer, waits = false, focus = false }: {
 /** Send, above Review: what an earlier payment to them asks, one at a time. Drawn anew for someone else (`key`). */
 export function EarlierNotice({ earlier, walletId, network, tip, amount, next, ready, focus }: { earlier: Earlier; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; /** Takes the focus once an answer took its buttons away. */ next: RefObject<HTMLButtonElement | null>; /** Review waits for nothing else. */ ready: boolean; /** The user came back to it from a refusal. */ focus: boolean }) {
   const t = useT();
-  // The payment an answer found to have arrived, for whom: said until the form pays someone else.
-  const [came, setCame] = useState<{ txid: string; to: string | null; duffs: number | null } | null>(null);
-  const { asks, looking, holds, again } = earlier;
+  // The payment that arrived, as an answer or a look found, for whom: said until the form pays someone else.
+  const [came, setCame] = useState<{ txid: string; who: string | null; duffs: number | null } | null>(null);
+  // The username, whichever address of theirs the form pays.
+  const who = tip?.identity ?? earlier.to;
+  const { asks, looking, holds, again, tells } = earlier;
+  useEffect(() => {
+    if (tells) setCame({ txid: tells.txid, who, duffs: tells.duffs });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tells?.txid]);
   // The answered payment, until what it left behind has the focus: Review, or the next question.
   const [answered, setAnswered] = useState<string | null>(null);
   const answer = useAnswer(walletId, (shown) => {
-    if (shown && asks) setCame({ txid: asks.txid, to: earlier.to, duffs: asks.duffs });
+    if (shown && asks) setCame({ txid: asks.txid, who, duffs: asks.duffs });
     setAnswered(asks?.txid ?? null);
   });
   const moved = answered !== null && asks?.txid !== answered && !again.busy && answer.busy === null;
@@ -133,7 +143,7 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     );
   }
   if (!asks) {
-    return came && came.to === earlier.to ? (
+    return came && came.who === who ? (
       <p className="earlier-payment field-hint" role="status" data-testid="earlier-shown">
         <span>{came.duffs === null ? t("pay.earlier.shownNoAmount") : t.rich("pay.earlier.shown", { amount: amount(came.duffs) })}</span>
         <ArrivalSeen walletId={walletId} txid={came.txid} />

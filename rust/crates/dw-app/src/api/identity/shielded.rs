@@ -659,6 +659,9 @@ pub enum EarlierState {
     Unconfirmed,
     /// No proved answer in time: try again.
     Unchecked,
+    /// It arrived, and the user is still to be told: the next payment to the
+    /// same Shielded address or username says so (`shielded.earlier_arrived`).
+    Arrived,
 }
 
 impl From<engine::EarlierPayment> for EarlierPayment {
@@ -674,6 +677,7 @@ impl From<engine::EarlierPayment> for EarlierPayment {
                 State::Warn => EarlierState::Warn,
                 State::Unconfirmed => EarlierState::Unconfirmed,
                 State::Unchecked => EarlierState::Unchecked,
+                State::Arrived => EarlierState::Arrived,
             },
         }
     }

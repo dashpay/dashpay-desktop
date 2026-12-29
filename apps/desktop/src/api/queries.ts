@@ -9,7 +9,7 @@ import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, Rest
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
-import { creditsToDuffs, fundAmount } from "./pending";
+import { creditsToDuffs, earlierPaymentsInTime, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
 import { isRestored } from "./storeOpen";
 import { askScanned } from "./walletScanned";
@@ -545,7 +545,7 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
     queryKey: key,
     // What the same person's look said before, while the next one runs.
     placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
-    queryFn: () => b.earlierPayments(walletId, to!, payee),
+    queryFn: () => earlierPaymentsInTime(b, walletId, to!, payee),
     enabled: to !== null && status.data?.active === true,
     retry: false,
     gcTime: 0,

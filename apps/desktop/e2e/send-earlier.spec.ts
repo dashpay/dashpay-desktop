@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { type EarlierWorld, seedEarlier } from "./earlierPayment";
-import { fixtureUrl, openPaySection } from "./helpers";
+import { authorize, fixtureUrl, openPaySection } from "./helpers";
 import { dashWalletHolds, landed, made, pick, REACHED, twoStepTo } from "./sendFunds";
 
 // Send with nothing picked under From, to someone an earlier payment may still reach: whatever the amount, the wallet
@@ -225,6 +225,130 @@ test("an earlier payment that turns up while the missing part moves stops the pa
   await landed(page);
   await expect(page.getByTestId("pay-result")).toContainText("What moved from your Shielded balance is in your Dash wallet now", { timeout: REACHED });
   expect(await made(page, PAID)).toEqual(["unshield_to_core"]);
+});
+
+/** They said that it didn't arrive, and it has. */
+const CAME: EarlierWorld = { used: true, said: { arrived: false, at: 1 }, look: "arrived" };
+const untold = (page: Page) => page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.untold ?? []).length);
+
+for (const [by, slow] of [["mouse", ""], ["keyboard", ""], ["mouse", " of a slow engine"], ["keyboard", " of a slow engine"]] as const)
+  test(`an earlier payment that arrived after all is told first, and the next one goes to their Dash address, by ${by}${slow}`, async ({ page }) => {
+    if (slow) test.slow();
+    await open(page, 500_000_000, slow && "&delay=40");
+    await seedEarlier(page, CAME);
+    await toMallory(page);
+    await amount(page, "1.5");
+    await expect(review(page)).toBeEnabled();
+    await page.waitForTimeout(700);
+    await expect(note(page)).toContainText(PRIVATE);
+    await expect(question(page)).toHaveCount(0);
+    await review(page).click();
+    await expect(page.getByTestId("earlier-warning")).toHaveCount(0);
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect(page.getByTestId("pay-route-refused")).toContainText("arrived");
+    expect(await untold(page)).toBe(1);
+    if (by === "mouse") await page.getByTestId("pay-route-review-again").click();
+    else {
+      // A key that approved the payment is not one that reviews it again.
+      await page.waitForTimeout(1_000);
+      await page.getByTestId("pay-route-review-again").press("Enter");
+    }
+    await expect.poll(() => untold(page)).toBe(0);
+    await expect(note(page)).toContainText(PUBLIC);
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("pay-route-sheet")).toHaveCount(0);
+    await expect(page.getByTestId("pay-amount")).toHaveValue("1.5");
+    await review(page).and(page.locator(":enabled")).click();
+    await page.getByTestId("pay-confirm-passphrase").fill("demo");
+    await page.getByTestId("pay-confirm-send").click();
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
+    expect((await made(page, PAID)).slice(-1)).toEqual(["draft_broadcast"]);
+  });
+
+test("an earlier payment that arrived after all is told on the form where the amount needs both balances, which pay then", async ({ page }) => {
+  await open(page, 100_000_000);
+  await seedEarlier(page, CAME);
+  await toMallory(page);
+  await amount(page, "2");
+  await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+  await expect(note(page)).toContainText(PRIVATE);
+  await expect(review(page)).toBeDisabled();
+  // Typing on counts as reading it, and the line stays while the form pays them.
+  await page.getByTestId("pay-amount").press("End");
+  await page.getByTestId("pay-amount").pressSequentially(".1");
+  await expect.poll(() => untold(page)).toBe(0);
+  await expect(note(page)).toContainText(PUBLIC);
+  await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+  await expect(review(page)).toBeEnabled();
+});
+
+test("an earlier payment found to have arrived as the user said it didn't: that stays on the form, also with Review pressed at once", async ({ page }) => {
+  await open(page);
+  await seedEarlier(page, { used: true, look: "arrived" });
+  await toMallory(page);
+  await amount(page, "1.5");
+  await page.getByTestId("earlier-not-arrived").click();
+  await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+  await expect(note(page)).toContainText(PRIVATE);
+  await review(page).and(page.locator(":enabled")).click();
+  await expect.poll(() => untold(page)).toBe(0);
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+  expect(await made(page, PAID)).toEqual([]);
+});
+
+for (const duffs of [0, 500_000_000])
+  test(`with nothing in Shielded and ${duffs === 0 ? "nothing" : "enough"} in the Dash wallet, the form tells that an earlier payment arrived`, async ({ page }) => {
+    await open(page, duffs);
+    await poolNews(page, { balance: "0" });
+    await seedEarlier(page, CAME);
+    await toMallory(page);
+    await expect(note(page)).toContainText(PRIVATE);
+    await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+    await page.getByTestId("earlier-shown").click();
+    await expect.poll(() => untold(page)).toBe(0);
+    await expect(note(page)).toContainText(duffs > 0 ? PUBLIC : "at a public Platform address");
+    if (duffs > 0) await expect(page.getByTestId("earlier-shown")).toContainText("arrived");
+    await amount(page, "0.5");
+    if (duffs > 0) await expect(review(page)).toBeEnabled();
+  });
+
+test("where the earlier payments can't be read and the amount needs both balances, the form says so and tries again", async ({ page }) => {
+  await open(page, 100_000_000);
+  await page.evaluate(() => window.__dwFixture!.fail("earlier_payments", "feature"));
+  await toMallory(page);
+  await amount(page, "2");
+  await expect(question(page)).toContainText("Couldn't check");
+  await expect(review(page)).toBeDisabled();
+  await page.evaluate(() => window.__dwFixture!.fail("earlier_payments", null));
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("earlier_payments"));
+  await page.getByTestId("earlier-again").click();
+  await expect(page.getByTestId("earlier-payment")).toHaveAttribute("data-state", "looking");
+  await expect(review(page)).toBeDisabled();
+  await release.evaluate((go) => go());
+  await expect(note(page)).toContainText(PUBLIC);
+  await expect(review(page)).toBeEnabled();
+});
+
+test("an earlier payment that arrives behind the review of their Dash address stops it before anything moves", async ({ page }) => {
+  await open(page);
+  await toMallory(page);
+  await amount(page, "1.5");
+  await expect(note(page)).toContainText(PUBLIC);
+  await review(page).and(page.locator(":enabled")).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.evaluate((identity) => {
+    const f = window.__dwFixture!;
+    const recipient = f.world.dashpay.tips![identity].shielded!;
+    f.world.pending.shielded!.untold = [{ txid: "c0ffee05".repeat(8), duffs: 50_010_000, proved: true, consumptionUnknown: true, used: true, recipient, recipientUser: { identity, username: "mallory", displayName: null, avatarUrl: null } }];
+  }, IDENTITY.mallory);
+  await page.getByTestId("pay-confirm-send").click();
+  await expect(page.getByTestId("pay-result")).toContainText("The payment changed. Review it again.");
+  expect(await made(page, PAID)).toEqual([]);
+  await page.getByTestId("pay-result").getByRole("button").last().click();
+  await expect(note(page)).toContainText(PRIVATE);
+  await expect(question(page)).toHaveCount(0);
+  await expect(review(page)).toBeEnabled();
 });
 
 const PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";

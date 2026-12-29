@@ -1,5 +1,5 @@
 import type { Backend } from "../api/backend";
-import { routeOpen } from "../api/pending";
+import { earlierPaymentsInTime, routeOpen } from "../api/pending";
 import type { ShieldedStatus, TipAddresses, TipKindName } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 
@@ -38,7 +38,7 @@ async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPa
     const status = await api.shieldedStatus?.(walletId);
     if (!status?.active) return true;
     if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
-    return (await api.earlierPayments!(walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
+    return (await earlierPaymentsInTime({ earlierPayments: api.earlierPayments! }, walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
   } catch {
     return false;
   }
