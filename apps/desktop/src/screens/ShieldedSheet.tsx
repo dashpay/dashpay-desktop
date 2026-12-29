@@ -384,6 +384,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   const refusal = step === "refused"
     ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
     : undefined;
+  const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
@@ -400,10 +401,9 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
       )}
       {step === "refused" && (
         <>
-          <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} />
-          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: refusal, testId: "shielded-refusal" }} />
+          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: said, testId: "shielded-refusal" }} />
           {!steps.some((step) => step.state === "failed") && (
-            <p className="form-problem" role="alert" data-testid="shielded-refusal">{refusal}</p>
+            <p className="form-problem" role="alert" data-testid="shielded-refusal">{said}</p>
           )}
           <div className="sheet-actions">
             {shieldedCanChange(flow.error) && flow.request?.kind !== "resume" && (

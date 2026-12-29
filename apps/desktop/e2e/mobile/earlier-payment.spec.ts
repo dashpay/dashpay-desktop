@@ -123,6 +123,29 @@ for (const then of ["a lock", "the return"] as const)
     await expect.poll(untold).toEqual([]);
   });
 
+test("an arrival under anything that lies over it is seen only once the user goes on without that", async ({ page }) => {
+  const untold = () => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold ?? []);
+  await opened(page, { used: true, look: "arrived" });
+  await sendAgain(page, "shielded", null);
+  await page.getByTestId("earlier-not-arrived").tap();
+  await expect(page.getByTestId("earlier-shown")).toBeVisible();
+  // No part of the app: nothing marks it as a cover.
+  const cover = (on: boolean) =>
+    page.evaluate((on) => {
+      if (!on) return document.getElementById("over")!.remove();
+      document.body.append(Object.assign(document.createElement("div"), { id: "over", style: "position:fixed;inset:0;z-index:9999;background:#fff" }));
+    }, on);
+  await cover(true);
+  await page.keyboard.press("ArrowDown");
+  await page.touchscreen.tap(100, 100);
+  await page.locator("#over").dispatchEvent("click");
+  await page.waitForTimeout(300);
+  expect(await untold()).toHaveLength(1);
+  await cover(false);
+  await page.getByTestId("earlier-shown").tap();
+  await expect.poll(untold).toEqual([]);
+});
+
 test("an unused payment to a username waits for its Finish, whose approval names them", async ({ page }) => {
   await opened(page, {});
   await sendAgain(page, "shielded", null);

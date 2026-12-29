@@ -207,6 +207,56 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect.poll(() => untold(page)).toEqual([]);
   });
 
+  for (const how of ["a mouse", "a key", "assistive technology"] as const)
+    test(`an arrival in view is seen as the user goes on with ${how} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-shown")).toBeVisible();
+      expect(await untold(page)).toHaveLength(1);
+      if (how === "a mouse") await page.getByTestId("pay-amount").click();
+      else if (how === "a key") await page.keyboard.press("ArrowDown");
+      else await page.getByTestId("pay-continue").dispatchEvent("click");
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+  test(`an arrival whose "seen" could not be kept is seen with the next press · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme, { used: true, look: "arrived" });
+    await fill(page, "core", address);
+    await page.getByTestId("earlier-not-arrived").click();
+    await expect(page.getByTestId("earlier-shown")).toBeVisible();
+    const keeps = (on: boolean) =>
+      page.evaluate((on) => {
+        const s = window.__dwFixture!.world.pending.shielded!;
+        const untold = s.untold;
+        Object.defineProperty(s, "untold", on ? { configurable: true, enumerable: true, writable: true, value: untold } : { configurable: true, enumerable: true, get: () => untold, set: () => { throw new Error("not kept"); } });
+      }, on);
+    await keeps(false);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(200);
+    expect(await untold(page)).toHaveLength(1);
+    await keeps(true);
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(() => untold(page)).toEqual([]);
+  });
+
+  for (const [layer, style] of [["sheet-leaving", ""], ["toast", "pointer-events:none"]] as const)
+    test(`an arrival under a layer that lets presses through is not seen while that is there · ${layer} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-shown")).toBeVisible();
+      // As a sheet that closes leaves its copy behind for its way out, or a toast comes up.
+      await page.evaluate(([layer, style]) => document.body.append(Object.assign(document.createElement("div"), { className: layer, inert: layer === "sheet-leaving", id: "leaves", style: `position:fixed;inset:0;background:#fff;${style}` })), [layer, style] as const);
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(200);
+      expect(await untold(page)).toHaveLength(1);
+      await page.evaluate(() => document.getElementById("leaves")!.remove());
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+
   for (const then of ["a lock", "closed"] as const)
     test(`an arrival under a dialog is ${then === "a lock" ? "said again after a lock" : "seen once the user goes on past the dialog"} · ${theme}`, async ({ page }) => {
       const address = await opened(page, theme, { used: true, look: "arrived" });

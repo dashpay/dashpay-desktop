@@ -62,3 +62,57 @@ for (const lang of ["en", "de", "ru"])
     expect(await seen(page, "pay-route-refused")).toBe(100);
     await expect(page.getByTestId("pay-route-review-again")).toBeEnabled();
   });
+
+/** Send refused as the earlier payment arrived, on a small phone with large text: its text, and its sheet's body. */
+async function refusedSmall(page: Page) {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openPhone(page, "dashpay-registered", "light", "&textScale=1.5");
+  const address = await seedEarlier(page, { used: true, said: { arrived: false, at: 1 }, look: "arrived" });
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").tap();
+  await chooseCoins(page);
+  await sendTo(page, address);
+  await page.getByTestId("pay-continue").tap();
+  await authorize(page, page.getByTestId("pay-route-go"));
+  const text = page.getByTestId("pay-route-refused");
+  await expect(text).toBeAttached();
+  await settle(page);
+  return text;
+}
+const untold = (page: Page) => page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.untold ?? []).length);
+/** Scrolls the sheet so that the text's `edge` stands `inside` px within the same edge of what the sheet shows. */
+const bring = (page: Page, edge: "top" | "bottom", inside: number) =>
+  page.evaluate(
+    ([edge, inside]) => {
+      const text = document.querySelector('[data-testid="pay-route-refused"]')!;
+      const body = text.closest<HTMLElement>(".sheet-body")!;
+      const by = text.getBoundingClientRect()[edge] - body.getBoundingClientRect()[edge];
+      body.scrollTop += edge === "top" ? by - inside : by + inside;
+    },
+    [edge, inside] as const,
+  );
+
+test("a text whose last line is below the edge counts as read once that was in view too", async ({ page }) => {
+  const text = await refusedSmall(page);
+  // Its last line out of sight: the touch that would scroll there is not one that read it.
+  await text.evaluate((e) => (e.style.marginTop = "160px"));
+  await bring(page, "bottom", -24);
+  await page.touchscreen.tap(160, 300);
+  await page.waitForTimeout(200);
+  expect(await untold(page)).toBe(1);
+  await bring(page, "bottom", 8);
+  await page.touchscreen.tap(160, 300);
+  await expect.poll(() => untold(page)).toBe(0);
+});
+
+test("a text taller than its sheet counts as read once both of its ends were in view", async ({ page }) => {
+  const text = await refusedSmall(page);
+  await text.evaluate((e) => (e.style.fontSize = "96px", e.style.lineHeight = "110px"));
+  await bring(page, "bottom", 8);
+  await page.touchscreen.tap(160, 300);
+  await page.waitForTimeout(200);
+  expect(await untold(page)).toBe(1);
+  await bring(page, "top", 24);
+  await page.touchscreen.tap(160, 300);
+  await expect.poll(() => untold(page)).toBe(0);
+});
