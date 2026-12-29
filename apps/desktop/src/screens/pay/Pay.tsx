@@ -333,7 +333,7 @@ export function Pay({
     setSubtractFee(subtractFeeByDefault());
     setAdvanced(DEFAULT_ADVANCED);
     resetSource();
-    setExternalFunds("auto");
+    setExternalFunds(null);
     focusRecipient();
   };
   const focusRecipient = () => requestAnimationFrame(() => recipientField.current?.focus());
@@ -1182,7 +1182,9 @@ export function Pay({
   const externalOwn = plainOffer(externalRawAvailable, DEFAULT_ADVANCED.coins, core?.core, coinjoin?.state);
   const externalMaxBudget = coinjoin && coinjoin.state !== "idle" ? core?.core ?? null : null;
   // While CoinJoin runs, a swap is held to what it leaves of the Dash wallet: the two balances never pay together then.
-  const [externalPick, setExternalFunds] = useState<FundsChoice>("auto");
+  const [externalOwnPick, setExternalFunds] = useState<FundsChoice | null>(null);
+  // Picked before the address was read, the balance stays picked as it turns out to be another chain's.
+  const externalPick: FundsChoice = externalOwnPick ?? (explicitSource?.before && explicitSource.source !== "platform" ? explicitSource.source : "auto");
   const externalFunds = usePayFunds(walletId, externalPick, externalOwn ?? undefined, external !== null && network.kind === "mainnet" && !watchOnly && !trezor, externalMaxBudget === null);
   const externalAvailable = externalFunds.available;
   // Another coin's address reads prices from the swap services: Continue asks for them first, and until
