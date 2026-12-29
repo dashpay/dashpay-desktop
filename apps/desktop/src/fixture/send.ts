@@ -369,7 +369,7 @@ function checkRate(fee: FeeMode) {
 
 /** The coins `source` may spend, largest first. */
 /** The engine's coin reads and spends while every coin is held until a rescan. */
-function rescanHeld(world: World): undefined {
+export function rescanHeld(world: World): undefined {
   if (world.send.rescanHold)
     throw fail("tx_action_refused", "[fixture engine] Run Rescan from block 100 or earlier before spending.", { kind: "txAction", refusal: "rescanFirst", walletId: null });
   return undefined;

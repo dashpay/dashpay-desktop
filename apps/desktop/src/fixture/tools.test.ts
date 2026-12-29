@@ -200,14 +200,19 @@ describe("fixture Sign/Verify", () => {
 
 describe("fixture PSBT", () => {
   it.each([
+    ["rescanHold", { code: "tx_action_refused", data: { kind: "txAction", refusal: "rescanFirst" } }],
     ["rescanning", { code: "rescan_in_progress" }],
     ["rescanInterrupted", { code: "rescan_interrupted" }],
     ["rescanFirst", { code: "tx_action_refused", data: { kind: "txAction", refusal: "rescanFirst" } }],
-  ] as const)("refuses signing while payment sync is %s", async (state, error) => {
+  ] as const)("refuses signing before consuming the grant during %s", async (state, error) => {
     const psbt = FIXTURE_PSBT.unsigned;
     const grant = await cmd.authorize({ kind: "payment", maxDuffs: 150_000_226, to: { kind: "psbt", psbt } }, W, PASS);
-    fixture.world.paymentSync = state;
+    if (state === "rescanHold") fixture.world.send.rescanHold = true;
+    else fixture.world.paymentSync = state;
     await expect(cmd.signPsbt(W, psbt, grant.id)).rejects.toMatchObject(error);
+    fixture.world.send.rescanHold = false;
+    fixture.world.paymentSync = "ready";
+    await expect(cmd.signPsbt(W, psbt, grant.id)).resolves.not.toBe(psbt);
   });
 
   it("analyzes, signs under a grant for that PSBT covering the total, and broadcasts", async () => {
