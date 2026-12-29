@@ -34,6 +34,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::discover_identities` | dw-engine/src/platform/identity.rs | `discover_identities` |
 | `DashPay::dispatch_status` | dw-engine/src/platform/flows.rs | `dispatch_status` |
 | `DashPay::earlier_payments` | dw-engine/src/platform/shielded.rs | `earlier_payments` |
+| `DashPay::earlier_warned` | dw-engine/src/platform/shielded.rs | `earlier_warned` |
 | `DashPay::eligibility` | dw-engine/src/platform/contacts.rs | `dashpay_eligibility` |
 | `DashPay::enable_dashpay_keys` | dw-engine/src/platform/contacts.rs | `dashpay_enable_keys` |
 | `DashPay::events` | dw-engine/src/platform/notifications.rs | `dashpay_events` |

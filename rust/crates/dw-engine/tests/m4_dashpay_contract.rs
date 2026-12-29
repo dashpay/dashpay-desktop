@@ -190,6 +190,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shield_payment_quote",
     "DashPay.shield_payment",
     "DashPay.earlier_payments",
+    "DashPay.earlier_warned",
     "DashPay.answer_earlier_payment",
     "DashPay.shield_from_core",
     "DashPay.resume_shield",
@@ -1957,6 +1958,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
                 .await
                 .map(drop),
             dp.earlier_payments(s(), None).await.map(drop),
+            dp.earlier_warned(s(), None, vec![s()]).await,
             dp.answer_earlier_payment(s(), true).await.map(drop),
             dp.shield_from_core(FundAmount::Duffs { duffs: 1 }, s(), None)
                 .await
