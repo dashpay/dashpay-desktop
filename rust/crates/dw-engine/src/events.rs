@@ -786,9 +786,10 @@ pub(crate) struct SessionHub {
     held_forks: Mutex<HashMap<WalletId, u32>>,
     /// Coins given back by a sweep while the current client's retry map exists.
     rebroadcast_holds: Mutex<Option<HashMap<WalletId, BTreeSet<dashcore::OutPoint>>>>,
-    /// The coins of each payment sent again after an abandon. platform-wallet keeps them
-    /// for a payment key-wallet does not hear of, until the wallet is loaded again.
-    sent_again: Mutex<HashMap<WalletId, HashMap<Txid, BTreeSet<dashcore::OutPoint>>>>,
+    /// The coins of each payment sent again after an abandon, or on its way at a start whose
+    /// history does not list it. platform-wallet keeps them for a payment key-wallet does not
+    /// hear of, until the wallet is loaded again.
+    held_sends: Mutex<HashMap<WalletId, HashMap<Txid, BTreeSet<dashcore::OutPoint>>>>,
     /// Held through each drop of dead transactions
     /// (`NetworkSession::drop_dead`).
     pub(crate) drop_gate: tokio::sync::Mutex<()>,
@@ -1281,7 +1282,7 @@ impl SessionHub {
             held_locks: Mutex::new(HashMap::new()),
             held_forks: Mutex::new(HashMap::new()),
             rebroadcast_holds: Mutex::new(None),
-            sent_again: Mutex::default(),
+            held_sends: Mutex::default(),
             drop_gate: tokio::sync::Mutex::new(()),
             restore: Default::default(),
             #[cfg(test)]
@@ -2488,7 +2489,7 @@ impl SessionHub {
             rescan.wallets.remove(id);
         }
         self.forget_drops(id);
-        (self.sent_again.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        (self.held_sends.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
         self.drain_drops();
@@ -2616,7 +2617,7 @@ impl SessionHub {
         // holds nothing of them.
         (self.dropped_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.carried_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
-        (self.sent_again.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        (self.held_sends.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.held_forks.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
@@ -2660,10 +2661,10 @@ impl SessionHub {
         }
     }
 
-    /// Holds `coins` of the payment `txid` of wallet `id` that is sent again: abandoned
-    /// once more, they are neither counted nor offered before the next start.
-    pub(crate) fn hold_sent_again(&self, id: WalletId, txid: Txid, coins: &BTreeSet<OutPoint>) {
-        let mut held = self.sent_again.lock().unwrap_or_else(|p| p.into_inner());
+    /// Holds `coins` of the payment `txid` of wallet `id` that is sent again, or still on its
+    /// way: neither counted nor offered before the next start, also if it is abandoned.
+    pub(crate) fn hold_sent(&self, id: WalletId, txid: Txid, coins: &BTreeSet<OutPoint>) {
+        let mut held = self.held_sends.lock().unwrap_or_else(|p| p.into_inner());
         (held.entry(id).or_default().entry(txid).or_default()).extend(coins);
     }
 
@@ -2679,9 +2680,9 @@ impl SessionHub {
         again: Option<&Txid>,
     ) -> BTreeSet<dashcore::OutPoint> {
         let again = again.filter(|t| {
-            (self.history).read_wallet(id, |h| h.txs.get(*t).is_some_and(|e| !e.is_abandoned()))
+            (self.history).read_wallet(id, |h| h.txs.get(*t).is_none_or(|e| !e.is_abandoned()))
         });
-        let sent_again: BTreeSet<OutPoint> = (self.sent_again.lock())
+        let sent: BTreeSet<OutPoint> = (self.held_sends.lock())
             .unwrap_or_else(|p| p.into_inner())
             .get(id)
             .into_iter()
@@ -2698,8 +2699,22 @@ impl SessionHub {
             .into_iter()
             .flatten()
             .copied()
-            .chain(sent_again)
+            .chain(sent)
             .collect()
+    }
+
+    /// The held coins of the payments of wallet `id` that its history does not list.
+    pub(crate) fn held_unlisted(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
+        let held = (self.held_sends.lock().unwrap_or_else(|p| p.into_inner()))
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        (self.history).read_wallet(id, |h| {
+            (held.into_iter())
+                .filter(|(txid, _)| !h.txs.contains_key(txid))
+                .flat_map(|(_, coins)| coins)
+                .collect()
+        })
     }
 
     /// The stored chain data is checked until the value drops: hosts hear of

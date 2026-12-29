@@ -2107,6 +2107,26 @@ fn an_abandoned_fee_whose_abandon_can_not_be_put_back_waits() {
     assert!(f.sent_mark().is_some() && !f.held().is_empty());
 }
 
+/// A fee on its way whose coins are held since a start can be submitted again.
+#[test]
+fn a_fee_whose_coins_are_held_can_be_submitted_again() {
+    let p = props(Mode::Unconfirmed);
+    let _ = p.create(p.spend(2 * COIN));
+    let hash = p.rows()[0].hash;
+    let fee = p.fee(&hash);
+    let session = &p.f.session;
+    let owner = crate::send::SpendOwner::Tx(fee.txid());
+    session.spends.release(&p.f.wallet, owner);
+    let coins = fee.input.iter().map(|i| i.previous_output).collect();
+    (session.hub).hold_sent(p.f.wallet, fee.txid(), &coins);
+    let sent = p.lib.sent.lock().unwrap().len();
+    *p.lib.mode.lock().unwrap() = Mode::Accept;
+    p.f.engine
+        .block_on(p.gov.resend_fee(p.f.wallet, &hash))
+        .unwrap();
+    assert_eq!(p.lib.sent.lock().unwrap().len(), sent + 1);
+}
+
 /// A coin of an abandoned fee that was locked since, or that another payment spends, is not the
 /// resend's to spend.
 #[test]

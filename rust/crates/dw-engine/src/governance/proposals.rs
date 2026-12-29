@@ -827,7 +827,10 @@ impl Governance {
                 // masternode's collateral is (MG-04 D47), and not waiting
                 // for its transaction to reach the history (it may be a
                 // ProRegTx's collateral).
-                let snapshot = self.session.coin_snapshot(&fence, &handle).await?;
+                let fee = Some(&saved.fee);
+                let snapshot = (self.session)
+                    .coin_snapshot_exempt(&fence, &handle, None, fee)
+                    .await?;
                 let locked = self.session.locked_outpoints(wallet).await?;
                 // By another payment since the abandon.
                 let spent: HashSet<OutPoint> = (self.session.hub.history).read(&wallet, |txs| {

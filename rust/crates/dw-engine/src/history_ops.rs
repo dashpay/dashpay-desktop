@@ -679,6 +679,9 @@ fn claim_choice(
     (claims, locked)
 }
 
+/// Payments the app sent, each with the wallet's coins it spends.
+type OnTheirWay = Vec<(Txid, BTreeSet<OutPoint>)>;
+
 /// Coins of a sent payment whose stored record did not read, from its mark,
 /// until a read succeeds (#1221). A payment a mined or locked transaction
 /// already beats on one of those coins claims nothing: that coin is the
@@ -690,10 +693,7 @@ fn unreadable_payment_claims(
     if h.unreadable_records.is_empty() {
         return Vec::new();
     }
-    let taken: HashSet<OutPoint> = (h.txs.values())
-        .filter(|e| e.context.block_info().is_some() || e.instant_locked)
-        .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
-        .collect();
+    let taken = taken_coins(h);
     (sent.iter())
         .filter(|(t, m)| {
             h.unreadable_records.contains(*t)
@@ -702,6 +702,37 @@ fn unreadable_payment_claims(
                 && !m.coins.iter().any(|o| taken.contains(o))
         })
         .flat_map(|(t, m)| m.coins.iter().map(move |o| (*o, *t)))
+        .collect()
+}
+
+/// Of `sent`, the payments that may still be on their way though `h` does not list them,
+/// each with its coins. One that another payment in a block (`block_spends` names those
+/// that spent a coin), or a locked one, has beaten on a coin is not.
+fn on_their_way(
+    h: &crate::history::WalletHistory,
+    sent: OnTheirWay,
+    block_spends: &[platform_wallet::changeset::BlockSpend],
+) -> OnTheirWay {
+    if sent.is_empty() {
+        return sent;
+    }
+    let taken = taken_coins(h);
+    let away = |t: &Txid| h.unreadable_records.contains(t) || h.swept.contains(t);
+    let beaten = |t: &Txid, coins: &BTreeSet<OutPoint>| {
+        !coins.is_disjoint(&taken)
+            || (block_spends.iter())
+                .any(|spend| spend.spender_txid != *t && coins.contains(&spend.outpoint))
+    };
+    (sent.into_iter())
+        .filter(|(t, coins)| !h.txs.contains_key(t) && !away(t) && !beaten(t, coins))
+        .collect()
+}
+
+/// The coins that payments of `h` in a block, or locked, spend.
+fn taken_coins(h: &crate::history::WalletHistory) -> BTreeSet<OutPoint> {
+    (h.txs.values())
+        .filter(|e| e.context.block_info().is_some() || e.instant_locked)
+        .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
         .collect()
 }
 
@@ -840,6 +871,8 @@ struct LoadedHistory {
     spend_headers: crate::chain_gaps::SavedHeaders,
     /// The payments this app sent (#88).
     sent: crate::tx_actions::Sent,
+    /// Those of `sent` that may still be on their way.
+    on_their_way: OnTheirWay,
     /// Every stored record was listed and read, and so were the abandoned
     /// and sent marks: the pruning of marks needs all three.
     complete: bool,
@@ -1044,6 +1077,24 @@ impl NetworkSession {
                     sent.retain(|t, _| {
                         persisted.keeps_mark(t, &abandoned.unread) && !dropped_here.contains_key(t)
                     });
+                    // A malformed key, a missing record, or an unreadable
+                    // mined record restores nothing. An unreadable
+                    // unconfirmed record does not: its payment's mark
+                    // still claims the coins (#1221).
+                    let claims = listing_ok
+                        && !missing
+                        && !winner_unread
+                        && marks_read
+                        && sent_read != crate::tx_actions::SentRead::Failed;
+                    let ended = |t: &Txid| {
+                        persisted.confirmed.contains(t) || abandoned.unread.contains(t)
+                    };
+                    // The load claims the coins of the others.
+                    let on_their_way = (sent.iter())
+                        .filter(|(_, mark)| mark.kept && (mark.tx.is_some() || !claims))
+                        .filter(|(t, _)| !ended(t))
+                        .map(|(t, mark)| (*t, mark.coins.clone()))
+                        .collect();
                     let abandoned = abandoned.copies;
                     // Unread, no load is complete: nothing is dropped.
                     let (swept_claims, claims_read) =
@@ -1114,6 +1165,7 @@ impl NetworkSession {
                         block_spends,
                         spend_headers,
                         sent,
+                        on_their_way,
                         complete: clean
                             && holds_read
                             && forks_read
@@ -1123,15 +1175,7 @@ impl NetworkSession {
                             && claims_read
                             && marks_read
                             && sent_read == crate::tx_actions::SentRead::Complete,
-                        // A malformed key, a missing record, or an unreadable
-                        // mined record restores nothing. An unreadable
-                        // unconfirmed record does not: its payment's mark
-                        // still claims the coins (#1221).
-                        claims: listing_ok
-                            && !missing
-                            && !winner_unread
-                            && marks_read
-                            && sent_read != crate::tx_actions::SentRead::Failed,
+                        claims,
                         stored,
                         settled,
                         lock_parents: persisted.lock_parents,
@@ -1191,6 +1235,7 @@ impl NetworkSession {
             block_spends,
             spend_headers,
             sent,
+            on_their_way: sent_before,
             complete,
             claims,
             stored,
@@ -1235,7 +1280,7 @@ impl NetworkSession {
                 None => HashSet::new(),
             };
             let seen: HashMap<String, u64> = seen.into_iter().collect();
-            let stale_forks = self.hub.history.with_wallet_records(wallet, |h, locks| {
+            let (stale_forks, held) = self.hub.history.with_wallet_records(wallet, |h, locks| {
                 h.set_loaded_coins(loaded_coins);
                 h.load_incomplete = !complete;
                 let first_load = !h.loaded;
@@ -1314,8 +1359,11 @@ impl NetworkSession {
                 }
                 let stale = h.replaced_by_forks(fork_marks, &fork_locked);
                 h.load_block_spends(&block_spends);
-                stale
+                (stale, on_their_way(h, sent_before, &block_spends))
             });
+            for (txid, coins) in held {
+                self.hub.hold_sent(wallet, txid, &coins);
+            }
             if !stale_forks.is_empty() {
                 let appdb = Arc::clone(&live.appdb);
                 tokio::task::spawn_blocking(move || {
@@ -2080,7 +2128,7 @@ impl NetworkSession {
         if live.store.is_unloaded(&wallet.0) {
             return;
         }
-        self.hub.hold_sent_again(wallet, txid, &mark.coins);
+        self.hub.hold_sent(wallet, txid, &mark.coins);
         let network = self.network.core_network();
         (self.hub.history).with_wallet(wallet, |h| h.waits_again(txid, &mark, network));
         self.hub.pump.mark_balances(wallet);
@@ -2119,7 +2167,7 @@ impl NetworkSession {
         if live.store.is_unloaded(&wallet.0) {
             return;
         }
-        (self.hub).hold_sent_again(wallet, again.txid, &again.mark.coins);
+        (self.hub).hold_sent(wallet, again.txid, &again.mark.coins);
         if as_sent {
             let network = self.network.core_network();
             (self.hub.history)
@@ -3128,6 +3176,26 @@ mod replaced_claims_tests {
 
     fn coin(n: u8) -> OutPoint {
         OutPoint::new(Txid::from_byte_array([n; 32]), 0)
+    }
+
+    /// A payment is no longer on its way once a block spent a coin of it through another one.
+    #[test]
+    fn a_payment_another_has_beaten_is_not_on_its_way() {
+        let [its, other] = [7, 8].map(|n| Txid::from_byte_array([n; 32]));
+        let sent: OnTheirWay = vec![(its, BTreeSet::from([coin(1), coin(2)]))];
+        let h = crate::history::WalletHistory::default();
+        let left = |outpoint: OutPoint, spender_txid: Txid| {
+            let spend = platform_wallet::changeset::BlockSpend {
+                outpoint,
+                height: 1,
+                block_hash: dashcore::BlockHash::from_byte_array([1; 32]),
+                spender_txid,
+            };
+            on_their_way(&h, sent.clone(), &[spend])
+        };
+        assert_eq!(left(coin(2), other), []);
+        assert_eq!(left(coin(3), other), sent, "a coin of no concern");
+        assert_eq!(left(coin(2), its), sent, "held until the scan is there");
     }
 
     /// A payment of the wallet's `coins`.

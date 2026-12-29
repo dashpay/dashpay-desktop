@@ -1,0 +1,288 @@
+//! The Dash of a payment that was still on its way stays held after a restart.
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, MutexGuard};
+
+use dashcore::{OutPoint, Transaction};
+
+use super::dismissed_spend_disk_tests::{remove, restore};
+use super::own_spend_balance_tests::foreign_winner;
+use super::own_spend_disk_tests::{COIN, FUNDED_AT, coins, eventually, start_offline_spv};
+use super::psbt_sent_mark_tests::{install_broadcaster, signed_psbt_with_fee};
+use super::sent_again_tests::{Handed, Wallet, payments};
+use super::withheld_coin_tests::assert_nothing_takes;
+use super::{PHRASE, balances, mined};
+use crate::history::TxStatusKind::{Abandoned, Confirmed, Confirming, Unconfirmed};
+use crate::history_ops::{FAULT_GATE, FORCE_UNREADABLE};
+
+/// The starts from now on do not list a payment that is on its way, until this goes.
+struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
+
+impl Unlisted {
+    fn from_now_on(wallet: &Wallet) -> Self {
+        let gate = FAULT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        let store = (wallet.session().data_dir()).join(crate::session::WALLET_DB_FILE);
+        *FORCE_UNREADABLE.lock().unwrap() = Some((store, wallet.funded.txid()));
+        Self(gate)
+    }
+}
+
+impl Drop for Unlisted {
+    fn drop(&mut self) {
+        *FORCE_UNREADABLE.lock().unwrap() = None;
+    }
+}
+
+impl Wallet {
+    /// A payment of two of the coins that is on its way.
+    fn on_its_way(&self) -> Transaction {
+        let (source, amount, whole) = payments(self)[0].clone();
+        let (sent, seen) = self.send(source, amount, whole, Handed::Over, None);
+        sent.unwrap();
+        seen[0].0.clone()
+    }
+
+    fn its_coins_block_again(&self) {
+        let session = self.session();
+        let block = self.block(FUNDED_AT);
+        mined(&self.engine, &session, self.id, FUNDED_AT, block);
+        session.hub.settle_rereads();
+    }
+
+    /// The scan goes over all blocks again.
+    fn its_blocks_again(&self) {
+        let session = self.session();
+        for height in FUNDED_AT..=self.tip.get() {
+            mined(&self.engine, &session, self.id, height, self.block(height));
+        }
+        session.hub.settle_rereads();
+    }
+
+    fn shown_as_held(&self) -> u64 {
+        let session = self.session();
+        session.hub.settle_rereads();
+        balances(&session, self.id).withheld
+    }
+
+    /// Nothing counts or takes the coins of `tx`, and they show as held.
+    fn assert_held(&self, tx: &Transaction, when: &str) {
+        let session = self.session();
+        assert_eq!(self.row(tx), None, "{when}");
+        self.assert_free_but(&[tx], 0, when);
+        let its: BTreeSet<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        for coin in &its {
+            assert_nothing_takes(&self.engine, &session, self.id, *coin, &its, when);
+        }
+        assert_eq!(self.shown_as_held(), its.len() as u64 * COIN, "{when}");
+        let funding = {
+            let (session, id) = (Arc::clone(&session), self.id);
+            self.engine.block_on(async move {
+                let fence = session.coin_fence(id).await.unwrap();
+                let wallet = session.wallet(&id).await.unwrap();
+                (session
+                    .protx_candidates(&fence, &wallet, &HashSet::new(), None)
+                    .await)
+                    .unwrap()
+            })
+        };
+        let funding: Vec<OutPoint> = funding.iter().map(|(coin, _)| coin.outpoint).collect();
+        assert_eq!(funding, [self.coins[2]], "{when}: a masternode's funding");
+    }
+}
+
+/// Neither counted nor offered anywhere, whenever its coins' block is processed again, up to
+/// the first start that lists the payment.
+fn stays_held(listed_first: bool) {
+    let wallet = Wallet::new();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let other = signed_psbt_with_fee(engine, &wallet.session(), id, &wallet.funded, 0, 2_000);
+    let tx = wallet.on_its_way();
+    if listed_first {
+        wallet.restart();
+        wallet.assert_waits(&tx, "a start that lists it");
+    }
+    let unlisted = Unlisted::from_now_on(&wallet);
+    for start in ["a start", "another start"] {
+        let case = format!("listed first {listed_first}, {start}");
+        wallet.restart();
+        // A start that lists the payment stores its coins as spent.
+        let spent = listed_first && start == "a start";
+        let of_wallet = coins(engine, &wallet.session(), id).len();
+        assert_eq!(of_wallet, if spent { 1 } else { 3 }, "{case}");
+        match spent {
+            true => wallet.assert_free_but(&[&tx], 0, &case),
+            false => wallet.assert_held(&tx, &case),
+        }
+        wallet.its_coins_block_again();
+        assert_eq!(coins(engine, &wallet.session(), id).len(), 3, "{case}");
+        wallet.assert_held(&tx, &format!("{case}, its coins' block again"));
+        let session = wallet.session();
+        install_broadcaster(&session, id, Ok(()));
+        let taken = engine.block_on(session.broadcast_psbt(other.0.clone()));
+        assert!(taken.is_err(), "{case}: another payment of its coin");
+    }
+    drop(unlisted);
+    wallet.restart();
+    wallet.assert_waits(&tx, "the first start that lists it");
+    assert_eq!(wallet.shown_as_held(), 0);
+}
+
+#[test]
+fn dash_of_a_payment_on_its_way_stays_held_after_a_restart() {
+    stays_held(false);
+}
+
+#[test]
+fn dash_of_a_payment_on_its_way_stays_held_after_a_second_restart() {
+    stays_held(true);
+}
+
+/// The payment itself can be sent once more, and its Dash stays held.
+#[test]
+fn a_payment_on_its_way_can_be_sent_once_more_after_a_restart() {
+    let wallet = Wallet::new();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let (psbt, _) = signed_psbt_with_fee(engine, &wallet.session(), id, &wallet.funded, 0, 1_000);
+    let send = || {
+        let session = wallet.session();
+        install_broadcaster(&session, id, Ok(()));
+        engine.block_on(session.broadcast_psbt(psbt.clone()))
+    };
+    let txid = send().unwrap();
+    let _unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    let tx = psbt.clone().extract_tx();
+    assert_eq!(wallet.row(&tx), None);
+    assert_eq!(send().unwrap(), txid);
+    wallet.assert_free_but(&[&tx], 0, "sent once more");
+}
+
+/// Once a block has the payment nothing is held for it any more.
+#[test]
+fn a_block_with_the_payment_ends_the_hold() {
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    let unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    wallet.assert_held(&tx, "a start");
+    wallet.in_the_next_block(&tx);
+    wallet.scan();
+    eventually("its block is heard of", || wallet.row(&tx).is_some());
+    for when in ["in a block", "a start later", "another start later"] {
+        let row = wallet.row(&tx);
+        assert!(
+            matches!(row, Some(Confirming | Confirmed)),
+            "{when}: {row:?}"
+        );
+        wallet.assert_free_but(&[&tx], 0, when);
+        assert_eq!(wallet.shown_as_held(), 0, "{when}");
+        wallet.restart();
+    }
+    drop(unlisted);
+    wallet.restart();
+    wallet.assert_free_but(&[&tx], 0, "a start that lists all");
+}
+
+/// Nothing is held at a start that lists the payment, nor for one that is in a block, was
+/// abandoned, or can never confirm.
+#[test]
+fn nothing_is_held_for_a_payment_that_is_listed_or_over() {
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    wallet.restart();
+    wallet.assert_waits(&tx, "a start that lists it");
+    assert_eq!(wallet.shown_as_held(), 0);
+
+    wallet.in_the_next_block(&tx);
+    wallet.scan();
+    eventually("its block is heard of", || {
+        wallet.row(&tx) != Some(Unconfirmed)
+    });
+    let unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    assert_eq!(wallet.shown_as_held(), 0, "in a block");
+    wallet.assert_free_but(&[&tx], 0, "in a block");
+    wallet.its_coins_block_again();
+    wallet.assert_free_but(&[&tx], 0, "in a block, its coins' block again");
+    wallet.its_blocks_again();
+    wallet.assert_free_but(&[&tx], 0, "in a block, all blocks again");
+    assert_eq!(wallet.shown_as_held(), 0, "in a block, all blocks again");
+    drop(unlisted);
+
+    let wallet = Wallet::new();
+    let (source, amount, whole) = payments(&wallet)[0].clone();
+    let tx = wallet.abandoned(source, amount, whole, None);
+    let unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    wallet.its_coins_block_again();
+    assert_eq!(wallet.row(&tx), Some(Abandoned));
+    wallet.assert_free_but(&[], 0, "abandoned");
+    assert_eq!(wallet.shown_as_held(), 0, "abandoned");
+    drop(unlisted);
+
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    let _unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    let (engine, session) = (&wallet.engine, wallet.session());
+    let other = foreign_winner(
+        engine,
+        &session,
+        wallet.id,
+        &wallet.funded,
+        &[wallet.coins[0]],
+    );
+    drop(session);
+    wallet.in_the_next_block(&other);
+    wallet.scan();
+    wallet.restart();
+    wallet.its_blocks_again();
+    assert_eq!(wallet.row(&tx), None);
+    wallet.assert_free_but(&[&other], 0, "another payment of its coin is in a block");
+    assert_eq!(wallet.shown_as_held(), 0);
+}
+
+/// Remove unconfirmed brings back the Dash of a payment that no row shows.
+#[test]
+fn dash_of_a_removed_payment_is_back() {
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let session = wallet.session();
+    let copy = format!("senttx:{}", tx.txid());
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    (appdb.set_setting(&id.to_string(), &copy, Some("zz"))).unwrap();
+    drop((appdb, session));
+    wallet.restart();
+    assert_eq!(wallet.row(&tx), None);
+    wallet.assert_free_but(&[&tx], 0, "a start");
+    let session = wallet.session();
+    start_offline_spv(engine, &session);
+    let removed = engine.block_on(session.drop_unconfirmed(Some(id))).unwrap();
+    assert_eq!(removed, 1);
+    drop(session);
+    wallet.its_blocks_again();
+    wallet.assert_free_but(&[], 0, "removed");
+    assert_eq!(wallet.shown_as_held(), 0, "removed");
+}
+
+/// Where no start lists the payment, removing the wallet and restoring it from its recovery
+/// phrase brings the Dash back.
+#[test]
+fn a_wallet_restored_from_its_phrase_holds_nothing() {
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    let unlisted = Unlisted::from_now_on(&wallet);
+    wallet.restart();
+    wallet.assert_held(&tx, "a start");
+    let session = wallet.session();
+    remove(&wallet.engine, &session, wallet.id);
+    assert_eq!(restore(&wallet.engine, &session, PHRASE), wallet.id);
+    drop(session);
+    wallet.scan();
+    wallet.assert_free_but(&[], 0, "restored");
+    assert_eq!(wallet.shown_as_held(), 0, "restored");
+    drop(unlisted);
+    wallet.restart();
+    wallet.assert_free_but(&[], 0, "a start later");
+}
