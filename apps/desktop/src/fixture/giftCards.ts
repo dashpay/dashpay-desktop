@@ -952,7 +952,8 @@ function cardsrelayState(world: World): CardsRelayState {
   }
   let state = cardsrelayStates.get(world);
   if (!state) {
-    state = { account: { kind: "signedOut" }, pendingEmail: null, orders: [], drafts: new Map(), nextOrderId: 1 };
+    const orders = (world.cardsrelayOrders ?? []).map((o) => ({ ...o, walletId: world.wallets[0].summary.walletId, paid: o.status === "fulfilled" }));
+    state = { account: orders.length > 0 ? { kind: "signedIn", email: "buyer@example.invalid" } : { kind: "signedOut" }, pendingEmail: null, orders, drafts: new Map(), nextOrderId: orders.length + 1 };
     cardsrelayStates.set(world, state);
   }
   return state;

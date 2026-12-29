@@ -65,9 +65,16 @@ export const withoutBeside = (key: string) => key.replace(/#cardsrelay(?::[A-Z]{
 /** The country CardsRelay gives a card that works anywhere. */
 export const ANYWHERE = "GLOBAL";
 
-/** The CardsRelay listings that work in `country`; one that names no country is listed with the US ones. */
+/** Whether CardsRelay's cards in pounds and euros are on sale. Orders already made for one stay open and can be followed. */
+const SELLS_POUNDS_AND_EUROS = false;
+
+/** The CardsRelay listings on sale that work in `country`; one that names no country is listed with the US ones. */
 export function cardsrelayIn(listings: readonly CardsRelayMerchant[], country: string): CardsRelayMerchant[] {
-  return listings.filter((l) => l.countries.includes(country) || l.countries.includes(ANYWHERE) || (l.countries.length === 0 && country === "US"));
+  return listings.filter(
+    (l) =>
+      (SELLS_POUNDS_AND_EUROS || l.currency === "USD") &&
+      (l.countries.includes(country) || l.countries.includes(ANYWHERE) || (l.countries.length === 0 && country === "US")),
+  );
 }
 
 /** What CardsRelay says of the listing `id`, or before one is chosen, of them all: nothing while they differ, or while
