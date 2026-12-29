@@ -5383,9 +5383,10 @@ export function cardsrelayGiftCardBroadcast(orderId: string, draft: number, prep
  * Pays a CardsRelay order's Shielded invoice, once, under a
  * `platformOp` grant of its quote. `invoice` is the one the user
  * reviewed: refused, the grant unused, unless the order still asks for it.
+ * `progress_id`: the payment's steps are told as `moveProgress` events.
  */
-export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string): Promise<BroadcastOutcome> {
-  return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant });
+export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId: number | null): Promise<BroadcastOutcome> {
+  return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant, progressId });
 }
 
 /**
@@ -6486,7 +6487,7 @@ export type CommandArgs = {
   cardsrelay_gift_card_delete_order: { walletId: string; orderId: string };
   cardsrelay_gift_card_draft: { walletId: string; orderId: string };
   cardsrelay_gift_card_broadcast: { orderId: string; draft: number; prepared: number };
-  cardsrelay_gift_card_pay_shielded: { walletId: string; orderId: string; invoice: GiftInvoice; grant: string };
+  cardsrelay_gift_card_pay_shielded: { walletId: string; orderId: string; invoice: GiftInvoice; grant: string; progressId: number | null };
   bitrefill_gift_card_account: { walletId: string };
   bitrefill_gift_card_resume: { walletId: string };
   bitrefill_gift_card_sign_in: { walletId: string };

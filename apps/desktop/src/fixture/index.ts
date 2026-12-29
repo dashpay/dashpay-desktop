@@ -244,7 +244,7 @@ function oneOf<T extends string>(p: URLSearchParams, name: string, allowed: read
 
 /** Where `relaunch` leaves the world for the next page load (one tab's session). */
 const RELAUNCH_KEY = "dw-fixture-relaunch";
-const MOVE_COMMANDS = new Set(["shield_from_core", "unshield_to_core", "unshield_to_platform", "platform_fund", "resume_platform_fund", "platform_move_to_core", "shielded_move", "shielded_move_finish"]);
+const MOVE_COMMANDS = new Set(["shield_from_core", "unshield_to_core", "unshield_to_platform", "platform_fund", "resume_platform_fund", "platform_move_to_core", "shielded_move", "shielded_move_finish", "cardsrelay_gift_card_pay_shielded"]);
 
 type FixtureAnswer = { result: unknown } | { error: unknown };
 
@@ -255,6 +255,7 @@ function moveOutcome(answer: FixtureAnswer): MoveProgressStatus | null {
     return code === "platform.broadcast_unknown" ? { kind: "pending" } : { kind: "failed", code };
   }
   const result = answer.result as ShieldOutcome | ShieldedSpendOutcome | PlatformFundOutcome | MoveToCoreOutcome | ShieldedMoveOutcome;
+  if ("txid" in result && !("state" in result)) return { kind: "done" };
   // A move out of Shielded as the engine reports it (`move_progress::move_outcome`).
   if ("view" in result) {
     const v = result.view.state;
