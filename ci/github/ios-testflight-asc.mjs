@@ -85,14 +85,15 @@ async function request(method, path, body) {
   }
   return text ? JSON.parse(text) : {};
 }
+const unclear = (error) => [500, 502, 503, 504].includes(error.status) || ['TimeoutError', 'AbortError', 'TypeError'].includes(error.name);
+const transient = (error) => error.status === 429 || unclear(error);
 // `once`: a request that must not run twice is repeated only when Apple says it did not take it (429).
 async function api(method, path, body, { once = false } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await request(method, path, body);
     } catch (error) {
-      const unclear = [500, 502, 503, 504].includes(error.status) || ['TimeoutError', 'AbortError', 'TypeError'].includes(error.name);
-      if (attempt === 5 || !(error.status === 429 || (unclear && !once))) throw error;
+      if (attempt === 5 || !transient(error) || (once && unclear(error))) throw error;
       console.error(`${method} ${path.split('?')[0]}: ${error.status ?? error.name}, trying again`);
       await sleep(pollMs * 2 ** (attempt - 1));
     }
@@ -134,8 +135,8 @@ async function preflight() {
   try {
     const group = await publicGroup(app.id);
     field('Group behind the public link', group ? `found, link ${group.attributes.publicLinkEnabled ? 'on' : 'off'}` : 'not found');
-    if (group) await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`);
     await listBuilds('In review', app.id, IN_REVIEW);
+    if (group) await listUsage(await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`));
   } catch (error) {
     field('State', `not readable (${error.status ?? error.name})`);
   }
@@ -161,8 +162,19 @@ const accepted = (build) => ['PROCESSING', 'VALID'].includes(build.attributes.pr
 const usable = (build) => accepted(build) && !build.attributes.expired;
 const newestFirst = (a, b) => Number(b.attributes.version) - Number(a.attributes.version);
 async function listBuilds(label, appId, filters) {
-  const found = (await builds(appId, filters, 5)).map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`);
-  field(label, found.join(', ') || 'no build');
+  const found = await builds(appId, filters, 5);
+  field(label, found.map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`).join(', ') || 'no build');
+  return found;
+}
+// Counts only, of the internal and the public testers together: nothing here says who they are.
+async function listUsage(found) {
+  const counts = [];
+  for (const build of found) {
+    const { data } = await api('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages?limit=200`);
+    const sum = (name) => (data ?? []).flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
+    counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
+  }
+  field('Used', counts.join('; ') || 'no build');
 }
 
 const findBuild = async (appId, version, buildNumber) =>
@@ -309,23 +321,67 @@ async function settle(build, done) {
   }
 }
 
-// Apple reviews one build of a version at a time, and only expiring a build takes it out of review. Expiring would take
-// it from the internal testers too, so this fails instead and says what to do.
+// Testers get the newest build, and Apple reviews one build of a version at a time. So an older build of the version that no
+// public tester has yet makes way, once Apple refuses the newer one because of it. Expiring is the only way out of the
+// review and can't be undone; the internal testers lose the build too, and have the newer one by now.
+async function withdraw(app, older, build, version) {
+  const name = `build ${older.attributes.version} of ${older.marketing}`;
+  if (older.marketing !== version || !(Number(older.attributes.version) < Number(build.attributes.version))) {
+    throw new Error(`Apple is still reviewing ${name}, which is not an older build of ${version}, so it stays. The internal group has this build`);
+  }
+  for (let attempt = 1; ; attempt += 1) {
+    // Before every request: Apple may have approved it by now, and then testers have it.
+    if (!WAITING.includes((await betaDetail(older))?.attributes.externalBuildState)) return false;
+    let problem;
+    try {
+      await request('PATCH', `/v1/builds/${older.id}`, { data: { type: 'builds', id: older.id, attributes: { expired: true } } });
+    } catch (error) {
+      problem = error;
+    }
+    // An error can come after Apple did it.
+    if (problem) {
+      let now;
+      try {
+        now = (await builds(app.id, `&filter[id]=${older.id}`, 1))[0]?.attributes.expired;
+      } catch {
+        // Said below.
+      }
+      if (now !== true && transient(problem) && attempt < 5) {
+        await sleep(pollMs * 2 ** (attempt - 1));
+        continue;
+      }
+      if (now !== true) {
+        throw new Error(`${name} waits for Apple's review and could not be withdrawn: ${problem.message}. ` +
+          `${now === false ? 'It stays as it is' : 'Whether it was withdrawn after all is unknown'}. The internal group has this build`);
+      }
+    }
+    console.error(`withdrawn: ${name}`);
+    field('Withdrawn', `${name}, which still waited for Apple's review`);
+    return true;
+  }
+}
+
 async function submitForReview(app, build, version) {
-  const older = async () => (await builds(app.id, ofVersion(version) + IN_REVIEW)).find((item) => item.id !== build.id);
-  const blocked = (other) => new Error(`Apple is still reviewing build ${other?.attributes.version ?? 'before this one'} of ${version} and takes one at a time. ` +
-    'The internal group has this build. The public testers get the next release, or this one with a run of "iOS TestFlight testers" after that review');
-  const other = await older();
-  if (other) throw blocked(other);
-  try {
-    await api('POST', '/v1/betaAppReviewSubmissions', {
-      data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: build.id } } } },
-    });
-  } catch (error) {
-    if (![409, 422].includes(error.status)) throw error;
-    if (error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) throw blocked(await older());
-    const state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
-    if (![...WAITING, ...APPROVED].includes(state)) throw error;
+  const withdrawn = new Set();
+  for (let look = 1; ; look += 1) {
+    try {
+      await api('POST', '/v1/betaAppReviewSubmissions', {
+        data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: build.id } } } },
+      });
+      return;
+    } catch (error) {
+      if (![409, 422].includes(error.status)) throw error;
+      if (!error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) {
+        const state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
+        if (![...WAITING, ...APPROVED].includes(state)) throw error;
+        return;
+      }
+      if (look === 6) throw error;
+    }
+    const other = (await builds(app.id, ofVersion(version) + IN_REVIEW)).find((item) => item.id !== build.id && !withdrawn.has(item.id));
+    if (other && (await withdraw(app, other, build, version))) withdrawn.add(other.id);
+    // A build leaves the review a moment later.
+    await sleep(pollMs);
   }
 }
 

@@ -239,18 +239,21 @@ gh workflow run ios-testflight.yml -R dashpay/dashpay-desktop -f tag=v1.0.3-rc.1
 The run's summary ends with one line for the public testers. "testers have it" and "waiting for Apple's review" are both a
 success. Everything that keeps the build from them, for example a rejected review, is a failure with the reason.
 
-**Two builds of one version.** Apple reviews only one build of a version at a time, and the API can take a build out of
-review only by expiring it, which would take it from the internal testers too. So nothing is expired. When a release comes
-while an older build of its version is in review, the internal group gets the new build and the run fails with that reason.
-The public testers then get the next release, or this one with a manual run (below) after the review. An older build is
-never submitted once a newer one of its version is uploaded.
+**Two builds of one version.** Testers get the newest build, and Apple reviews only one build of a version at a time. So once
+a new build is processed and the internal group has it, the script submits it. When Apple refuses it because an older build
+of the version is still in review, the script withdraws the older one and submits again. The API can do that only by expiring
+the older build, which can't be undone and takes it from the internal testers too. A build that the public testers have is
+never withdrawn, and neither is one with a higher number or of another version. The summary names the withdrawn build. If
+the withdrawal fails, the run fails and says so. An older build is never submitted once a newer one of its version is
+uploaded.
 
 **What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
 name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
 
 **When GitHub is short of arm64 Macs,** a manual run can sign on an Intel one, which has the same Xcode: `-f mac=intel`. That
 run builds the archive again first, and the build still needs an arm64 Mac. Cancel the tag's waiting run before: two runs of
-one tag sign one after the other. A cancelled run isn't repeated, but it opens the issue; close that by hand.
+one tag sign one after the other. A cancelled run isn't repeated, but it opens the issue; close that by hand once the
+upload went through.
 
 **When a run failed,** run it again ("Re-run failed jobs"): an upload that App Store Connect already has is skipped, and
 the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". A repeated run uses

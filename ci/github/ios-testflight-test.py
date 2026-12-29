@@ -48,6 +48,10 @@ class Apple:
         ]
         self.review = "WAITING_FOR_BETA_REVIEW"  # the state a submission leads to
         self.hide_reviews = False
+        self.leaves_after = 0  # submissions refused after a withdrawal
+        self.unlisted = self.approved_after_the_list = self.approved_by_fault = None
+        self.next_faults = {}  # start with the first fault
+        self.later = None  # (n, build): the build shows up in the nth list of builds from now on
 
     def add(self, number, version="1.0.3", external="READY_FOR_BETA_SUBMISSION", processing="VALID", groups=(), notes=None,
             notify=False, internal="READY_FOR_BETA_TESTING", expired=False):
@@ -74,6 +78,11 @@ class Apple:
         if path == "/v1/bundleIds":
             return 200, {"data": []}
         if path == "/v1/builds":
+            if self.later:
+                self.later = (self.later[0] - 1, self.later[1])
+                if self.later[0] == 0:
+                    self.add(10003001, **self.later[1])
+                    self.later = None
             found = list(self.builds)
             one = {"filter[version]": "number", "filter[preReleaseVersion.version]": "version", "filter[id]": "id"}
             for name, field in one.items():
@@ -85,6 +94,8 @@ class Apple:
                 found = [b for b in found if query["filter[betaGroups]"] in b["groups"]]
             if "filter[betaAppReviewSubmission.betaReviewState]" in query:
                 found = [b for b in found if b["external"] in IN_REVIEW and not self.hide_reviews]
+            elif self.unlisted:
+                found = [b for b in found if b is not self.unlisted]
             found = found[::-1][: int(query["limit"])]
             return 200, {
                 "data": [{"type": "builds", "id": b["id"], "attributes": {
@@ -99,7 +110,11 @@ class Apple:
             groups = [g for g in self.groups if "filter[isInternalGroup]" not in query or not g["isInternalGroup"]]
             return 200, {"data": [{"type": "betaGroups", "id": g["id"], "attributes": g} for g in groups]}
         build = self.by_id(path.split("/")[3])
+        if path.endswith("/metrics/betaBuildUsages"):
+            return 200, {"data": [{"dataPoints": [{"values": {"installCount": 2, "sessionCount": 5}}, {"values": {"installCount": 1}}]}]}
         if path.endswith("/buildBetaDetail"):
+            if build is self.approved_after_the_list:
+                self.approve(build)
             return 200, {"data": {"type": "buildBetaDetails", "id": build["id"], "attributes": {
                 "autoNotifyEnabled": build["notify"], "externalBuildState": build["external"], "internalBuildState": build["internal"]}}}
         if path.endswith("/betaBuildLocalizations"):
@@ -111,7 +126,10 @@ class Apple:
         data = body["data"]
         if path == "/v1/betaAppReviewSubmissions":
             build = self.by_id(data["relationships"]["build"]["data"]["id"])
-            if any(b["external"] in IN_REVIEW and b["version"] == build["version"] and b is not build for b in self.builds):
+            others = [b for b in self.builds if b["external"] in IN_REVIEW and b["version"] == build["version"] and b is not build]
+            leaving = self.leaves_after > 0 and any(b["expired"] for b in others)
+            self.leaves_after -= leaving
+            if leaving or any(not b["expired"] for b in others):
                 return 422, {"errors": [{"code": "ENTITY_UNPROCESSABLE.ANOTHER_BUILD_IN_REVIEW", "title": "Another build is in review",
                                          "detail": "Another build in the same train is already in beta review."}]}
             if build["external"] != "READY_FOR_BETA_SUBMISSION":
@@ -119,6 +137,11 @@ class Apple:
             build["external"] = self.review
             self.settle(build)
             return 201, {"data": {}}
+        if path.startswith("/v1/builds/") and method == "PATCH":
+            if data["attributes"] != {"expired": True}:
+                return 409, {"errors": [{"code": "X", "title": "Wrong", "detail": "attributes"}]}
+            self.by_id(data["id"])["expired"] = True
+            return 200, {}
         if path.startswith("/v1/betaGroups/") and path.endswith("/relationships/builds"):
             for item in data:
                 self.by_id(item["id"])["groups"].add(path.split("/")[3])
@@ -146,7 +169,14 @@ class Apple:
             self.writes.append(f"{method} {url.path}")
         fault = self.faults.get((method, url.path))
         if fault:
+            if fault[0] is None:
+                fault.pop(0)
+                return self.write(method, url.path, body)
             status, applied = fault.pop(0)
+            self.faults.update(self.next_faults)
+            self.next_faults = {}
+            if self.approved_by_fault:
+                self.approve(self.approved_by_fault)
             if applied:
                 self.write(method, url.path, body)
             return status, {"errors": [{"code": "X", "title": "Try later", "detail": "busy"}]}
@@ -198,6 +228,8 @@ class Case(unittest.TestCase):
 
 
 class Testers(Case):
+    EXPIRE = "PATCH /v1/builds/b10003001"
+
     def test_review_needed(self):
         build = self.apple.add(10003001)
         out = self.post(10003001)
@@ -247,28 +279,117 @@ class Testers(Case):
                 self.assertIn(words, self.post(10003001, KEEP_NOTES="true"))
                 self.assertEqual(self.apple.writes, [])
 
-    def test_another_build_of_the_version_is_in_review(self):
-        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
-        newer = self.apple.add(10003002)
-        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
-        self.assertIn("still reviewing build 10003001 of 1.0.3", out)
-        self.assertEqual((self.submissions(), newer["groups"], older["expired"]), (0, {"int"}, False))
-        self.apple.approve(older)
-        self.apple.review = "BETA_APPROVED"
-        self.assertIn("testers have it", self.post(10003002))
-        self.assertEqual((newer["external"], older["external"], older["expired"]), ("IN_BETA_TESTING", "IN_BETA_TESTING", False))
+    def test_an_older_build_in_review_makes_way(self):
+        for state in ("WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW"):
+            with self.subTest(state):
+                self.apple.builds, self.apple.writes = [], []
+                approved = self.apple.add(10003001, external="IN_BETA_TESTING", groups={"int", "ext"}, notify=True)
+                older = self.apple.add(10003002, external=state, groups={"int", "ext"}, notify=True)
+                newer = self.apple.add(10003003)
+                out = self.post(10003003)
+                self.assertIn("Withdrawn: `build 10003002 of 1.0.3, which still waited for Apple's review`", out)
+                self.assertIn("testers get it once Apple approves it", out)
+                self.assertEqual((older["expired"], approved["expired"], newer["external"]), (True, False, "WAITING_FOR_BETA_REVIEW"))
+                self.assertLess(self.apple.writes.index("POST /v1/betaGroups/int/relationships/builds"),
+                                self.apple.writes.index("PATCH /v1/builds/b10003002"))
 
-    def test_another_review_starts_in_between(self):
+    def test_a_withdrawn_build_leaves_the_review_later(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.leaves_after = 3
+        self.assertIn("testers get it once Apple approves it", self.post(10003002))
+        self.assertEqual((self.submissions(), self.apple.writes.count(self.EXPIRE)), (5, 1))
+
+    def test_a_build_approved_between_two_tries_is_not_withdrawn(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, False)]}
+        self.apple.approved_by_fault = older
+        self.assertNotIn("Withdrawn", self.post(10003002))
+        self.assertEqual((older["expired"], older["external"], self.apple.writes.count(self.EXPIRE)), (False, "IN_BETA_TESTING", 1))
+
+    def test_a_withdrawal_whose_answer_got_lost(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, True)]}
+        self.assertIn("Withdrawn: `build 10003001 of 1.0.3", self.post(10003002))
+        self.assertEqual(self.apple.writes.count(self.EXPIRE), 1)
+
+    def test_a_build_approved_in_the_meantime_is_not_withdrawn(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.approved_after_the_list = older
+        self.assertNotIn("Withdrawn", self.post(10003002))
+        self.assertEqual((older["expired"], older["external"]), (False, "IN_BETA_TESTING"))
+
+    def test_only_an_older_build_is_withdrawn(self):
+        newer = self.apple.add(10003002, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003001)
+        self.apple.unlisted = newer
+        self.assertIn("is not an older build of 1.0.3, so it stays", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
+        self.assertEqual((newer["expired"], self.submissions()), (False, 1))
+
+    def test_nothing_is_withdrawn_for_a_build_that_is_not_valid(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002, processing="INVALID")
+        self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertFalse(older["expired"])
+
+    def test_a_failed_withdrawal_is_said_and_changes_nothing(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        newer = self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(403, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertRegex(out, r"build 10003001 of 1\.0\.3 waits for Apple's review and could not be withdrawn: PATCH .*\. It stays as it is\.")
+        self.assertNotIn("Withdrawn", out)
+        self.assertEqual((older["expired"], newer["groups"], self.submissions()), (False, {"int"}, 1))
+
+    def test_a_withdrawal_that_nobody_can_check_is_called_unknown(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(403, True)]}
+        self.apple.next_faults = {("GET", "/v1/builds"): [(503, False)] * 5}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("Whether it was withdrawn after all is unknown", out)
+        self.assertNotIn("stays as it is", out)
+
+    def test_a_build_that_apple_refuses_for_itself_withdraws_nothing(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("POST", "/v1/betaAppReviewSubmissions"): [(422, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("-> 422 Try later", out)
+        self.assertEqual((older["expired"], self.apple.writes.count(self.EXPIRE)), (False, 0))
+
+    def test_a_refusal_after_the_withdrawal_is_reported(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("POST", "/v1/betaAppReviewSubmissions"): [None, (422, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("Withdrawn: `build 10003001", out)
+        self.assertIn("-> 422 Try later", out)
+        self.assertTrue(older["expired"])
+
+    def test_a_review_that_never_ends_is_reported(self):
         self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
         self.apple.add(10003002)
         self.apple.hide_reviews = True
-        self.assertIn("still reviewing build before this one", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+        self.assertIn("Another build is in review", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+        self.assertEqual(self.submissions(), 6)
 
     def test_a_review_of_another_version_does_not_hold_it(self):
-        self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
+        other = self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
         self.apple.add(10003001)
         self.assertIn("testers get it once Apple approves it", self.post(10003001))
-        self.assertEqual(self.submissions(), 1)
+        self.assertEqual((self.submissions(), other["expired"]), (1, False))
+
+    def test_a_build_of_another_version_is_never_withdrawn(self):
+        other = self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.add(10002998, version="1.0.2", external="WAITING_FOR_BETA_REVIEW")
+        self.assertIn("Withdrawn: `build 10003001 of 1.0.3", self.post(10003002))
+        self.assertEqual((older["expired"], other["expired"], self.apple.builds[-1]["expired"]), (True, False, False))
 
     def test_an_older_build_does_not_take_the_review(self):
         self.apple.add(10003001)
@@ -303,8 +424,8 @@ class Testers(Case):
         named = {"APP_VERSION": "1.0.3", "BUILD_NUMBER": "10003001", "REFUSED_BUILD_ID": refused["id"]}
         self.assertEqual(self.asc("uploaded", **named), f"false{refused['id']}\n")
         self.assertIn("still missing", self.asc("post", ok=False, **named))
-        threading.Timer(0.7, lambda: self.apple.add(10003001)).start()
-        self.assertIn("testers get it once Apple approves it", self.asc("post", **named))
+        self.apple.later = (3, {})
+        self.assertIn("testers get it once Apple approves it", self.asc("post", **named, PROCESSING_TIMEOUT_MINUTES="1"))
         # A repeated run finds the accepted build, uploads nothing and remembers nothing.
         self.assertEqual(self.asc("uploaded", APP_VERSION="1.0.3", BUILD_NUMBER="10003001"), "true\n")
         self.assertIn("waiting for Apple's review", self.post(10003001))
@@ -335,6 +456,7 @@ class Testers(Case):
         out = self.asc("preflight")
         self.assertIn("In the group: `1.0.2 (10002001): IN_BETA_TESTING`", out)
         self.assertIn("In review: `1.0.2 (10002003): IN_BETA_REVIEW`", out)
+        self.assertIn("Used: `10002001: 3 installs, 5 sessions`", out)
         self.assertNotIn("Name nobody may rely on", out)
         self.assertEqual(self.apple.writes, [])
 
@@ -546,7 +668,8 @@ class Workflow(Case):
 
     def test_a_failed_upload(self):
         self.assertIn("does not have the build", self.upload("exit 1", ok=False, wait=0)[1])
-        threading.Timer(1, lambda: self.apple.add(10003001, processing="PROCESSING")).start()
+        # Not there before the upload and right after it, but a moment later.
+        self.apple.later = (3, {"processing": "PROCESSING"})
         self.assertTrue(self.upload("exit 1", wait=1)[0])
 
     def test_no_upload_while_apple_does_not_answer(self):
