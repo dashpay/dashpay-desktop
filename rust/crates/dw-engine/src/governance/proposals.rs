@@ -835,6 +835,8 @@ impl Governance {
                 db.mark_proposal_resending(&wallet.to_string(), &hash, at, RESEND_IN_PROGRESS)
             })
             .await?;
+        let txid = saved.fee.txid();
+        let abandoned = self.session.abandoned_no_more(wallet, txid).await?;
         #[cfg(test)]
         let seam = self.runtime()?.fee_broadcaster.lock().unwrap().clone();
         let sent = async {
@@ -847,6 +849,9 @@ impl Governance {
         .await;
         // A repeat: whatever it ran into, the bytes may be out already.
         let sent = broadcast_result(sent, false);
+        if abandoned {
+            self.session.waits_again(wallet, txid).await;
+        }
         let error = sent.as_ref().err().map(ToString::to_string);
         let recorded = (self.session)
             .appdb_op(move |db| db.set_proposal_error(&wallet.to_string(), &hash, error.as_deref()))

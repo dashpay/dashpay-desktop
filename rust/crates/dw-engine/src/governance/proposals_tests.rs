@@ -1956,3 +1956,32 @@ fn the_proposal_preview_ends_at_the_read_budget_against_a_stuck_read() {
     assert!(took < Duration::from_secs(5), "{took:?}");
     assert!(reached, "the read was stuck");
 }
+
+/// A fee that was abandoned in Activity waits again once it is sent again.
+#[test]
+fn an_abandoned_fee_sent_again_waits() {
+    let p = props(Mode::Unconfirmed);
+    let _ = p.create(p.spend(2 * COIN));
+    let hash = p.rows()[0].hash;
+    let fee = p.fee(&hash);
+    let owner = crate::send::SpendOwner::Tx(fee.txid());
+    p.f.session.spends.release(&p.f.wallet, owner);
+    p.confirm(&hash, 0);
+    let (scope, key) = (p.f.wallet.to_string(), format!("abandoned:{}", fee.txid()));
+    let copy = dashcore::consensus::encode::serialize_hex(&fee);
+    p.lib.appdb.set_setting(&scope, &key, Some(&copy)).unwrap();
+    let abandoned = |set: Option<bool>| {
+        p.f.session.hub.history.with_wallet(p.f.wallet, |h| {
+            let e = h.txs.get_mut(&fee.txid()).unwrap();
+            e.abandoned = set.unwrap_or(e.abandoned);
+            e.abandoned
+        })
+    };
+    assert!(abandoned(Some(true)));
+    let sent = p.lib.sent.lock().unwrap().len();
+    let _ = p.f.engine.block_on(p.gov.resend_fee(p.f.wallet, &hash));
+    assert_eq!(p.lib.sent.lock().unwrap().len(), sent + 1);
+    assert!(!abandoned(None));
+    let marks = crate::tx_actions::abandoned_txids(&p.lib.appdb, p.f.wallet).unwrap();
+    assert!(!marks.contains(&fee.txid()));
+}

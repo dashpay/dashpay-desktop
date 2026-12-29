@@ -2441,6 +2441,7 @@ impl TxDraft {
                 contact,
                 own_inputs: None,
                 held: Default::default(),
+                abandoned: Default::default(),
             }));
         }
 
@@ -2512,6 +2513,7 @@ impl TxDraft {
             contact,
             own_inputs: None,
             held: Default::default(),
+            abandoned: Default::default(),
         }))
     }
 
@@ -2564,6 +2566,7 @@ impl TxDraft {
             contact: None,
             own_inputs,
             held: Default::default(),
+            abandoned: Default::default(),
         })
     }
 
@@ -2808,6 +2811,9 @@ impl TxDraft {
         if dispatched {
             if let Ok(txid) = prepared.summary.txid.parse::<dashcore::Txid>() {
                 self.session.hub.note_announced(txid);
+                if prepared.abandoned.lock().unwrap().take().is_some() {
+                    self.session.waits_again(self.wallet_id, txid).await;
+                }
             }
             if let Err(e) = self
                 .session
@@ -3447,6 +3453,8 @@ pub struct PreparedTx {
     /// Never handed off, but its sent mark may stand: neither sent again
     /// nor released until a restart.
     held: Mutex<Option<Held>>,
+    /// The marks of the same payment, abandoned before this one was sent.
+    abandoned: Mutex<crate::tx_actions::AbandonedMarks>,
 }
 
 /// Why a [`PreparedTx`] is held: its sent mark could not be dropped after
@@ -3628,7 +3636,7 @@ impl TxDraft {
             (self.session.hub.history)
                 .read_wallet(&self.wallet_id, |h| h.claimed_at_load.contains(&t))
         });
-        if claimed {
+        if claimed && prepared.abandoned.lock().unwrap().is_none() {
             return true;
         }
         let dropped = self.mark_sent(prepared, false, invoice).await;
@@ -3640,7 +3648,8 @@ impl TxDraft {
 
     /// Marks `prepared` as a payment this app sent, naming the wallet's
     /// coins it signed (`sent`), or removes the mark
-    /// ([`crate::tx_actions::SENT_PREFIX`]).
+    /// ([`crate::tx_actions::SENT_PREFIX`]). The same payment, abandoned before,
+    /// no longer is, in the same write; removed, it is again.
     async fn mark_sent(
         &self,
         prepared: &PreparedTx,
@@ -3688,10 +3697,19 @@ impl TxDraft {
         let tx = (prepared.transaction())
             .filter(|_| sent)
             .map(|tx| serialize_hex(&tx));
-        self.session
+        let before = match sent {
+            true => None,
+            false => prepared.abandoned.lock().unwrap().take(),
+        };
+        let found = self
+            .session
             .appdb_op(move |db| {
                 #[cfg(all(test, debug_assertions))]
                 db.fault_point(SENT_MARK_FAULT, dw_appdb::fault::Stage::Before)?;
+                let found = match sent {
+                    true => crate::tx_actions::abandoned_marks(db, &scope, &txid)?,
+                    false => None,
+                };
                 // A repeat's summary can lack coins spent since: what an
                 // earlier write saved of `ours` stays.
                 let merged = |key: &str, new: Option<String>| {
@@ -3710,13 +3728,27 @@ impl TxDraft {
                 };
                 let coins = merged(&keys[0], coins)?;
                 let inputs = merged(&keys[2], inputs)?;
-                let writes = [
-                    (keys[0].as_str(), coins.as_deref()),
-                    (keys[1].as_str(), tx.as_deref()),
-                    (keys[2].as_str(), inputs.as_deref()),
-                ];
+                let gone = crate::tx_actions::no_longer_abandoned(&txid);
+                let writes: Vec<(&str, Option<&str>)> = match &before {
+                    Some(before) => (before.iter())
+                        .map(|(key, value)| (key.as_str(), value.as_deref()))
+                        .collect(),
+                    None => [
+                        (keys[0].as_str(), coins.as_deref()),
+                        (keys[1].as_str(), tx.as_deref()),
+                        (keys[2].as_str(), inputs.as_deref()),
+                    ]
+                    .into_iter()
+                    .chain(
+                        gone.iter()
+                            .filter(|_| found.is_some())
+                            .map(|key| (key.as_str(), None)),
+                    )
+                    .collect(),
+                };
                 let Some(invoice) = invoice else {
-                    return db.set_settings_durable(&scope, &writes);
+                    db.set_settings_durable(&scope, &writes)?;
+                    return Ok(found);
                 };
                 let key = hex::encode(invoice);
                 let existing = db.setting(INVOICE_SCOPE, &key)?;
@@ -3730,7 +3762,7 @@ impl TxDraft {
                             "the invoice already has a different transaction".into(),
                         ))
                     } else {
-                        db.set_settings_durable(&scope, &writes)
+                        db.set_settings_durable(&scope, &writes).map(|()| found)
                     };
                 }
                 let mut scoped: Vec<_> = writes
@@ -3748,9 +3780,13 @@ impl TxDraft {
                         "the invoice payment changed".into(),
                     ));
                 }
-                Ok(())
+                Ok(found)
             })
-            .await
+            .await?;
+        if found.is_some() {
+            *prepared.abandoned.lock().unwrap() = found;
+        }
+        Ok(())
     }
 }
 

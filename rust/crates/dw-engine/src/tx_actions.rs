@@ -1451,6 +1451,41 @@ pub(crate) fn load_drop_inputs(
         .collect()
 }
 
+/// What the app database has of an abandoned payment that is sent again: its sent marks and
+/// those of its abandon. `None` when it is not abandoned, or can never be valid.
+pub(crate) type AbandonedMarks = Option<Vec<(String, Option<String>)>>;
+
+pub(crate) fn abandoned_marks(
+    db: &AppDb,
+    scope: &str,
+    txid: &str,
+) -> Result<AbandonedMarks, dw_appdb::AppDbError> {
+    let read = |prefix: &str| {
+        let key = format!("{prefix}{txid}");
+        db.setting_lossy(scope, &key).map(|value| (key, value))
+    };
+    if read(ABANDONED_PREFIX)?.1.is_none() || read(DROPPED_PREFIX)?.1.is_some() {
+        return Ok(None);
+    }
+    let prefixes = [
+        SENT_PREFIX,
+        SENT_TX_PREFIX,
+        SENT_IN_PREFIX,
+        ABANDONED_PREFIX,
+        ABANDON_RELEASE_PREFIX,
+    ];
+    prefixes
+        .into_iter()
+        .map(read)
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+/// The writes that go with the sent mark of `txid`: it is no longer abandoned.
+pub(crate) fn no_longer_abandoned(txid: &str) -> [String; 2] {
+    [ABANDONED_PREFIX, ABANDON_RELEASE_PREFIX].map(|prefix| format!("{prefix}{txid}"))
+}
+
 /// The txids `wallet`'s abandoned marks name, each by its key (an Abandon's
 /// commit point): one whose copy does not read back still counts.
 pub(crate) fn abandoned_txids(

@@ -786,6 +786,9 @@ pub(crate) struct SessionHub {
     held_forks: Mutex<HashMap<WalletId, u32>>,
     /// Coins given back by a sweep while the current client's retry map exists.
     rebroadcast_holds: Mutex<Option<HashMap<WalletId, BTreeSet<dashcore::OutPoint>>>>,
+    /// The coins of payments sent again after an abandon. platform-wallet keeps them
+    /// for a payment key-wallet does not hear of, until the wallet is loaded again.
+    sent_again: Mutex<HashMap<WalletId, BTreeSet<dashcore::OutPoint>>>,
     /// Held through each drop of dead transactions
     /// (`NetworkSession::drop_dead`).
     pub(crate) drop_gate: tokio::sync::Mutex<()>,
@@ -1278,6 +1281,7 @@ impl SessionHub {
             held_locks: Mutex::new(HashMap::new()),
             held_forks: Mutex::new(HashMap::new()),
             rebroadcast_holds: Mutex::new(None),
+            sent_again: Mutex::default(),
             drop_gate: tokio::sync::Mutex::new(()),
             restore: Default::default(),
             #[cfg(test)]
@@ -2611,6 +2615,7 @@ impl SessionHub {
         // holds nothing of them.
         (self.dropped_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.carried_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        (self.sent_again.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.held_forks.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
@@ -2654,16 +2659,29 @@ impl SessionHub {
         }
     }
 
+    /// Holds `coins` of a payment of wallet `id` that is sent again: abandoned once
+    /// more, they are neither counted nor offered before the next start.
+    pub(crate) fn hold_sent_again(&self, id: WalletId, coins: impl Iterator<Item = OutPoint>) {
+        let mut held = self.sent_again.lock().unwrap_or_else(|p| p.into_inner());
+        held.entry(id).or_default().extend(coins);
+    }
+
     pub(crate) fn rebroadcast_held(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
+        let sent_again = (self.sent_again.lock().unwrap_or_else(|p| p.into_inner()))
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
         let holds = self
             .rebroadcast_holds
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        holds
-            .as_ref()
+        (holds.as_ref())
             .and_then(|wallets| wallets.get(id))
-            .cloned()
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(sent_again)
+            .collect()
     }
 
     /// The stored chain data is checked until the value drops: hosts hear of

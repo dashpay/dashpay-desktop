@@ -2677,6 +2677,18 @@ impl WalletHistory {
         }
     }
 
+    /// The payment `txid` is no longer abandoned: it was sent again. From now on it is one
+    /// only read from storage, as after a start: key-wallet does not hold it.
+    pub(crate) fn waits_again(&mut self, txid: &Txid) {
+        self.abandoned_here.remove(txid);
+        self.swept.remove(txid);
+        self.session_held.remove(txid);
+        if let Some(e) = self.txs.get_mut(txid) {
+            e.abandoned = false;
+            self.bump_revision();
+        }
+    }
+
     /// Whether the history has `txid` in `block`, only read from storage.
     pub(crate) fn stored_in(&self, txid: &Txid, block: &dashcore::BlockHash) -> bool {
         self.loaded

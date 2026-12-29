@@ -732,3 +732,59 @@ fn a_psbt_of_a_spent_coin_the_network_refuses_does_not_show_as_sent() {
         assert!(!spendable(&engine, &session, id, coin));
     }
 }
+
+/// A PSBT that was abandoned and is sent once more waits, unless it never left again.
+#[test]
+fn a_psbt_sent_again_after_an_abandon_waits_unless_it_never_left() {
+    let maybe = || BroadcastError::MaybeSent {
+        reason: "no answer".into(),
+    };
+    let never = || BroadcastError::Rejected {
+        reason: "txn-mempool-conflict".into(),
+    };
+    for (outcome, waits) in [(Ok(()), true), (Err(maybe()), true), (Err(never()), false)] {
+        let case = format!("{outcome:?}");
+        let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+        let (signed, coin) = signed_psbt_spending(&engine, &session, id, &paid, 0);
+        install_broadcaster(&session, id, Ok(()));
+        let txid = (engine.block_on(session.broadcast_psbt(signed.clone()))).unwrap();
+        let session = reopen(&engine, session);
+        abandon(&engine, &session, id, txid);
+        for height in FUNDED_AT..=TIP {
+            let txs = match height {
+                FUNDED_AT => vec![foreign(), paid.clone()],
+                _ => vec![foreign()],
+            };
+            mined(&engine, &session, id, height, txs);
+        }
+        let mut session = reopen(&engine, session);
+        let status = |session: &Arc<NetworkSession>| {
+            let rows = rows(&engine, session, id);
+            rows.into_iter()
+                .find(|r| r.0 == txid.to_string())
+                .map(|r| r.1)
+        };
+        assert_eq!(status(&session), Some(TxStatusKind::Abandoned), "{case}");
+        assert!(spendable(&engine, &session, id, coin), "{case}");
+        released(&engine, &session, id, coin);
+        let all = balances(&session, id).total;
+        install_broadcaster(&session, id, outcome);
+        let sent = engine.block_on(session.broadcast_psbt(signed));
+        assert_eq!(sent.is_ok(), case == "Ok(())", "{case}: {sent:?}");
+        for when in ["sent again", "a start", "another start"] {
+            session.hub.settle_rereads();
+            let (row, held) = match waits {
+                true => (TxStatusKind::Unconfirmed, COIN),
+                false => (TxStatusKind::Abandoned, 0),
+            };
+            assert_eq!(status(&session), Some(row), "{case}: {when}");
+            assert_eq!(balances(&session, id).total, all - held, "{case}: {when}");
+            assert_eq!(
+                spendable(&engine, &session, id, coin),
+                !waits,
+                "{case}: {when}"
+            );
+            session = reopen(&engine, session);
+        }
+    }
+}
