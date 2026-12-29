@@ -14,6 +14,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::session::SPV_DIR;
+use crate::sync::Opening;
+
+/// The form dash-spv stores its files in (its `CURRENT_VERSION`).
+pub(crate) const FORM: u32 = 6;
 
 const RESETTING: &str = "spv-resetting";
 /// Followed by a number: a folder an earlier reset could not delete, held by
@@ -170,6 +174,24 @@ fn held(e: &io::Error) -> bool {
     (e.raw_os_error()).is_some_and(|code| {
         e.kind() == io::ErrorKind::PermissionDenied || code == ERROR_SHARING_VIOLATION
     })
+}
+
+/// What dash-spv is about to do as it opens the files: any form but its own,
+/// or a rewrite cut short before, makes it write or delete them. That it also
+/// deletes them all over a damaged one of its own form shows only as it reads.
+pub(crate) fn opening(data_dir: &Path) -> Opening {
+    let spv = data_dir.join(SPV_DIR);
+    if form(&spv) == Some(FORM) && !exists(&spv.join("migration_in_progress")) {
+        Opening::Read
+    } else {
+        Opening::Rewrite
+    }
+}
+
+fn form(spv: &Path) -> Option<u32> {
+    let bytes = std::fs::read(spv.join("version.json")).ok()?;
+    let stored: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    stored["version"].as_u64()?.try_into().ok()
 }
 
 pub(crate) fn exists(path: &Path) -> bool {

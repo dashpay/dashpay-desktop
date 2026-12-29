@@ -191,15 +191,19 @@ xcrun simctl launch $udid org.dash.wallet.mobile
   `Externals/<arch>/<configuration>/libapp.a`.
 - `dw-app_iOS/Info.plist` comes from `project.yml`. On each build the CLI
   merges `dw-app/Info.plist` (the desktop's) and then `dw-app/Info.ios.plist`
-  into it. `Info.ios.plist` sets the name "DashPay", the camera and Face ID
+  into it. `Info.ios.plist` sets the name "DashPay Desktop on iOS", the camera and Face ID
   wording, the quick actions and 120 Hz. Commit the merged file.
 - The app is portrait-only on an iPhone. An iPad gets all four orientations.
-- The app icon is `dw-app/icons/ios-app-icon.svg`: the Dash mark on a full
-  square, because iOS masks the corners itself (the desktop's `icon.png`
-  has its own rounded square and margin). `tauri icon ios-app-icon.svg -o
-  <dir>` renders `<dir>/ios/*.png` for `Assets.xcassets/AppIcon.appiconset`.
-  The App Store refuses an icon with an alpha channel: the committed PNGs
-  are flattened.
+- The app icon is `dw-app/icons/ios-app-icon.svg`: the Dash mark on a
+  computer's screen, on dark blue. It differs from the official iOS wallet's
+  icon (the white mark on Dash blue) in shape and background, so that the two
+  stay apart on one phone. `ios-app-icon-dark.svg` and `ios-app-icon-tinted.svg`
+  are the same drawing for the dark and tinted Home Screen; without them iOS
+  recolours the icon itself. All three fill the square: iOS masks the corners.
+  `tauri icon <drawing>.svg --png 1024 -o <dir>` renders each one for
+  `Assets.xcassets/AppIcon.appiconset`, where Xcode makes the other sizes.
+  The App Store refuses an icon with an alpha channel, and the CLI writes one:
+  save the PNGs as plain RGB. `iosAppIcon.test.ts` checks them.
 - The deployment floor is iOS 18.0. `rust/.cargo/config.toml` sets
   `IPHONEOS_DEPLOYMENT_TARGET` to the same value: without it the C code that
   cc builds (blst, ring, secp256k1, SQLite) targets the SDK's version while
@@ -790,8 +794,13 @@ A phone that sleeps suspends the app, and a scan of the whole chain (about
   delays it.
 - **Only on a free connection.** The plugin's `metered` (Android's
   `isActiveNetworkMetered`, iOS's `isExpensive`; true without a connection) is
-  asked every 5 s while a catch-up wants the screen on. On mobile data the phone
-  sleeps as it did: nobody was asked whether the whole chain may come that way.
+  asked every 5 s by a timer of its own (`shell::mobile::watch_connection`), also
+  while the sync is stalled and no event comes. On mobile data the phone sleeps.
+- **What the screen really does** is the plugin's word (`ScreenKept`, in the answer
+  to `setKeepAwake` and in an event when Battery Saver or Low Power Mode changes
+  it), not what the shell asked for. A call that fails is made again with a growing
+  pause (`keep_screen`); until the plugin says that the screen may sleep, Auto-Lock
+  goes on counting in front.
 - **Only over an encrypted wallet with Auto-Lock set** (`awake::locks_itself`), asked
   at the same time. A first start syncs before there is a wallet: the new recovery phrase
   would stay lit on a phone put down, and nothing would lock. With Auto-Lock at
@@ -805,6 +814,61 @@ A phone that sleeps suspends the app, and a scan of the whole chain (about
   (`app/screenAwake.ts`).
 - **The wallet's date.** A phone asks "When did you first use this wallet?" beside
   the recovery phrase; a date spares the blocks before it.
+
+### Waiting for Wi-Fi
+
+Before a restore, an import in Settings, a reset of the chain data, an earlier
+start date of a wallet or a rescan from before the stored blocks that would download 100 MB or more on a connection that may charge for it, a phone asks once:
+"Wait for Wi-Fi" or "Download now" (`app/downloadAnswer.ts`; the first screens ask
+in `onboarding.ts`). Closing the question does nothing. Without a connection a restore or an import
+waits unasked, as the next one may charge; so does a restore whose Wi-Fi went while
+the PIN was chosen, looked at once more right before the import. A reset, an earlier
+start and a rescan hold the wallets' Dash until they are through: the question says
+so, and is asked without a connection too. A rescan of what is stored asks nothing;
+one from before that has dash-spv fetch all filters from there on, unless they are
+kept (`retainBlockFilters`).
+
+- **One owner.** `sync_owner` alone starts and stops SPV: a launch, a network
+  switch, Repair's reset, the user's answers and the looks at the connection only
+  say what they want, each change with a number, and one worker does what follows
+  from it (`sync_owner::rules`). The engine's own restarts ("Change peers", the
+  rebuild after dropped transactions) stay in the engine and never start a sync
+  that is off.
+- **The answer** is stored before the import begins, in `wifi-answer-<network>.json`
+  in the data root, and holds over restarts until the wallet's own scan is through
+  or less than 100 MB is left. An import that fails takes it back, and the answer
+  before it, for another wallet, holds again; one cut off by the end of the app is
+  settled at the next start by whether it added a wallet: if not, "wait" stays, as it
+  may have added keys to one that was there, and "now" goes. It goes with the wallet
+  it was given for; an import that added none speaks for all, as keys have a wallet
+  scanned again. An answer that can't be stored stops the import; "Download now"
+  on Home then counts until the app ends. One given for a
+  reset or an earlier start goes with that command: it counts only from its success
+  on, for every wallet, and a failure puts the answer before it back.
+- **While it waits** the sync is off on a connection that may charge and runs on a
+  free one. Wi-Fi that goes away during the download stops it after three looks in
+  a row, 15 s, or at the first look in the background, where Android lets the app run on
+  there (not while the system takes the network from it, which costs nothing), or at once when the app comes back to the front; never during a
+  broadcast, a username's registration, a top-up or a Shielded call. "Download now"
+  on Home goes on without Wi-Fi until that download is through.
+- **A payment that waits for Dash on its way** (from the Shielded or the Platform
+  balance; also one that counts on Dash moved earlier) holds that stop back, on
+  mobile data, until it is sent or given up, and for eleven minutes at most once its Dash
+  was moved, asleep or not. A lock and a page load end the hold, but not one that is
+  just being sent. One payment does, never a chain: while the
+  stop waits, the next one is refused before anything moves ("Syncing waits for
+  Wi-Fi"), and Home says that the sync will wait. The user's own moves hold nothing.
+  The engine looks and stops in one step (`NetworkSession::hold_sync`; the page and
+  Send's two steps say `payment_waits`), so no payment slips in between. A stop the
+  user asks for (Repair, quitting) waits for no payment.
+- **Before there is a wallet** the sync runs only on a free connection: the chain
+  is hundreds of megabytes, and nobody was asked.
+- **The page** reads `sync_wait` again on `ShellEvent::SyncWait`. "Waits" means that
+  the sync is off until Wi-Fi is there, not that there is an answer. Meanwhile no
+  open move out of Shielded is finished by itself, as the Dash wallet would not see
+  the Dash come in. A computer never waits.
+- **A start that fails** is tried again by a phone after 5 s, then with a pause that
+  doubles up to 5 minutes; a computer starts the sync once each time it is asked to.
 
 ### Background sync (not built)
 

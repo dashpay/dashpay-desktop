@@ -13,7 +13,7 @@ import { CORE_WALLET_PASSPHRASE, FIXTURE_BACKUP_DIR, FIXTURE_FILES } from "../fi
 import { WRONG_PASSPHRASE } from "../onboarding/model";
 import { isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { PassphraseText } from "../onboarding/passphrase";
-import { BackupModel, deletedByKeep, ExportModel, fileName, fileStem, FilesText, folderErrorText, ImportFileModel, ImportKeysModel, importPlan, inDirectory, keepAsks, keyMaterial, saysHowToCopy } from "./files";
+import { BackupModel, deletedByKeep, ExportModel, fileName, fileStem, FilesText, folderErrorText, ImportFileModel, ImportKeysModel, importPlan, inDirectory, keepAsks, KEY_KINDS, keyMaterial, saysHowToCopy } from "./files";
 
 const AT = new Date(2026, 9, 6, 9, 5);
 
@@ -33,6 +33,10 @@ afterEach(() => {
 });
 
 describe("a picked wallet.dat", () => {
+  it("does not offer master extended private keys that the engine cannot restore", () => {
+    expect(KEY_KINDS.map((kind) => kind.kind)).toEqual(["hdSeed", "descriptors"]);
+  });
+
   it("comes with how to copy it on a phone, where Dash Core's journal beside it can't be seen", () => {
     const kinds = ["walletDatSqlite", "walletDatBdb", "dumpWallet", "dwBackup"] as const;
     expect(kinds.map(saysHowToCopy)).toEqual([false, false, false, false]);
@@ -383,7 +387,7 @@ describe("import keys", () => {
       removeItem: (k: string) => void store.delete(k),
     });
     noteCreatedWallet("seeded");
-    const report = { walletId: "seeded", labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0 };
+    const report = { walletId: "seeded", labelsImported: 0, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, p2pkOmission: null };
     const model = new ImportKeysModel({ importKeyMaterial: async () => report } as unknown as ConstructorParameters<typeof ImportKeysModel>[0]);
     await model.run("hdSeed", "0f".repeat(64), "");
     expect(model.done?.walletIds).toEqual(["seeded"]);

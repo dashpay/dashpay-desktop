@@ -1003,6 +1003,50 @@ impl Vault {
         Ok(())
     }
 
+    /// [`Self::persist`] of a new way to open the vault (`slot_p`), with three answers:
+    ///
+    /// - `Ok`: a write held. The caller deletes the old way.
+    /// - An error of its own: nothing changed. The caller deletes the new way.
+    /// - [`VaultError::ChangeUnclear`]: either may open the vault after a restart. The
+    ///   caller deletes neither.
+    ///
+    /// A write that failed can have landed all the same (its folder was not synced): it
+    /// is tried again, and then the old file is written back. That is certain only once
+    /// such a write held too. Without it the old file is back under its name, but a
+    /// power cut can still bring the new one, whose secret may be a PIN's that nobody
+    /// knows: so that is unclear, not undone.
+    fn persist_or_undo(&self, writer: &WriteGuard<'_>, next: VaultFile) -> Result<(), VaultError> {
+        const TRIES: usize = 3;
+        let dir = &self.shared.dir;
+        let before = self.file_copy(writer)?;
+        for _ in 0..TRIES {
+            let Err(e) = self.persist(writer, next.clone()) else {
+                return Ok(());
+            };
+            // A write that fails before its move leaves the data key sealed under the new way.
+            file::remove_unfinished(dir);
+            match file::read(dir) {
+                Ok(Some(there)) if there.slot_p == next.slot_p => {}
+                // This write never landed, nor did one before it: the file would hold the new way.
+                Ok(Some(there)) if there.slot_p == before.slot_p => return Err(e),
+                // The file can't be read, so nothing is certain. On Windows each try more takes long.
+                _ if cfg!(windows) => return Err(VaultError::ChangeUnclear(e.to_string())),
+                _ => {}
+            }
+        }
+        let mut undone = Ok(());
+        for _ in 0..TRIES {
+            undone = file::write(dir, &before);
+            if undone.is_ok() {
+                return Err(VaultError::Storage(
+                    "the vault file did not hold, and the old one was written back".into(),
+                ));
+            }
+        }
+        file::remove_unfinished(dir);
+        undone.map_err(|e| VaultError::ChangeUnclear(e.to_string()))
+    }
+
     /// [`Self::persist`] of a file that must not be left between two states: a
     /// write that failed is tried again, and then what is on disk decides. A
     /// file that landed although its write failed counts as written: with the
@@ -1358,7 +1402,7 @@ impl Vault {
             });
             // Keep `slot_o` recorded until the OS-store copy is actually deleted,
             // so a failed delete or crash never orphans the key without a record.
-            self.persist(&writer, next)
+            self.persist_or_undo(&writer, next)
         })?;
         {
             let ops = self.epoch_guard();
@@ -1551,6 +1595,21 @@ impl Vault {
         self.inner().ended = true;
     }
 
+    /// A change of the vault file, a new PIN or passphrase among them, or a
+    /// check of the passphrase is under way. [`Self::lock`] waits for some
+    /// of them only.
+    pub fn is_writing(&self) -> bool {
+        let writer = self.shared.writer.try_lock();
+        matches!(writer, Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    /// Tests: a change of the vault file stays under way until the guard
+    /// drops.
+    #[cfg(any(test, feature = "fault-inject"))]
+    pub fn hold_writes_for_test(&self) -> impl Drop + '_ {
+        self.writer()
+    }
+
     /// Auto-lock while CoinJoin mixes (dash-qt's mixing-only unlock): locks
     /// as [`Self::lock`] does for every caller but the mixing signers. The
     /// state reads `Locked`, every grant, grant token and signer issued
@@ -1712,7 +1771,7 @@ impl Vault {
         if lost {
             self.persist_or_read_back(&writer, next)?;
         } else {
-            self.persist(&writer, next)?;
+            self.persist_or_undo(&writer, next)?;
         }
         {
             let ops = self.epoch_guard();
@@ -4465,6 +4524,138 @@ mod tests {
         assert!(records() > before);
         drop(v);
         assert!(open_in(dir.path(), &store).has_wallet_secret(&[2; 32]));
+    }
+
+    /// A change of the passphrase, its writes failing in this order: a `DirSync` lands all the same, a `Move`
+    /// changes nothing. Then its answer, and whether the new file is what is on disk.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Change {
+        Holds,
+        Undone,
+        Unclear { new_on_disk: bool },
+    }
+
+    const CHANGES: [(&[crate::fault::Fault], Change); 7] = {
+        use crate::fault::Fault::{DirSync, Move};
+        [
+            (&[DirSync], Change::Holds),
+            (&[DirSync; 2], Change::Holds),
+            (&[Move], Change::Undone),
+            (&[DirSync; 3], Change::Undone),
+            (&[DirSync; 5], Change::Undone),
+            // The old file is back under its name, but no folder sync ever held.
+            (&[DirSync; 6], Change::Unclear { new_on_disk: false }),
+            // The disk takes nothing more once the new file is there.
+            (
+                &[DirSync, Move, Move, Move, Move, Move],
+                Change::Unclear { new_on_disk: true },
+            ),
+        ]
+    };
+
+    impl Change {
+        fn check<T>(self, answer: Result<T, VaultError>, why: &str) {
+            match (self, answer) {
+                (Change::Holds, Ok(_))
+                | (Change::Undone, Err(VaultError::Storage(_)))
+                | (Change::Unclear { .. }, Err(VaultError::ChangeUnclear(_))) => {}
+                (_, Ok(_)) => panic!("{why}: said to hold"),
+                (_, Err(e)) => panic!("{why}: {e}"),
+            }
+        }
+
+        /// Whether the new way opens the vault after a restart, with another save before it or not.
+        fn new_opens(self, saved: bool) -> bool {
+            match self {
+                Change::Holds => true,
+                Change::Undone => false,
+                Change::Unclear { new_on_disk } => new_on_disk && !saved,
+            }
+        }
+    }
+
+    /// Each answer is what a restart shows, and the session goes on with the way that its vault takes.
+    #[test]
+    fn a_passphrase_change_says_what_opens_the_vault_after_a_restart() {
+        let (old, new): (&[u8], &[u8]) = (b"old pw", b"new pw");
+        for (faults, change) in CHANGES {
+            for saves in [false, true] {
+                let why = format!("{faults:?}, another save: {saves}");
+                let dir = tempfile::tempdir().unwrap();
+                let vault_dir = dir.path().join("vault");
+                let store = Arc::new(crate::MemoryOsStore::new());
+                let v = vault_with_wallet_in(dir.path(), &store, Some(old), 3);
+                for fault in faults {
+                    crate::fault::arm(&vault_dir, *fault);
+                }
+                change.check(v.change_passphrase(old, new), &why);
+                assert!(!vault_dir.join(file::TMP_NAME).exists(), "{why}");
+                let slot = |f: Option<VaultFile>| f.unwrap().slot_p;
+                let same = slot(file::read(&vault_dir).unwrap()) == slot(v.inner().file.clone());
+                assert_eq!(
+                    same,
+                    change != Change::Unclear { new_on_disk: true },
+                    "{why}"
+                );
+                let in_session = if change == Change::Holds { new } else { old };
+                v.lock();
+                if saves {
+                    assert!(v.unlock(b"typo", UnlockScope::Full).is_err(), "{why}");
+                }
+                v.unlock(in_session, UnlockScope::Full).expect(&why);
+                drop(v);
+                let v = open_in(dir.path(), &store);
+                let opens = if change.new_opens(saves) { new } else { old };
+                v.unlock(opens, UnlockScope::Full).expect(&why);
+                assert!(v.has_wallet_secret(&[1; 32]), "{why}");
+            }
+        }
+    }
+
+    /// The same for the first passphrase. The key in the system's store goes only once the change holds.
+    #[test]
+    fn an_encryption_says_what_opens_the_vault_after_a_restart() {
+        for (faults, change) in CHANGES {
+            for saves in [false, true] {
+                let why = format!("{faults:?}, another save: {saves}");
+                let dir = tempfile::tempdir().unwrap();
+                let vault_dir = dir.path().join("vault");
+                let store = Arc::new(crate::MemoryOsStore::new());
+                let v = vault_with_wallet_in(dir.path(), &store, None, 3);
+                let grant = v
+                    .authorize(GrantPurpose::ChangeCredential, None, Credential::None)
+                    .unwrap();
+                for fault in faults {
+                    crate::fault::arm(&vault_dir, *fault);
+                }
+                change.check(v.encrypt(b"new pw", &grant.id), &why);
+                assert!(!vault_dir.join(file::TMP_NAME).exists(), "{why}");
+                let holds = change == Change::Holds;
+                assert_eq!(store.len(), usize::from(!holds), "{why}");
+                let state = |encrypted| match encrypted {
+                    true => LockState::Locked,
+                    false => LockState::Unencrypted,
+                };
+                assert_eq!(v.lock_state(), state(holds), "{why}");
+                if saves && !holds {
+                    let secret = WalletSecret {
+                        mnemonic: Zeroizing::new(b"unused".to_vec()),
+                        mnemonic_passphrase: Zeroizing::new(Vec::new()),
+                        seed: Zeroizing::new([4; 64]),
+                        derivation: SeedDerivation::Bip39,
+                    };
+                    v.store_wallet_secret(&[2; 32], &secret).expect(&why);
+                }
+                drop(v);
+                let v = open_in(dir.path(), &store);
+                let encrypted = change.new_opens(saves);
+                assert_eq!(v.lock_state(), state(encrypted), "{why}");
+                if encrypted {
+                    v.unlock(b"new pw", UnlockScope::Full).expect(&why);
+                }
+                assert!(v.has_wallet_secret(&[1; 32]), "{why}");
+            }
+        }
     }
 
     /// The new file is in place when its write fails. Without a passphrase neither it nor its key stays, and

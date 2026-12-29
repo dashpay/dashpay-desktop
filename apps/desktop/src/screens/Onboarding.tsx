@@ -38,6 +38,7 @@ import type { WalletFileInfo } from "../api/generated/types";
 import { MethodGlyph, useLockTimer } from "./LockScreen";
 import { useStatusBarOver } from "../app/statusBar";
 import { DateField, dayLabel, dayText, parseDay } from "../components/DateField";
+import { DownloadSheet } from "../components/DownloadQuestion";
 import { DashMark } from "../components/icons/dashMark";
 import { VectorIcon } from "../components/icons/vector";
 import { focusIsLost } from "../components/sheet";
@@ -63,7 +64,7 @@ export function Onboarding({
   onDone,
 }: {
   network: NetworkInfo;
-  /** Another screen (the first-run notice) is over it: no focus, hidden from assistive tech. */
+  /** The About sheet covers the flow. */
   inert?: boolean;
   /** Closes Add Wallet; `null` for the first wallet, which cannot be skipped. */
   onCancel: (() => void) | null;
@@ -72,7 +73,7 @@ export function Onboarding({
   const t = useT();
   const backend = useBackend();
   const [model] = useState(() => {
-    const m = new OnboardingModel(backend, network.kind, { files: { api: backend, network: network.dirName }, device: backend });
+    const m = new OnboardingModel(backend, network.kind, { files: { api: backend, network: network.dirName }, device: backend, metered: () => device.metered() });
     m.phone = device.info.mobile;
     return m;
   });
@@ -314,12 +315,14 @@ function Step({
           >
             {t(model.vaultState === "noVault" ? "onboarding.continue" : "onboarding.options.finish")}
           </DashButton>
+          <AskDownload model={model} />
         </SecretStep>
       );
     case "restoreFile":
       return (
         <SecretStep>
           <RestoreFile model={model} network={network.dirName} />
+          <AskDownload model={model} />
         </SecretStep>
       );
     case "working":
@@ -366,7 +369,8 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
     if (keepFile && !fromApp) noteKeepFileRead(model.restoredIds);
     void Promise.resolve(onDone(model.walletId)).finally(() => setOpening(false));
   };
-  const goesStraightOn = device.info.mobile && !model.restoredSkipped && keepFile === false;
+  const p2pkLine = model.restoredP2pkLine;
+  const goesStraightOn = device.info.mobile && !model.restoredSkipped && !p2pkLine && keepFile === false;
   const opened = useRef(false);
   useEffect(() => {
     if (!goesStraightOn || !ready || opened.current) return;
@@ -396,6 +400,11 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
           {model.restoredSkipped.keys > 0 && t("onboarding.file.keysSkipped", { count: model.restoredSkipped.keys })}
           {model.restoredSkipped.keys > 0 && model.restoredSkipped.scripts > 0 && " "}
           {model.restoredSkipped.scripts > 0 && t("onboarding.file.scriptsSkipped", { count: model.restoredSkipped.scripts })}
+        </p>
+      )}
+      {p2pkLine && (
+        <p className="onboarding-text" role="status" data-testid="onboarding-file-p2pk">
+          {p2pkLine}
         </p>
       )}
       {keepFile && (
@@ -1275,6 +1284,12 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       </p>
     </div>
   );
+}
+
+/** A large download over a connection that may charge for data: asked once, before it starts. */
+function AskDownload({ model }: { model: OnboardingModel }) {
+  if (model.download === null) return null;
+  return <DownloadSheet bytes={model.download} onAnswer={(answer) => void model.answerDownload(answer)} onClose={() => model.dismissDownload()} />;
 }
 
 /** Today on this device's calendar, as a date field's value. */

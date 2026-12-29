@@ -21,10 +21,10 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Closest upstream | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `ee2ffd000b` | `v5.1.1` merged into `v5.2-dev@646273dd29`, plus desktop integration topics | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
+| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `5ababe452b` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
 | 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `edb9359951` | `dev@385d0d05e6` (2026-12-02) plus 24 commits; lockfile version `0.47.0` | 16 commits tied to upstream PRs #1509–#1523, two for opt-in filter retention, one for #1707, one for late block reports, #1545 and #1544 from `dev`, one for the order in which the first filter batch is stored, and #1711 from `dev` (§2) | #1509, #1512, #1519, #1544, #1545 and #1711 have merged upstream, #1602, #1707 and #1713 are open. The others were declined or closed: the app has to move to upstream's design or keep them for good (§2). Next pin bump moves to a `dev` revision (own funds-path PR) |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.0.0` | The tag is the current upstream release; platform pins the same tag | None — not a fork | Follow platform's grovedb pin; use crates.io if grovedb publishes 7.x there (§3) |
-| `tools/drive-disconnect-fee-probe` | fork platform rev `ee2ffd000b` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
+| `tools/drive-disconnect-fee-probe` | fork platform rev `5ababe452b` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
 | `tools/trust-spike/pin` and `tools/trust-spike/dev` | upstream platform `bc41f1bc23`, upstream rust-dashcore `40268cc040` and `c19973abb0` | All three are plain upstream commits | None — no forks | Frozen research probes; keep for reproducibility, delete only with the research report (§5) |
 | 5 transitive git sources in `rust/Cargo.lock` | via the platform and rust-dashcore pins | Upstream `dashpay/*` repos | None of ours | They follow the two fork pins; nothing to drop here directly (§6) |
 
@@ -43,7 +43,7 @@ repin, not before.
 ### Where it is pinned
 
 All eight lines are in `rust/Cargo.toml` (`[workspace.dependencies]`), at rev
-`ee2ffd000b300522d1b6712082c8fbb361135add` of
+`5ababe452b872a34b1a0fd09fada7c51eb6c69bc` of
 `https://github.com/PastaPastaPasta/platform`:
 
 | Crate | Line |

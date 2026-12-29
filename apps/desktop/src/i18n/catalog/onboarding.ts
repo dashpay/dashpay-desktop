@@ -267,6 +267,19 @@ export const onboarding = {
     words: "Words",
     mistake: "Wrong word. Try again.",
   },
+  /** Before a restore, an import or a reset of the chain data whose download is large, over mobile data or another
+   * connection that may charge for it. */
+  download: {
+    title: "Wait for Wi-Fi?",
+    text: "This may download up to {size}. Your connection may charge for data.",
+    /** After `text`, where the blocks are looked through again for wallets that are in the app (a rescan, a reset):
+     * whichever button is chosen, their ordinary Dash balance can't be spent before the download is through. */
+    holds: "You can't send from your Dash balance until it's done.",
+    now: "Download now",
+    wait: "Wait for Wi-Fi",
+    /** The choice could not be stored, so the restore, import or reset did not begin. */
+    notKept: "Your choice couldn't be saved, so nothing was done. Try again.",
+  },
   options: {
     custom: "Advanced options (customized)",
     bip39Hint: "Only if the wallet was created with one. It is not your wallet passphrase.",
@@ -377,11 +390,6 @@ export const onboarding = {
     bip39: "This wallet also uses a BIP39 passphrase. You need it with the recovery phrase to restore the wallet.",
     "bip39@mobile": "This wallet also needs your extra word. You need it with your recovery phrase to restore the wallet.",
   },
-  preRelease: {
-    title: "DashPay Desktop is an early release",
-    body: "It has had no security review; use small amounts.",
-    dismiss: "I understand",
-  },
   error: {
     generic: "Something went wrong.",
     withCode: "Something went wrong ({code}).",
@@ -421,6 +429,9 @@ export const onboarding = {
       passphrase_stale: "Enter your passphrase. Biometric unlock asks for it at least once a week.",
       quick_unlock_unavailable: "Biometric unlock was turned off on this phone. Enter your passphrase, then turn it on again in Security.",
       throttled: "Too many wrong passphrases. Wait, then try again.",
+      /** A change of the passphrase, or between a PIN, the phone's lock and a passphrase, may or may not be in force. */
+      change_unclear: "DashPay Desktop can't tell whether this change was saved. Keep both the old and the new passphrase. Close and reopen the app. If it doesn't accept one, use the other.",
+      "change_unclear@mobile": "DashPay Desktop can't tell whether this change was saved. Keep both the old and the new PIN or passphrase. Close and reopen the app. If it doesn't accept one, use the other.",
     },
     backup: {
       already_exists: "A wallet in this backup is already in DashPay Desktop.",
@@ -477,6 +488,11 @@ export const onboarding = {
       network_mismatch: "The keys in this file are of another network.",
       not_flushed: "Dash Core had not finished writing this wallet.dat. Close Dash Core, or open it and close it again. Then choose the file again or make a new copy.",
       no_hd_chain: "This file has no HD wallet, and DashPay Desktop imports only HD wallets. Open the wallet in Dash Core, then send its funds to an address from Receive in DashPay Desktop.",
+      /** A descriptor wallet has no private keys, so it cannot be imported or spent here. */
+      no_private_keys: "This wallet has no private keys to import.",
+      /** A valid Dash Core HD form this wallet cannot restore from its seed-only store. */
+      unsupported_hd_material: "DashPay Desktop cannot restore this kind of HD wallet. Create a new wallet here, or open one you have, then send the funds from Dash Core to an address from Receive.",
+      "unsupported_hd_material@mobile": "DashPay cannot restore this kind of HD wallet. Create a new wallet here, or open one you have, then send the funds from Dash Core to an address from Receive.",
       passphrase_required: "This wallet.dat is encrypted: enter its passphrase.",
       unsupported_format: "DashPay Desktop cannot read this kind of file.",
       watch_only: "A watch-only wallet has no keys to export.",

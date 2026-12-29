@@ -157,7 +157,7 @@ pub(crate) async fn pay_gated(
         return Err(e);
     }
     let arm = session.arm_payout(wallet, &reference);
-    let to = To::Core(address.clone(), None);
+    let to = To::Core(address.clone(), None, None);
     let sent = pool::send_armed(session, wallet, lib, armed, &to, [0; MEMO_BYTES]).await;
     let named = arm.disarm();
     if flow_lease {

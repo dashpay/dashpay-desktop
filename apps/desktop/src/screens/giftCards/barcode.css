@@ -176,6 +176,13 @@
   -webkit-touch-callout: default;
 }
 
+/* A web address in a seller's text: it wraps with the words around it, which no button does. */
+.gift-text-link {
+  color: var(--dw-role-text-link);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .gift-order-details {
   margin-top: var(--dw-space-s);
 }

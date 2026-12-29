@@ -1002,6 +1002,11 @@
   text-align: center;
 }
 
+/* What an earlier payment asks takes the fee's place, and its room. */
+[data-layout="compact"] .pay-panel > .pay-footer > .earlier-payment + .pay-footer-text:empty {
+  display: none;
+}
+
 [data-layout="compact"] .pay-panel > .pay-footer .pay-footer-sum {
   display: flex;
   flex-wrap: wrap;
@@ -1028,8 +1033,12 @@
 
 /* The keypad reads as the phone's own: flat digits on a raised panel with rounded top corners, a
    tint while pressed (the keys' look per OS is app.css's `--keypad-key-*`, shared with the PIN pad).
-   Delete repeats when held; every press ticks (AmountInput). */
+   Delete repeats when held; every press ticks (AmountInput). It slides in as a drawing only: the panel's
+   background and the keys' faces. The keys are in their places at once, so a tap while it slides gives the
+   digit that comes to rest there. */
 [data-layout="compact"] .amount-keypad {
+  --amount-key-height: 52px;
+  --amount-keypad-travel: calc(4 * var(--amount-key-height) + 3 * var(--dw-space-xxs) + 2 * var(--dw-space-s) + var(--safe-bottom));
   position: fixed;
   /* Over a sheet it types into: on the overlay level, and later in the document than the sheets. */
   z-index: var(--z-overlay);
@@ -1039,19 +1048,38 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--dw-space-xxs) var(--dw-space-s);
   padding: var(--dw-space-s) max(var(--dw-space-l), var(--safe-right)) calc(var(--dw-space-s) + var(--safe-bottom)) max(var(--dw-space-l), var(--safe-left));
+  touch-action: manipulation;
+  user-select: none;
+}
+
+[data-layout="compact"] .amount-keypad::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   border-start-start-radius: var(--dw-radius-card);
   border-start-end-radius: var(--dw-radius-card);
   background: var(--dw-role-card-raised);
   box-shadow: 0 -1px 0 var(--dw-role-separator);
-  touch-action: manipulation;
-  user-select: none;
+}
+
+[data-layout="compact"] .amount-keypad::before,
+[data-layout="compact"] .amount-key-face {
   animation: compact-keypad-in 180ms var(--compact-ease);
 }
 
-[data-layout="compact"] .amount-key {
+/* Sliding, a face passes over the keys below its own: a tap there is theirs. */
+[data-layout="compact"] .amount-key-face {
   display: grid;
   place-items: center;
-  height: 52px;
+  pointer-events: none;
+}
+
+/* Positioned, so it is drawn over the panel's background. */
+[data-layout="compact"] .amount-key {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: var(--amount-key-height);
   border: 0;
   border-radius: var(--keypad-key-radius);
   background: transparent;
@@ -1081,8 +1109,8 @@
 /* A short screen (an SE, 360 × 640) keeps Review above the keypad with no scrolling, and as much of
    the form as fits over it. */
 @media (max-height: 700px) {
-  [data-layout="compact"] .amount-key {
-    height: 46px;
+  [data-layout="compact"] .amount-keypad {
+    --amount-key-height: 46px;
   }
 
   [data-layout="compact"] .pay-amount-main {
@@ -1102,12 +1130,13 @@
 
 @keyframes compact-keypad-in {
   from {
-    transform: translateY(100%);
+    transform: translateY(var(--amount-keypad-travel));
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-layout="compact"] .amount-keypad {
+  [data-layout="compact"] .amount-keypad::before,
+  [data-layout="compact"] .amount-key-face {
     animation: none;
   }
 }
@@ -1398,7 +1427,7 @@
   white-space: nowrap;
 }
 
-[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > :is(.receive-username, .receive-address-copy, .withdraw-to, .receive-status, .receive-primary, .shielded-receive-scan, .form-problem, .field-hint) {
+[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > :is(.receive-username, .receive-address-copy, .receive-status, .receive-primary, .shielded-receive-scan, .form-problem, .field-hint) {
   order: 2;
 }
 
@@ -1424,6 +1453,12 @@
   position: relative;
   padding: 0;
   background: none;
+}
+
+/* The code's room is the box's own: a code just drawn has no height in WebKit's first layout, and the card
+   would jump by it while it is measured. */
+[data-layout="compact"] .page-receive .receive-qr:not(:has(> .qr-problem)) {
+  min-height: var(--receive-qr-side);
 }
 
 [data-layout="compact"] .page-receive .receive-qr.is-used {
@@ -1751,32 +1786,8 @@
   line-height: var(--dw-type-subhead-line);
 }
 
-/* Shielded on a phone: the address is the AddressCopy row above; the rest (the first scan's progress)
-   stays under Share. */
-[data-layout="compact"] .page-receive .receive-shielded-rest:not(:has(> :not(.withdraw-to))) {
-  display: none;
-}
-
-[data-layout="compact"] .page-receive .receive-shielded-rest {
-  order: 3;
-  align-self: stretch;
-  text-align: center;
-}
-
-[data-layout="compact"] .page-receive .receive-shielded-rest > .withdraw-to {
-  display: none;
-}
-
-/* The Shielded address: long, so smaller, centred, with its copy button. */
-[data-layout="compact"] .page-receive .receive-card > .withdraw-to {
-  max-width: 100%;
-  font-size: var(--dw-type-footnote-size);
-  line-height: var(--dw-type-footnote-line);
-  text-align: center;
-}
-
 /* The rows under the card, one grouped list (compact-list.css): Request an amount, then New address on
-   Dash. The column keeps two rows' room on every kind, so a kind with one row moves nothing under it
+   Dash and Shielded. The column keeps two rows' room on every kind, so a kind with one row moves nothing under it
    (B-02). */
 [data-layout="compact"] .page-receive .receive-request {
   display: flex;

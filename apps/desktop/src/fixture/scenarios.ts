@@ -67,10 +67,14 @@ export const AVATAR_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQ
 
 /** What the fixture's engine knows. Handlers mutate it, like the engine's own state. */
 export interface World {
+  /** A change of what opens the wallet fails, and may be in force all the same (`vault.change_unclear`). */
+  changeUnclear?: boolean;
   /** Moves between the wallet's own balances whose arrival a test holds back (fixture/incoming.ts). */
   incoming?: import("./incoming").IncomingWorld;
   /** Whether a payment that waits for Dash on its way can start (`paymentSync=`); ready when unset, `unread`: it can't be asked. */
   paymentSync?: PaymentSyncName | "unread";
+  /** The draft whose payment waits for Dash on its way (`draft_waits`), the last one it was said of. */
+  paymentWaits?: number | null;
   dexSellProvider?: DexProvider;
   /** The share of the value sent that a swap pays out (0.994 when unset). */
   dexPayoutShare?: number;
@@ -273,6 +277,8 @@ export interface World {
   swapOrders?: Record<string, DexOrder[]>;
   /** CardsRelay's order read asks more than the card may cost (giftCards.ts); unset: it doesn't. */
   cardsrelayPriceChanged?: boolean;
+  /** The listing CardsRelay orders were made from is no longer sold. */
+  cardsrelayListingGone?: boolean;
   /** A CardsRelay order asks for another amount from this read on: the page's, or the engine's at Send. */
   cardsrelayRepriceAt?: "details" | "pay";
   /** CardsRelay's listings now save this much less, in basis points, than when Stores read them (giftCards.ts). */
@@ -314,6 +320,8 @@ export interface World {
   /** Directory merchants read with no physical place, by id (explore.ts): a refresh that drops a
    * merchant's last place. */
   explorePlaceless?: string[];
+  /** The most merchants a page of the directory holds (explore.ts), to put one on a later page. */
+  explorePageSize?: number;
   /** The directory as an earlier run downloaded it, published at this time (ms): Stores opens on it
    * while this run's check installs the newer one (explore.ts). */
   exploreDownloadedAt?: number;
@@ -820,10 +828,17 @@ function contestPending(w: World, endsAt: number | null): World {
   const world = registered();
   w.dashpay = {
     ...world,
-    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 },
+    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] },
     identities: world.identities.map((i) => ({ ...i, names: ["alice007"], mainName: "alice007" })),
   };
   return w;
+}
+
+/** The vote on "alice" with two more beside it. */
+function severalContests(w: World): World {
+  const c = contestPending(w, 1_900_000_000);
+  if (c.dashpay.status.kind === "contestPending") c.dashpay.status.others = [{ label: "wonder", endsAt: 1_900_600_000 }, { label: "hatter", endsAt: null }];
+  return c;
 }
 
 /** The main identity's tokens (tokens.ts `heldTokens`). */
@@ -966,6 +981,20 @@ function scanning(wentBack = false): SyncStatus {
     activePhase: "filters",
     caughtUp: false,
     secondsSinceProgress: 0,
+  };
+}
+
+/** Connected and with every header, a few blocks short, and no further for minutes. */
+function stuck(): SyncStatus {
+  const s = caughtUp();
+  const at = s.tipHeight! - 5;
+  return {
+    ...s,
+    phases: s.phases.map((p) => (p.phase === "filterHeaders" || p.phase === "filters" ? { ...p, currentHeight: at, done: false } : p)),
+    activePhase: "filterHeaders",
+    caughtUp: false,
+    secondsSinceProgress: 640,
+    stuck: true,
   };
 }
 
@@ -1167,27 +1196,6 @@ const SCENARIOS = {
     for (const wallet of w.wallets) wallet.rows = wallet.rows.filter((r) => r.category !== "coinJoin");
     return w;
   },
-  /** The first run: the pre-release notice is up (the other scenarios start past it). */
-  "pre-release-notice": (t) => {
-    const w = base(t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run on a new install: no wallet, and the notice is up. */
-  "no-wallet-first-run": (t) => {
-    const w = base(t);
-    w.wallets = [];
-    w.phrases = {};
-    w.lock = { ...unlocked([]), state: "noVault", encrypted: false };
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run after the vault exists but settings.json does not: locked, the notice is up. */
-  "locked-first-run": (t) => {
-    const w = buildWorld("locked", t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
   /** A window started with `--network regtest` and a wallet: the choice only saves for the next start (row 74). */
   "network-pinned": (t) => {
     const w = base(t);
@@ -1195,7 +1203,7 @@ const SCENARIOS = {
     w.pending.networkChoice = { chosen: "mainnet", saved: true };
     return w;
   },
-  /** The first run on a new install, past the notice: no choice saved, so the window is on mainnet (row 74). */
+  /** The first run on a new install: no choice saved, so the window is on mainnet (row 74). */
   "no-wallet-mainnet": (t) => {
     const w = base(t);
     w.wallets = [];
@@ -1819,8 +1827,8 @@ const SCENARIOS = {
     const w = base(t);
     const paid = { proved: true, consumptionUnknown: true, used: true, recipient: "tdash1z" + "p".repeat(76) };
     w.pending.shielded!.pendingShields = [
-      { txid: "c0ffee05".repeat(8), duffs: 50_000_000, recipientUser: { identity: IDENTITY.bob, username: "bob", displayName: null, avatarUrl: null }, ...paid },
-      { txid: "c0ffee06".repeat(8), duffs: 25_000_000, ...paid },
+      { txid: "c0ffee05".repeat(8), duffs: 50_010_000, recipientUser: { identity: IDENTITY.bob, username: "bob", displayName: null, avatarUrl: null }, ...paid },
+      { txid: "c0ffee06".repeat(8), duffs: 25_010_000, ...paid },
     ];
     const at = Math.floor(FIXTURE_NOW.getTime() / 1000) - 600;
     w.wallets[0].rows = [
@@ -1829,7 +1837,7 @@ const SCENARIOS = {
       })),
       ...w.wallets[0].rows,
     ];
-    lockedFromCore(w, 75_000_000);
+    lockedFromCore(w, 75_020_000);
     return w;
   },
   /** A spend of unknown result whose record was lost (DEC-1057): sends and moves need a confirmation. */
@@ -2540,6 +2548,10 @@ const SCENARIOS = {
     w.tools.rescanStep = 0;
     return w;
   },
+  /** A sync that has not moved for minutes: Home and the sync sheet say so and offer the reset. */
+  "sync-stuck": (t) => ({ ...base(t), sync: stuck() }),
+  /** Both reasons for the reset: one notice, the sync's. */
+  "sync-stuck-history-gap": (t) => ({ ...withHistoryGap(base(t)), sync: stuck() }),
   /** The wallet's history starts before the block data this install keeps: Home says its older
    * payments aren't shown and offers Repair's reset, which clears it. */
   "history-gap": (t) => withHistoryGap(base(t)),
@@ -3008,6 +3020,19 @@ const SCENARIOS = {
   /** The next withdrawal goes unanswered and unlisted, then executes before the one after it,
    * which is refused naming it (D24). */
   "dashpay-withdraw-lost-landed": (t) => withCredits(base(t), { nextWithdraw: "lostLanded" }),
+  /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
+  "dashpay-contests": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice007", "looking-glass"], mainName: "looking-glass" }));
+    w.dashpay.temporaryName = "alice007";
+    return w;
+  },
+  /** The same votes, and no username yet. */
+  "dashpay-contests-no-temporary": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: [], mainName: null }));
+    return w;
+  },
   /** "alice" contested with no temporary name: Create instant username (R1, D13). */
   "dashpay-contest-no-temporary": (t) => {
     const w = contestPending(base(t), 1_900_000_000);
@@ -3025,8 +3050,18 @@ const SCENARIOS = {
   "dashpay-instant-ok": (t) => withInstant(base(t), true),
   "dashpay-instant-transferred": (t) => withInstant(base(t), true, IDENTITY.mallory),
   "dashpay-instant-failed": (t) => withInstant(base(t), false),
-  /** The vote on "alice" won (the main name switches, "alice2" kept) or lost ("alice2" stays main). */
-  "dashpay-instant-won": (t) => withContest(withInstant(base(t), true), { kind: "won" }, "alice2"),
+  /** The vote on "alice" won (the main name switches, "alice2" kept; or the user picked "alice2",
+   * which stays main) or lost ("alice2" stays main). */
+  "dashpay-instant-won": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice" }));
+    return w;
+  },
+  "dashpay-instant-won-picked": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice2" }));
+    return w;
+  },
   "dashpay-instant-lost": (t) => withContest(withInstant(base(t), true), { kind: "lost", winner: IDENTITY.mallory }, "alice2"),
   /** The contest read before the status moved on: won (R3), lost to another user (R4), blocked (R5). */
   "dashpay-contest-won": (t) => withContest(contestPending(base(t), 1_900_000_000), { kind: "won" }),

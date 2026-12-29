@@ -126,8 +126,11 @@ fn commands_ts(cfg: &Config, imports: &Imports) -> String {
          /** Txids per `historyChanged` or `newTransactions` event. */\n\
          export const MAX_TXIDS = {MAX_TXIDS};\n\n\
          /** Seconds without progress before the engine reports a sync stall. */\n\
-         export const ENGINE_STALL_SECS = {};",
-        dw_engine::sync::STALL_AFTER.as_secs()
+         export const ENGINE_STALL_SECS = {};\n\n\
+         /** Seconds without progress before the check of the stored blocks counts as hanging. */\n\
+         export const CHECK_STUCK_SECS = {};",
+        dw_engine::sync::STALL_AFTER.as_secs(),
+        dw_engine::sync::CHECK_STUCK.as_secs()
     );
     for (_, spec) in &specs {
         let args: Vec<(String, String)> = spec

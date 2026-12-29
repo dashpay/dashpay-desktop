@@ -800,6 +800,8 @@ pub struct DeviceUnlock {
     /// PIN slots whose vault write failed: their secret may not open the vault
     /// ([`Self::is_unproven`]). With each, the slots it was to replace.
     unproven: Mutex<HashMap<String, Vec<Slot>>>,
+    /// The slot of a new PIN whose vault write is in doubt ([`Self::is_untried`]).
+    untried: Mutex<Option<String>>,
     /// See [`Self::awaits_new_pin`].
     awaiting: Arc<Mutex<Option<Awaiting>>>,
     /// See [`Self::keep_new_pin`].
@@ -827,6 +829,7 @@ impl Default for DeviceUnlock {
             limit: tokio::sync::Mutex::new(()),
             spent: Arc::default(),
             unproven: Mutex::default(),
+            untried: Mutex::default(),
             awaiting: Arc::default(),
             new_pin_stays: Mutex::default(),
             kept: Arc::default(),
@@ -1099,6 +1102,11 @@ impl DeviceUnlock {
     /// recover, add a passphrase, wipe), so two never interleave.
     pub(crate) async fn changes(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.changes.lock().await
+    }
+
+    /// One of [`Self::changes`] is under way.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.changes.try_lock().is_err()
     }
 
     /// While held, [`Self::bound`] is true: the index names the new PIN's
@@ -2429,6 +2437,23 @@ impl DeviceUnlock {
     pub(crate) fn is_unproven(&self, session: &NetworkSession, slot: &Slot) -> bool {
         self.settled(session).is_err()
             && (self.unproven.lock().unwrap_or_else(|p| p.into_inner())).contains_key(&slot.label)
+    }
+
+    /// `slot` holds a new PIN that may be in force on disk, while `session` still opens with the old
+    /// passphrase: tried there it would only count as wrong, and the count would write the old file back.
+    /// Unlike an unproven one it is no lost key: the old passphrase opens this session's vault.
+    pub(crate) fn is_untried(&self, session: &NetworkSession, slot: &Slot) -> bool {
+        self.settled(session).is_err()
+            && self
+                .untried
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                == Some(&slot.label)
+    }
+
+    pub(crate) fn hold_untried(&self, label: String) {
+        *self.untried.lock().unwrap_or_else(|p| p.into_inner()) = Some(label);
     }
 
     pub(crate) fn hold_unproven(&self, label: String, replaces: Vec<Slot>) {

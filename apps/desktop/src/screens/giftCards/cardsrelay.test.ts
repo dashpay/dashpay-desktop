@@ -1,13 +1,14 @@
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CardsRelayMerchant, CardsRelayOrder } from "../../api/generated/types";
-import { isGiftFavorite, merchantSections } from "./favorites";
+import { isGiftFavorite, merchantSections, storedGiftFavorites, toggleGiftFavorite } from "./favorites";
 import {
   cardCountry,
   cardsrelayBySaving,
   cardsrelayIn,
   cardsrelayStatusHint,
   combineOrders,
+  findMerchantForOrder,
   forgetSignedOutOrders,
   mergeMerchants,
   pickOffersForAmount,
@@ -18,6 +19,7 @@ import {
 const listing = (over: Partial<CardsRelayMerchant>): CardsRelayMerchant => ({
   id: "cr-1-fixed",
   name: "Mock Dual",
+  currency: "USD",
   values: [],
   min: null,
   max: null,
@@ -30,7 +32,7 @@ const listing = (over: Partial<CardsRelayMerchant>): CardsRelayMerchant => ({
   shielded: true,
   countries: ["US"],
   terms: null,
-  instructions: null,
+  instructions: null, links: [],
   ...over,
 });
 
@@ -39,6 +41,7 @@ const order = (over: Partial<CardsRelayOrder>): CardsRelayOrder => ({
   merchantId: "cr-1-fixed",
   merchantName: "Mock Dual",
   cents: 2500,
+  currency: "USD",
   paymentCents: 2483,
   discountBps: 70,
   status: "unpaid",
@@ -95,6 +98,63 @@ describe("CardsRelay outside the US", () => {
   });
 });
 
+describe("CardsRelay cards in pounds and euros", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const pounds = listing({ id: "gbp", currency: "GBP", countries: ["GB"], discountBps: 500 });
+  const dollars = listing({ id: "usd", countries: ["GLOBAL"] });
+  const bitrefill = (currency: string) => ({ id: `b-${currency}`, name: "Mock Dual UK", country: "GB", currency, inStock: true });
+
+  it("join another seller's card of the same name only in the same currency", () => {
+    const [joined, ...none] = mergeMerchants([], [], [], [bitrefill("GBP")], [pounds]);
+    expect(none).toEqual([]);
+    expect(joined).toMatchObject({ currency: "GBP", bitrefill: { id: "b-GBP" }, cardsrelayOffers: [{ id: "gbp" }], bestDiscountBps: 500 });
+    const apart = mergeMerchants([], [], [], [bitrefill("USD")], [pounds]);
+    expect(apart.map((r) => [r.key, r.currency, r.cardsrelayOffers.length])).toEqual([["mock dual", "USD", 0], ["mock dual#cardsrelay:GBP", "GBP", 1]]);
+  });
+
+  it("are found by an order's name in their own row, once the card bought is gone", () => {
+    const rows = mergeMerchants([], [], [], [], [dollars, pounds]);
+    const inPounds = rows.filter((r) => r.currency === "GBP");
+    expect(inPounds.map((r) => r.key)).toEqual(["mock dual#cardsrelay:GBP"]);
+    expect(findMerchantForOrder("Mock Dual", inPounds)).toBe(inPounds[0]);
+    expect(findMerchantForOrder("Mock Dual Gift Card £10", inPounds)).toBe(inPounds[0]);
+    for (const list of [rows, [...rows].reverse()]) expect(findMerchantForOrder("Mock Dual", list)?.currency).toBe("USD");
+  });
+
+  it("are a row each beside the same name in dollars, whichever comes first, with a star each that lasts", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    for (const cards of [[pounds, dollars], [dollars, pounds]]) {
+      const key = `dw.giftFavorites.${cards[0].id}`;
+      const row = (list: CardsRelayMerchant[], currency: string) => mergeMerchants([], [], [], [], list).find((r) => r.currency === currency)!;
+      const rows = mergeMerchants([], [], [], [], cards);
+      expect(new Set(rows.map((r) => r.key)).size).toBe(2);
+      expect(rows.map((r) => r.cardsrelayOffers.map((o) => o.id))).toEqual(cards.map((c) => [c.id]));
+      toggleGiftFavorite(key, row(cards, "GBP"));
+      const starred = (list: CardsRelayMerchant[]) => ["GBP", "USD"].map((c) => isGiftFavorite(row(list, c), storedGiftFavorites(key)));
+      expect(starred(cards)).toEqual([true, false]);
+      expect(starred([...cards].reverse())).toEqual([true, false]);
+      toggleGiftFavorite(key, row(cards, "USD"));
+      toggleGiftFavorite(key, row(cards, "GBP"));
+      expect(starred(cards)).toEqual([false, true]);
+    }
+  });
+
+  it("leave a star set before them on the card in dollars, and on Bitrefill's own", () => {
+    const rows = mergeMerchants([], [], [], [bitrefill("GBP")], [pounds, dollars]);
+    expect(rows.map((r) => r.currency)).toEqual(["GBP", "USD"]);
+    expect(rows.map((r) => isGiftFavorite(r, new Set(["merchant:mock dual"])))).toEqual([false, true]);
+    expect(rows.map((r) => isGiftFavorite(r, new Set(["bitrefill:b-GBP"])))).toEqual([true, false]);
+  });
+
+  it("are listed and led with in their own currency once bought", () => {
+    const [bought] = combineOrders([], [], [], [order({ currency: "GBP", cents: 5000, paymentCents: 4750, status: "fulfilled" })]);
+    expect(bought).toMatchObject({ currency: "GBP", cents: 5000, paymentCents: 4750 });
+    const rows = mergeMerchants([], [], [], [], [dollars, pounds]);
+    expect(merchantSections(rows, [bought], new Set()).pinned.map((r) => r.currency)).toEqual(["GBP"]);
+  });
+});
+
 describe("CardsRelay in the merchant list", () => {
   it("joins a card's fixed and range listings into one merchant, and joins another provider's merchant", () => {
     const [dual] = mergeMerchants([], [], [], [], [
@@ -117,17 +177,23 @@ describe("CardsRelay in the merchant list", () => {
     const premium = listing({ id: "cr-2-fixed", values: [2500], discountBps: -150 });
     const offers = pickOffersForAmount(2500, [], null, null, { ctx: false, piggy: false, cardsrelay: true }, null, [premium, fixed]);
     expect(offers).toEqual([
-      { provider: "cardsrelay", merchantId: "cr-1-fixed", shielded: true, discountBps: 70, paymentCents: 2483, instantDelivery: true, signedIn: true },
+      { provider: "cardsrelay", merchantId: "cr-1-fixed", currency: "USD", shielded: true, discountBps: 70, paymentCents: 2483, instantDelivery: true, signedIn: true },
     ]);
     const only = pickOffersForAmount(2500, [], null, null, { ctx: false, piggy: false }, null, [premium]);
     expect(only[0]).toMatchObject({ discountBps: -150, paymentCents: 2538, signedIn: false });
     expect(pickOffersForAmount(5000, [], null, null, { ctx: false, piggy: false }, null, [fixed])).toEqual([]);
     const bitrefill = {
       id: "b-1", name: "Mock Dual", country: "US", currency: "USD", inStock: true, supportsDash: true,
-      packages: [], minMinor: 500, maxMinor: 10_000, stepMinor: 100, instructions: null,
+      packages: [], minMinor: 500, maxMinor: 10_000, stepMinor: 100, instructions: null, links: [],
     };
     const ranked = pickOffersForAmount(2500, [], null, null, { ctx: false, piggy: false }, bitrefill, [premium]);
     expect(ranked.map((o) => o.provider)).toEqual(["bitrefill", "cardsrelay"]);
+  });
+
+  it("shows a price with a part of a cent rounded up, as the wallet limits the order", () => {
+    const price = (cents: number, discountBps: number) =>
+      pickOffersForAmount(cents, [], null, null, { ctx: false, piggy: false }, null, [listing({ values: [cents], discountBps })])[0].paymentCents;
+    expect([price(1025, 300), price(2303, 72), price(5000, 500), price(1000, -50)]).toEqual([995, 2287, 4750, 1005]);
   });
 
   it("reads the amounts of loaded listings only", () => {
@@ -138,7 +204,7 @@ describe("CardsRelay in the merchant list", () => {
     const premium = [listing({ values: [2500], discountBps: -150 })];
     const bitrefill = {
       id: "b-1", name: "Mock Dual", country: "US", currency: "USD", inStock: true, supportsDash: true,
-      packages: [], minMinor: 500, maxMinor: 10_000, stepMinor: 100, instructions: null,
+      packages: [], minMinor: 500, maxMinor: 10_000, stepMinor: 100, instructions: null, links: [],
     };
     expect(providerCatalogs(null, null, bitrefill, premium).map((c) => c.provider)).toEqual(["bitrefill", "cardsrelay"]);
   });
@@ -167,7 +233,7 @@ describe("a CardsRelay card whose saving depends on the amount", () => {
     const bitrefill = {
       id: "b-1", name: "Mock Dual", country: "US", currency: "USD", inStock: true, supportsDash: true,
       packages: [{ packageValue: "50", faceMinor: 5000, paymentMinor: 5000 }, { packageValue: "1000", faceMinor: 100_000, paymentMinor: 100_000 }],
-      minMinor: null, maxMinor: null, stepMinor: null, instructions: null,
+      minMinor: null, maxMinor: null, stepMinor: null, instructions: null, links: [],
     };
     const first = (cents: number) => pickOffersForAmount(cents, null, null, null, signedIn, bitrefill, airline)[0].provider;
     expect([first(5000), first(100_000)]).toEqual(["bitrefill", "cardsrelay"]);

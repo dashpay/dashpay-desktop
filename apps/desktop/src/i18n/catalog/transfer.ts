@@ -437,7 +437,7 @@ export const transfer = {
       one: "{amount} is held for a payment that may still go through. If the network shows it can no longer go through, the amount comes back to your Shielded balance. DashPay Desktop keeps checking while it's open.",
       other: "{amount} is held for {count} payments that may still go through. If the network shows one can no longer go through, its part comes back to your Shielded balance. DashPay Desktop keeps checking while it's open.",
     },
-    titles: { add: "Shield", receive: "Receive in Shielded" },
+    titles: { add: "Shield" },
     /** Transfer's route lines. */
     form: {
       add: "Move Dash into Shielded to pay privately.",
@@ -539,7 +539,6 @@ export const transfer = {
     /** Pay's send from Shielded waits until the last Transfer move's result is seen. */
     unseenSend: "Your last Shielded move has an update. Open it before you send from Shielded again.",
     receive: {
-      text: "Money sent to this address stays private. Anyone with a Shielded balance can pay it.",
       copy: "Copy address",
       loading: "Getting your Shielded address…",
       /** Under the address while Shielded's first scan runs. */
@@ -549,7 +548,6 @@ export const transfer = {
       unlock: "Unlock",
       watchOnly: "Shielded isn't available in a watch-only wallet.",
       qr: "QR code of {address}",
-      copyAddress: "Copy Shielded address",
     },
     /** Home's notice while the Shielded store stays closed (`shielded.store_closed`), by the engine's
      * reason (MG). Report a problem is `settings.about.links.issues`, with its hint. */

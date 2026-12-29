@@ -12,6 +12,10 @@
 //!   or a payment and nothing here recorded it: after the relaunch the lock
 //!   is listed and in the way of nothing, and finishing it makes no second
 //!   lock; a payment goes to the address it was made for.
+//! - **Around an answer** to whether an earlier payment arrived: once it is
+//!   kept, and once the next payment's approval was used and nothing of it was
+//!   signed. After the relaunch the answer stands, nothing was sent, and only
+//!   a new approval pays.
 
 use zeroize::Zeroizing;
 
@@ -29,6 +33,8 @@ const FUNDING_ROW: &str = "funding";
 const FUNDING_CHILD: &str = "platform::shielded_tests::kill9::funding_child";
 const APPLY_ROW: &str = "shield_apply";
 const APPLY_CHILD: &str = "platform::shielded_tests::kill9::apply_child";
+const ANSWER_ROW: &str = "earlier_answer";
+const ANSWER_CHILD: &str = "platform::shielded_tests::kill9::answer_child";
 /// Encrypted: an unencrypted vault's key is in an OS store the relaunch
 /// would not have.
 const PASS: &[u8] = b"kill9 money in flight";
@@ -432,7 +438,7 @@ fn apply_child() {
     let _task = at.s.rt.spawn(async move {
         let amount = FundAmount::Duffs { duffs: AMOUNT };
         let to = recipient.as_deref();
-        pool::shield_from(&s, wallet, &*run, amount, &grant, to, None, None).await
+        pool::shield_from(&s, wallet, &*run, amount, &grant, to, None, None, &[]).await
     });
     assert!(pause.wait_reached(kill9::WAIT), "Platform took the lock");
     let lock = lib.funded.lock().unwrap()[0].outpoint.txid.to_string();
@@ -472,6 +478,16 @@ fn kill9_a_shield_killed_at_its_apply_finishes_with_the_same_lock() {
         assert_eq!(listed[0].recipient, payee, "{what}");
 
         let outpoint = OutPoint::new(lock.parse().unwrap(), 0);
+        if let Some(to) = payee.clone().filter(|_| !taken) {
+            use crate::platform::shielded::EarlierState;
+            let (s, wallet, run) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib));
+            let open = at.engine.block_on(async move {
+                super::super::earlier_payment::standing(&s, wallet, &*run, &to, None).await
+            });
+            let open: Vec<_> = open.unwrap().into_iter().map(|p| p.state).collect();
+            let warn = EarlierState::Warn;
+            assert_eq!(open, [warn], "{what}: it may have been sent");
+        }
         if taken {
             lib.consumed.store(true, Ordering::SeqCst);
             (lib.spent_reads.lock().unwrap()).insert(outpoint, SpentRead::Consumed);
@@ -531,6 +547,115 @@ fn kill9_a_shield_killed_at_its_apply_finishes_with_the_same_lock() {
                 assert_eq!(paid, [payee.map(|_| stranger())], "{what}");
             }
         }
+        drop(lib);
+        drop(at.s);
+        kill9::close(at.engine);
+    }
+}
+
+// MARK: around an answer
+
+/// Run by the answer rows in a child process: a payment to [`stranger`] with
+/// no result, whose Dash was used, answered for; at "approved" the next one
+/// too, held once its approval is used and before anything is signed.
+#[test]
+#[ignore = "a child process of the H-03 kill -9 matrix"]
+fn answer_child() {
+    let Some(child) = kill9::child(ANSWER_ROW) else {
+        return;
+    };
+    let at = opened(&child.root, true);
+    let lib = library(&at);
+    let to = stranger().to_bech32m_string(Network::Regtest);
+    let approve = || {
+        let quote = (at.engine).block_on(pool::payment_quote(&at.s, &*lib, &to, AMOUNT));
+        let quote = quote.unwrap();
+        at.grant(dw_vault::GrantPurpose::ShieldPayment {
+            max_duffs: quote.total_duffs,
+            plan: quote.payment_plan.unwrap(),
+        })
+    };
+    let pay = |grant: String| {
+        let (s, wallet, run, to) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib), to.clone());
+        async move {
+            let amount = FundAmount::Duffs { duffs: AMOUNT };
+            pool::shield_from(
+                &s,
+                wallet,
+                &*run,
+                amount,
+                &grant,
+                Some(&to),
+                None,
+                None,
+                &[],
+            )
+            .await
+        }
+    };
+    *lib.row_after.lock().unwrap() = RowAfter::ChainLocked;
+    *lib.applies.lock().unwrap() = Some(Ok(Applied::Unknown));
+    let first = at.engine.block_on(pay(approve())).unwrap().txid;
+    let lock = OutPoint::new(first.parse().unwrap(), 0);
+    lib.spent_reads
+        .lock()
+        .unwrap()
+        .insert(lock, SpentRead::Consumed);
+    let (s, wallet, run, txid) = (
+        Arc::clone(&at.s),
+        at.wallet,
+        Arc::clone(&lib),
+        first.clone(),
+    );
+    let kept = at.engine.block_on(async move {
+        super::super::earlier_payment::answer(&s, wallet, &*run, &txid, false).await
+    });
+    assert_eq!(kept.unwrap(), crate::platform::PaymentArrival::Said);
+    if child.point == "answered" {
+        kill9::reached(&child, &format!("{first} -"));
+    }
+    let pause = Arc::new(TestPause::default());
+    *lib.fund_hold.lock().unwrap() = Some(Arc::clone(&pause));
+    let grant = approve();
+    let _task = at.s.rt.spawn(pay(grant.clone()));
+    assert!(pause.wait_reached(kill9::WAIT), "the approval was used");
+    assert!(
+        at.s.vault.grant_was_asked(&grant).is_err(),
+        "the approval was used"
+    );
+    kill9::reached(&child, &format!("{first} {grant}"));
+}
+
+#[test]
+#[ignore = "H-03 kill -9 matrix (nightly): cargo test -p dw-engine --lib kill9 -- --ignored --skip kill9_finding"]
+fn kill9_an_answer_stands_and_sends_nothing_by_itself() {
+    use super::super::earlier_payment::{admit, standing};
+    for point in ["answered", "approved"] {
+        let (dir, reported) = kill9::killed_at(ANSWER_CHILD, ANSWER_ROW, point);
+        let (lock, grant) = reported.split_once(' ').unwrap();
+        let at = opened(dir.path(), false);
+        let lib = library(&at);
+        lib.spent_hangs.store(true, Ordering::SeqCst);
+        let locks: Vec<_> = (at.s.leases.shield_payments(at.wallet).into_iter())
+            .map(|p| p.txid.to_string())
+            .collect();
+        assert_eq!(locks, [lock], "{point}: no second payment was signed");
+        assert!(at.s.vault.grant_was_asked(grant).is_err(), "{point}");
+        let (s, wallet, run) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib));
+        let (said, open, free) = at.engine.block_on(async move {
+            let status = pool::status(&*run).await.unwrap();
+            let status = pool::marked_status(&s, wallet, status).await.unwrap();
+            let said = status.pending_shields[0].said;
+            let to = stranger().to_bech32m_string(Network::Regtest);
+            let open = standing(&s, wallet, &*run, &to, None).await.unwrap();
+            let free = admit(&s, wallet, &*run, &to, None, &[], true).await;
+            (said, open, free)
+        });
+        assert_eq!(said.map(|said| said.arrived), Some(false), "{point}");
+        assert_eq!(open, [], "{point}");
+        free.unwrap();
+        assert!(lib.funded.lock().unwrap().is_empty(), "{point}");
+        assert!(lib.recipients.lock().unwrap().is_empty(), "{point}");
         drop(lib);
         drop(at.s);
         kill9::close(at.engine);

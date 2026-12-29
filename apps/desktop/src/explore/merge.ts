@@ -134,22 +134,27 @@ export function giftOnly(catalog: readonly UnifiedMerchant[], matched: ReadonlyS
 
 /** The directory's loaded rows with their offers, and the provider-only merchants placed among
  * them; those that sort after the last loaded row wait until the directory has no more pages.
- * `giftNames` are the names of every gift card merchant the directory has for this query (all
- * pages): with them a provider merchant the directory lists on a later page is known now, and
- * `count` (the provider-only rows the whole list will hold) is exact from the first page. Without
- * them `count` holds only the rows placed so far. */
+ * `giftStores` are all the gift card merchants the directory has for this query (every page): with
+ * them a provider merchant the directory lists on a later page is known now, and `count` (the
+ * provider-only rows the whole list will hold) is exact from the first page. Without them `count`
+ * holds only the rows placed so far. `held` are the known rows not placed yet, in order: a favorite
+ * among them still leads the list. */
 export function mergeStoreRows(
   directory: readonly MerchantSummary[],
   complete: boolean,
   catalog: readonly UnifiedMerchant[],
   q: MergeQuery,
-  giftNames: readonly string[] | null = null,
+  giftStores: readonly MerchantSummary[] | null = null,
 ): { rows: StoreRow[]; count: number; held: StoreRow[] } {
   const offers = offersByKey(catalog);
   const matched = new Set<string>();
-  for (const name of giftNames ?? []) {
-    const m = offerFor({ name, payment: "giftCard" }, offers);
-    if (m) matched.add(m.key);
+  const loaded = new Set(directory.map((d) => d.merchantId));
+  const later: StoreRow[] = [];
+  for (const d of giftStores ?? []) {
+    const gift = offerFor(d, offers);
+    if (!gift) continue;
+    matched.add(gift.key);
+    if (!complete && !loaded.has(d.merchantId)) later.push({ key: directoryRowKey(d, false), name: d.name, directory: d, gift });
   }
   const perLocation = q.text.trim() !== "" && (q.scope === "nearby" || (q.scope !== "online" && !!q.bounded));
   const dupes = duplicateMerchantIds(directory);
@@ -162,7 +167,8 @@ export function mergeStoreRows(
   const moved = dirRows.filter((r) => waits(r, q));
   const inOrder = moved.length ? dirRows.filter((r) => !moved.includes(r)) : dirRows;
   const waiting = [...only, ...moved];
-  waiting.sort((a, b) => (before(rank(a, q), rank(b, q)) ? -1 : before(rank(b, q), rank(a, q)) ? 1 : 0));
+  const byRank = (a: StoreRow, b: StoreRow) => (before(rank(a, q), rank(b, q)) ? -1 : before(rank(b, q), rank(a, q)) ? 1 : 0);
+  waiting.sort(byRank);
   const rows: StoreRow[] = [];
   let j = 0;
   for (const row of inOrder) {
@@ -171,7 +177,7 @@ export function mergeStoreRows(
   }
   if (complete) while (j < waiting.length) rows.push(waiting[j++]);
   const placed = rows.filter((r) => r.directory === null).length;
-  return { rows, count: giftNames || complete ? only.length : placed, held: waiting.slice(j) };
+  return { rows, count: giftStores || complete ? only.length : placed, held: [...waiting.slice(j), ...later].sort(byRank) };
 }
 
 /** Sorted by saving, the directory orders by its own figure, which can be a provider's that is off

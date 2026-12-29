@@ -113,6 +113,19 @@ describe("a window's payment review", () => {
     expect(shown).not.toContain(UNSIGNED);
   });
 
+  it.each<[string, Setup, string]>([
+    ["under the balance where that shows", { draft: { paidFrom: () => "Shielded balance" } }, "pay-confirm-using-waits"],
+    ["in a note where it doesn't, as for a gift card", { draft: { giftOrderId: "g1" } }, "pay-confirm-waits-moved"],
+  ])("says once that a payment waits for Dash an earlier one moved: %s", (_what, setup, id) => {
+    const said = (waits?: true) => {
+      const fundedBy = { credits: null, arrives: 0, cost: 0, grant: null, waits };
+      const { shown, details } = review({ ...setup, estimate: { fundedBy } as Partial<TxEstimate> });
+      return [...shown, ...details!].filter((of) => /waits/.test(of));
+    };
+    expect(said(true)).toEqual([id]);
+    expect(said()).toEqual([]);
+  });
+
   it("names the custom change address and every recipient whole", () => {
     expect(review({ coins: { changeAddress: B } }).text).toContain(B);
     const many = review({ more: [to(B, 10_000_000)], estimate: { totalSent: 60_000_000 } });

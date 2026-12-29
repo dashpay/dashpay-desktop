@@ -76,6 +76,8 @@ export interface DashPayWorld {
   /** DP1-10: top-up locks, stuck fundings, the own contest's read; none until a handler or a
    * scenario sets it (topup.ts `creditsOf`). */
   credits?: CreditsWorld;
+  /** The engine's `temporary_name` pref, where the main name is another. */
+  temporaryName?: string;
   /** DP4-02: the verified thumbnails `dashpay_avatar` hands over, base64 PNG by identity; an
    * identity not here shows its initials. None unless a scenario sets them. */
   avatars?: Record<string, string>;

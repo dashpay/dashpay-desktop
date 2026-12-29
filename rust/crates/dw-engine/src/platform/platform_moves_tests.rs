@@ -6028,6 +6028,91 @@ fn a_request_asks_for_no_more_addresses_than_drive_answers() {
     }
 }
 
+impl World {
+    /// A payment's move under `grant` while a vault lock holds its redeeming, and a
+    /// rescan nothing tells of begins meanwhile.
+    fn rescanned_while_redeeming(&self, grant: String) -> Result<MoveToCoreOutcome, CreditsError> {
+        use crate::platform::MovePurpose::Payment;
+        use crate::platform::flows::RevokeCause;
+        use crate::platform::lease::lock::Scope;
+        let lock = (self.f.s.leases).freeze(RevokeCause::Lock, Scope::All, true);
+        let to = self.to.clone();
+        self.call(move |net, s, wallet, id| async move {
+            let paying = Arc::clone(&s);
+            let task = tokio::spawn(async move {
+                let ask = (WithdrawAmount::All, (to.as_str(), Payment), None);
+                move_to_core(&*net, &paying, &wallet, id, ask, &grant).await
+            });
+            s.redeeming_in_tests().await;
+            s.scan_height_in_tests(id, crate::NetworkSession::SCANNED - 600);
+            drop(lock);
+            task.await.unwrap()
+        })
+    }
+}
+
+/// What a grant from the signing window was charged comes back when a rescan
+/// refuses the move after it was redeemed.
+#[test]
+fn a_window_is_not_charged_for_a_platform_move_a_rescan_refused() {
+    let w = World::new();
+    w.net.fund(w.address(0), DASH / 4);
+    *w.f.s.platform.spv_state_in_tests.lock().unwrap() = Some(crate::SpvState::Running);
+    (w.f.s).rescan_in_tests(w.f.wallet, crate::platform::PaymentSync::Ready);
+    let (vault, full) = w.f.open_window();
+    // The window counts whole duffs, rounded up.
+    let refused = w.rescanned_while_redeeming(w.f.window_grant(3 * DASH / 8 + 1));
+    assert_eq!(refused.unwrap_err().code(), "platform.sync_not_ready");
+    assert!(w.moves().is_empty(), "nothing was recorded");
+    assert_eq!(vault.signing_window_remaining(), Some(full));
+
+    // Its record that can't be removed reads as one that ended, and holds nothing.
+    (w.f.s).rescan_in_tests(w.f.wallet, crate::platform::PaymentSync::Ready);
+    w.fail_next_outcome_write();
+    let refused = w.rescanned_while_redeeming(w.f.window_grant(3 * DASH / 8));
+    assert_eq!(refused.unwrap_err().code(), "platform.sync_not_ready");
+    let [kept] = &w.moves()[..] else {
+        panic!("one record");
+    };
+    assert_eq!(kept.state, PlatformActivityState::Failed);
+    assert!(!kept.holds());
+    let own = w.move_all(&w.f.window_grant(3 * DASH / 8)).unwrap();
+    assert_eq!(own.state, PlatformActivityState::Done);
+}
+
+/// What a payment's move was charged stays once it was signed and handed over,
+/// whatever its answer says and whether it came: it may have gone.
+#[test]
+fn a_window_stays_charged_for_a_platform_move_that_may_have_gone() {
+    use crate::platform::MovePurpose::Payment;
+    for act in [
+        Act::Lost,
+        Act::Unconfirmed,
+        Act::ExecutesUnanswered,
+        Act::Invalid,
+    ] {
+        let w = World::new();
+        w.net.fund(w.address(0), DASH / 4);
+        *w.f.s.platform.spv_state_in_tests.lock().unwrap() = Some(crate::SpvState::Running);
+        (w.f.s).rescan_in_tests(w.f.wallet, crate::platform::PaymentSync::Ready);
+        let (vault, full) = w.f.open_window();
+        let grant = w.f.window_grant(3 * DASH / 8);
+        let charged = vault.signing_window_remaining().unwrap();
+        assert!(charged < full);
+        w.net.then(act);
+        let (to, g) = (w.to.clone(), grant.clone());
+        let out = w.call(move |net, s, wallet, id| async move {
+            let ask = (WithdrawAmount::All, (to.as_str(), Payment), None);
+            move_to_core(&*net, &s, &wallet, id, ask, &g).await
+        });
+        // No error: the payment waits for it.
+        assert_ne!(out.unwrap().state, PlatformActivityState::Failed);
+        assert_eq!(w.net.sent.lock().unwrap().len(), 1, "it was handed over");
+        assert!(vault.grant_was_asked(&grant).is_err(), "used");
+        assert_eq!(vault.signing_window_remaining(), Some(charged));
+    }
+}
+
 /// A payment's move from the Platform balance to the Dash wallet is refused while
 /// the sync is not running, also where it stops during the call, before its grant
 /// is redeemed or anything is signed: the same grant pays once the sync runs. The
@@ -6082,11 +6167,34 @@ fn a_payments_move_to_the_dash_wallet_waits_for_the_sync_and_keeps_its_grant() {
     w.net.after_reads.lock().unwrap().push_back(stops);
     refused(pay(&grant), PaymentSync::Stopped);
     sync(Running);
+    // No payment is signed while the wallet is scanned again either.
+    let rescan = |state| w.f.s.rescan_in_tests(w.f.wallet, state);
+    for state in [
+        PaymentSync::Rescanning,
+        PaymentSync::RescanInterrupted,
+        PaymentSync::RescanFirst,
+    ] {
+        rescan(state);
+        refused(pay(&grant), state);
+        rescan(PaymentSync::Ready);
+        let (s, wallet) = (Arc::clone(&w.f.s), w.f.wallet);
+        let starts: AfterRead = Box::new(move |_| {
+            s.rescan_in_tests(wallet, state);
+        });
+        w.net.after_reads.lock().unwrap().push_back(starts);
+        refused(pay(&grant), state);
+        rescan(PaymentSync::Ready);
+    }
+    // Nor one that began while the grant was redeemed: nothing is signed.
+    let late = w.f.grant(3 * DASH);
+    refused(w.rescanned_while_redeeming(late), PaymentSync::Rescanning);
+    rescan(PaymentSync::Ready);
     assert_eq!(pay(&grant).unwrap().state, PlatformActivityState::Done);
 
     let own = World::new();
     own.net.fund(own.address(0), 3 * DASH);
     *own.f.s.platform.spv_state_in_tests.lock().unwrap() = Some(Stopped);
+    (own.f.s).rescan_in_tests(own.f.wallet, PaymentSync::Rescanning);
     let done = own.move_all(&own.f.grant(3 * DASH)).unwrap();
     assert_eq!(done.state, PlatformActivityState::Done);
 }

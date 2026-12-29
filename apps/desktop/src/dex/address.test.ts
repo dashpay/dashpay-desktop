@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { carriesMemo, chainUsesMemo, detectExternalCrypto, linkRefusal, payableAmong, validateDexAddress } from "./address";
+import { asksExactly, carriesMemo, chainUsesMemo, detectExternalCrypto, linkRefusal, payableAmong, validateDexAddress } from "./address";
 import { buildDepositUri } from "./uri";
 
 describe("detectExternalCrypto", () => {
@@ -53,6 +53,52 @@ describe("detectExternalCrypto", () => {
     expect(
       detectExternalCrypto("ethereum:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045@11155111?value=500000000000000000"),
     ).toBeNull();
+  });
+
+  it("reads a code all in capitals, amount and all, and writes its address in small letters", () => {
+    expect(detectExternalCrypto("BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?AMOUNT=0.0001&LABEL=SHOP")).toMatchObject({
+      assetId: "BTC.BTC", address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", externalAmount: "0.0001",
+    });
+    expect(detectExternalCrypto("BITCOINCASH:QPM2QSZNHKS23Z7629MMS6S4CWEF74VCWVY22GDX6A?AMOUNT=2")).toMatchObject({
+      address: "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a", externalAmount: "2",
+    });
+    // Letter case is part of these.
+    expect(detectExternalCrypto("DOGECOIN:DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L?Amount=12.50000000")).toMatchObject({
+      address: "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L", externalAmount: "12.5",
+    });
+  });
+
+  it("reads an amount digit for digit, however it is written", () => {
+    const btc = (query: string) => detectExternalCrypto(`bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?${query}`)?.externalAmount;
+    expect(btc("label=x&amp;amount=0.0001")).toBe("0.0001");
+    expect(btc("amount=5e-7")).toBe("0.0000005");
+    expect(btc("amount=0.000100000000")).toBe("0.0001");
+    expect(btc("amount=.5")).toBe("0.5");
+    expect(btc("amount=20999999.97690000")).toBe("20999999.9769");
+    for (const none of ["amount=0", "amount=0.0e5", "amount=-1", "amount=1,5", "amount=.", "amount=5.", "amount=", "amount=1e999", "amount=0x10", "amount=1&AMOUNT=2", `amount=0.${"0".repeat(200)}1`]) expect(btc(none), none).toBeNull();
+
+    const eth = (query: string) => detectExternalCrypto(`ethereum:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045@1?${query}`)?.externalAmount;
+    expect(eth("value=1.23456789012e18")).toBe("1.23456789012");
+    expect(eth("value=1234567890123456789")).toBe("1.234567890123456789");
+    expect(eth("value=2e21")).toBe("2000");
+    expect(eth("value=1e018")).toBe("1");
+    expect(eth("value=1")).toBe("0.000000000000000001");
+    expect(eth("value=1.5")).toBeNull();
+    expect(eth("value=5e17&amount=0.50")).toBe("0.5");
+    expect(eth("value=5e17&amount=0.5000000000000001")).toBeNull();
+    expect(eth("value=0&amount=1")).toBeNull();
+
+    const ton = (amount: string) => detectExternalCrypto(`ton://transfer/EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c?amount=${amount}`)?.externalAmount;
+    expect([ton("1500000000"), ton("1.5e9"), ton("1e9"), ton("1.5"), ton("1.")]).toEqual(["1.5", "1.5", "1", "1.5", null]);
+  });
+
+  it("knows a link that leaves nothing to choose", () => {
+    const exact = (code: string) => asksExactly(detectExternalCrypto(code)!);
+    const evm = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+    expect(exact("dogecoin:DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L?amount=12.5")).toBe(true);
+    expect(exact("dogecoin:DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L")).toBe(false);
+    expect(exact(`ethereum:${evm}@1?value=5e17`)).toBe(true);
+    expect(exact(`ethereum:${evm}?value=5e17`)).toBe(false);
   });
 
   it("hands off a known token request as that token, never as the native coin", () => {
@@ -295,7 +341,7 @@ describe("a link that asks for a token", () => {
       `ethereum:${eth}?amount=1&value=1000000000000000000&value=2`, `${transfer}&amount=1&uint256=1000000&uint256=2`,
     ]) expect(detectExternalCrypto(link), link).toMatchObject({ externalAmount: null });
     expect(detectExternalCrypto(`ripple:${XRP}?amount=5&amount=5`)).toMatchObject({ externalAmount: "5" });
-    expect(detectExternalCrypto(`ethereum:${eth}?amount=0.50&value=500000000000000000`)).toMatchObject({ externalAmount: "0.50" });
+    expect(detectExternalCrypto(`ethereum:${eth}?amount=0.50&value=500000000000000000`)).toMatchObject({ externalAmount: "0.5" });
   });
 
   it("refuses a link that gives two different recipients", () => {

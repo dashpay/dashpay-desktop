@@ -494,7 +494,7 @@ fn a_signing_draft_must_match_the_invoice_and_keep_change_in_the_wallet() {
 
 #[test]
 fn redemption_links_require_credentialless_public_https_urls() {
-    use crate::api::gift_cards::claim_url;
+    use crate::api::gift_cards::{claim_url, redeem_page};
 
     for bad in [
         "http://merchant.invalid/claim",
@@ -508,7 +508,11 @@ fn redemption_links_require_credentialless_public_https_urls() {
         "https://merchant/claim",
     ] {
         assert!(claim_url(bad).is_none(), "{bad}");
+        assert!(redeem_page(Some(bad), Some("CODE-1")).is_none(), "{bad}");
     }
+    let host = |link, code| redeem_page(link, code).and_then(|url| url.domain().map(str::to_owned));
+    assert_eq!(host(Some("https://a.example/1"), Some("https://b.example/2")).as_deref(), Some("a.example"));
+    assert_eq!(host(None, Some(" https://b.example/2 ")).as_deref(), Some("b.example"), "a card that is only a link");
 }
 
 const QUOTE_ADDRESS: &str = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";

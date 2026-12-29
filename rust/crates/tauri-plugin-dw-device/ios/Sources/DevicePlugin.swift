@@ -67,6 +67,7 @@ class DevicePlugin: Plugin, UIGestureRecognizerDelegate, WKScriptMessageHandler 
   var savedBrightness: CGFloat?
   /// Presence.swift: a long catch-up wants the screen on, and Low Power Mode is followed.
   var awakeWanted = false
+  var screenKept = ScreenKept(on: false, change: 0)
   var lowPowerWatched = false
   var pasteControl: UIView?
   var pasteTarget: PasteTarget?

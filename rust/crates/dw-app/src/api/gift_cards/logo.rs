@@ -345,6 +345,11 @@ impl Logos {
         *loaded = Sources::Loaded;
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_source(&self, id: &str) -> bool {
+        self.sources.lock().unwrap().contains_key(id)
+    }
+
     /// Loads the logo sources with `load` unless they are loaded, or their
     /// last load failed less than a minute ago. One load runs at a time;
     /// the logos asked for meanwhile wait for it.

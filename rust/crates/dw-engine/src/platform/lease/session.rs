@@ -474,6 +474,13 @@ impl NetworkSession {
             .await
     }
 
+    /// Ends `lease`, under which nothing was sent, and gives back all that its
+    /// vault grant `grant` was charged to the signing window, if it was.
+    pub(crate) fn give_back_unused(&self, lease: &Lease, grant: &str) {
+        lease.end();
+        self.vault.return_window_charge(grant, u64::MAX);
+    }
+
     /// [`Self::begin_lease`] for a write that signs with one of `keys`:
     /// its `PlatformOp` grant is redeemed only while the vault holds one
     /// ([`issue`]); `KeysNotHeld` with the grants unused otherwise (DP2-02).

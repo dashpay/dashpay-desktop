@@ -11,6 +11,7 @@
     "core:event:allow-unlisten",
     "allow-launch-info",
     "allow-recent-notices",
+    "allow-take-held-transactions",
     "allow-startup-mark",
     "allow-ui-settings",
     "allow-set-ui-settings",

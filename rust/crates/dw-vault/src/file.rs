@@ -485,6 +485,13 @@ pub(crate) fn finish_wipe(dir: &Path) -> Result<(), VaultError> {
     Ok(sync_dir(dir)?)
 }
 
+/// Deletes the temp file of a write that failed. One that can't be deleted goes with the next write.
+pub(crate) fn remove_unfinished(dir: &Path) {
+    if let Err(e) = remove_if_there(&dir.join(TMP_NAME)) {
+        tracing::warn!(error = %e, "a vault file that was not finished is still there");
+    }
+}
+
 fn remove_if_there(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),

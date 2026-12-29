@@ -511,7 +511,7 @@ fn a_lost_contest_ends_the_pending_status_of_a_parked_flow() {
     let status = || f.s.dashpay_status_of(f.wallet).unwrap();
     let is_pending = |s: &DashPayStatus, ends_at| {
         matches!(s, DashPayStatus::ContestPending {
-            identity, label, ends_at: ea, vote_poll_ms: Some(_),
+            identity, label, ends_at: ea, vote_poll_ms: Some(_), ..
         } if identity == &b58(ME) && label == "alice" && *ea == ends_at)
     };
     // Before its watch row: the library lists the contest.

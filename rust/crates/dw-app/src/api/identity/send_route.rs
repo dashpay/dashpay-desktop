@@ -444,49 +444,16 @@ async fn view_of(
         .ok_or_else(|| refused("unknown"))
 }
 
-/// `sendRouteStart`: records the route, then runs step 1 to a fresh own
-/// receiving address under `grant`. Step 1's outcome is noted when it says
-/// the move went out; on any failure the record stays unnoted and the
-/// source's evidence settles it (nothing recorded there: nothing moved).
-pub(crate) async fn start(
-    session: &Arc<NetworkSession>,
+/// Step 1 of the payment: what the source's own record of it is, or `None` where it
+/// moved nothing.
+async fn step1(
     dashpay: &DashPay,
-    wallet: WalletId,
-    (source, recipient, amount_duffs, step1_credits): (SendRouteSource, String, u64, u64),
-    spend_grant: String,
+    source: SendRouteSource,
+    (q, own): (Step1Quote, String),
     grant: String,
     confirm_unrecorded: bool,
-) -> Result<SendRouteView, AppError> {
-    // Before anything of the payment is recorded; the move asks again.
-    match session.payment_sync()? {
-        engine::PaymentSync::Ready => {}
-        state => return Err(engine::PlatformError::SyncNotReady { state }.into()),
-    }
-    session.route_refuse_off(wallet)?;
-    let evidence = evidence(session, dashpay, wallet).await?;
-    if (session.route_views(wallet, &evidence).await?.iter()).any(|v| v.state.open()) {
-        return Err(refused("open"));
-    }
-    let fee2 = step2_fee();
-    let q = sized_step1(dashpay, source, amount_duffs.saturating_add(fee2)).await?;
-    if q.total > step1_credits {
-        return Err(refused("changed"));
-    }
-    let own = session.next_receive_address(wallet, None).await?.address;
-    let plan = RoutePlan {
-        source: source.into(),
-        recipient,
-        amount_duffs,
-        own_address: own.clone(),
-        step1_credits: q.total.to_string(),
-        step1_fee_credits: q.fee.to_string(),
-        step1_expected_duffs: q.expected,
-        auto: true,
-        spend_grant: Some(spend_grant),
-    };
-    let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
-    let id = record.id.clone();
-    let moved = match source {
+) -> Result<Option<String>, AppError> {
+    match source {
         SendRouteSource::Platform => dashpay
             .move_to_core(
                 engine::WithdrawAmount::Credits { credits: q.input },
@@ -514,7 +481,65 @@ pub(crate) async fn start(
             .await
             .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
             .map_err(AppError::from),
+    }
+}
+
+/// `sendRouteStart`: records the route, then runs step 1 to a fresh own
+/// receiving address under `grant`. Step 1's outcome is noted when it says
+/// the move went out; on any failure the record stays unnoted and the
+/// source's evidence settles it (nothing recorded there: nothing moved).
+pub(crate) async fn start(
+    session: &Arc<NetworkSession>,
+    dashpay: &DashPay,
+    wallet: WalletId,
+    (source, recipient, amount_duffs, step1_credits): (SendRouteSource, String, u64, u64),
+    spend_grant: String,
+    grant: String,
+    confirm_unrecorded: bool,
+) -> Result<SendRouteView, AppError> {
+    // Before anything of the payment is recorded; the move asks again.
+    match session.payment_sync(wallet).await? {
+        engine::PaymentSync::Ready => {}
+        state => return Err(engine::PlatformError::SyncNotReady { state }.into()),
+    }
+    session.route_refuse_off(wallet)?;
+    let evidence = evidence(session, dashpay, wallet).await?;
+    if (session.route_views(wallet, &evidence).await?.iter()).any(|v| v.state.open()) {
+        return Err(refused("open"));
+    }
+    let fee2 = step2_fee();
+    let q = sized_step1(dashpay, source, amount_duffs.saturating_add(fee2)).await?;
+    if q.total > step1_credits {
+        return Err(refused("changed"));
+    }
+    let own = session.next_receive_address(wallet, None).await?.address;
+    let plan = RoutePlan {
+        source: source.into(),
+        recipient,
+        amount_duffs,
+        own_address: own.clone(),
+        step1_credits: q.total.to_string(),
+        step1_fee_credits: q.fee.to_string(),
+        step1_expected_duffs: q.expected,
+        auto: true,
+        spend_grant: Some(spend_grant),
     };
+    let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
+    let id = record.id.clone();
+    let approval = grant.clone();
+    // From here on nothing but the user stops the sync before step 2 is sent.
+    let waits = engine::Waiting::route(wallet, &id);
+    let moved = match session.payment_waits(wallet, waits).await {
+        Ok(()) => step1(dashpay, source, (q, own), grant, confirm_unrecorded).await,
+        Err(e) => Err(e.into()),
+    };
+    let may_come = match &moved {
+        Ok(sent) => sent.is_some(),
+        Err(e) => e.code == ErrorCode::Platform(PlatformCode::BroadcastUnknown),
+    };
+    if !may_come {
+        session.payment_waits_no_more(waits);
+    }
     let outcome = match moved {
         Ok(Some(reference)) => {
             let reference = (!reference.is_empty()).then_some(reference);
@@ -526,9 +551,9 @@ pub(crate) async fn start(
         }
         Ok(None) => Ok(()),
         Err(e) => {
-            // Refused before anything was signed: no evidence is needed that nothing moved.
-            if e.code == ErrorCode::Platform(PlatformCode::SyncNotReady) {
-                let code = PlatformCode::SyncNotReady.as_str().into();
+            // Refused before anything left the wallet: no evidence is needed that nothing moved.
+            if nothing_left(session.vault(), &approval, e.code) {
+                let code = e.code.as_str().into();
                 let noted = session.route_note_step1(wallet, &id, RouteStep1::Refused { code });
                 if let Err(e) = noted.await {
                     tracing::warn!(error = %e, "a refused two-step payment was not noted");
@@ -540,6 +565,13 @@ pub(crate) async fn start(
     drop(running);
     outcome?;
     view_of(session, dashpay, wallet, &id).await
+}
+
+/// Whether step 1, refused with `code`, surely left nothing: its approval is still there to use, or the engine's last
+/// look before the move leaves refused it.
+pub(crate) fn nothing_left(vault: &dw_vault::Vault, approval: &str, code: ErrorCode) -> bool {
+    code == ErrorCode::Platform(PlatformCode::SyncNotReady)
+        || vault.grant_was_asked(approval).is_ok()
 }
 
 /// `sendRouteFinish`: step 2 under `grant` (a `payment` grant for the route's payment).
@@ -641,6 +673,7 @@ mod tests {
                 connected_peers,
                 caught_up: false,
                 seconds_since_progress: None,
+                stuck: false,
             },
         };
         let lock = |state| E::VaultLockState {

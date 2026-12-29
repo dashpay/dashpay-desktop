@@ -89,6 +89,7 @@ export const native = {
       importWalletFile: "Import Wallet File",
       saveWalletFile: "Save Wallet File",
       walletFiles: "Wallet files",
+      allFiles: "All files",
       openDashCoreExport: "Open Dash Core Export",
       exportForDashCore: "Export for Dash Core",
       dashCoreExport: "Dash Core export",

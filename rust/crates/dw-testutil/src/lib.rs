@@ -32,14 +32,55 @@ pub fn private_dir(path: &std::path::Path) {
     builder.create(path).expect("private dir");
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
+/// Copies the directory `from` with all it holds to `to`, which must not exist,
+/// each directory owner-only ([`private_dir`]). Its lock files and SQLite's shared
+/// memory (`-shm`) stay behind: they hold no data, a start makes its own, and
+/// Windows reads no part of a file that is locked.
+pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    private_dir(to);
+    for entry in std::fs::read_dir(from).expect("a directory to copy") {
+        let entry = entry.expect("its entry");
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".lock") || name.ends_with("-shm") {
+            continue;
+        }
+        let to = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).unwrap_or_else(|e| panic!("copy {name}: {e}"));
+        }
+    }
+}
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_directory_in_use_is_copied_without_its_lock_files_and_shared_memory() {
+        let dir = super::private_tempdir();
+        let from = dir.path().join("from");
+        super::private_dir(&from);
+        super::private_dir(&from.join("net"));
+        std::fs::write(from.join("net/data"), b"data").unwrap();
+        let held = ["net/a.sqlite.lock", "net/a.sqlite-shm"].map(|name| {
+            let file = std::fs::File::create(from.join(name)).unwrap();
+            file.lock().unwrap();
+            file
+        });
+        let to = dir.path().join("to");
+        super::copy_dir(&from, &to);
+        assert_eq!(std::fs::read(to.join("net/data")).unwrap(), b"data");
+        assert_eq!(std::fs::read_dir(to.join("net")).unwrap().count(), 1);
+        drop(held);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn private_tempdir_is_owner_only_under_a_permissive_umask() {
+        use std::os::unix::fs::PermissionsExt;
         // SAFETY: umask only swaps the process file-mode mask and cannot fail;
-        // this crate has no other test that creates files meanwhile.
+        // no other test of this crate depends on it.
         let old = unsafe { libc::umask(0o002) };
         let dir = super::private_tempdir();
         unsafe { libc::umask(old) };

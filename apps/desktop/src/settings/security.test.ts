@@ -46,6 +46,26 @@ describe("encrypt wallet", () => {
     expect((await b.unlock("new-pass")).state).toBe("unlocked");
   });
 
+  it("says what to keep when the change may be in force", async () => {
+    const unclear = { code: "vault.change_unclear", message: "raw", data: null };
+    install("unencrypted");
+    const encrypt = new EncryptModel(b);
+    vi.spyOn(b, "encryptVault").mockRejectedValue(unclear);
+    await encrypt.encrypt("new-pass", "new-pass");
+    expect(encrypt.step).toBe("unclear");
+    expect(encrypt.error).toBe(SecurityText.encryptUnclear);
+    expect(encrypt.error).not.toMatch(/old/);
+
+    install("funded");
+    const change = new ChangePassphraseModel(b);
+    await change.load();
+    vi.spyOn(b, "changePassphrase").mockRejectedValue(unclear);
+    await change.change(PASS, "next", "next");
+    expect(change.done).toBe(false);
+    expect(change.unclear).toBe(true);
+    expect(change.message).toMatch(/Keep both the old and the new passphrase\./);
+  });
+
   it("QT111_alreadyEncryptedIsRefused", async () => {
     const model = new EncryptModel(b);
     await model.encrypt("x", "x");

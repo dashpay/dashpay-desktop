@@ -17,7 +17,7 @@ import { biometricIcon, DEVICE_CREDENTIAL } from "../../app/deviceUnlock";
 import { unlockMethod, useDeviceProtected, useDeviceUnlock, usePhraseOnly, usePinOffer, usePinRecheck, useUnlockMethodName } from "../../app/useDeviceUnlock";
 import { DashButton } from "../../components/basics";
 import { ActionOnPhone, ChoiceOnPhone, SwitchRow } from "../../components/adaptive";
-import { NewPassphraseForm, PassphrasePrompt, PinGone } from "../../components/passphrase";
+import { ChangeUnclear, NewPassphraseForm, PassphrasePrompt, PinGone } from "../../components/passphrase";
 import { Sheet } from "../../components/sheet";
 import { showToast } from "../../components/toast";
 import { type Unfinished, UnfinishedSwaps, useUnfinishedSwaps } from "../../dex/unfinished";
@@ -624,6 +624,8 @@ function EncryptSheet({ onClose }: { onClose: (done: boolean) => void }) {
         <p className="sheet-text" role="status">
           {t("settings.security.encrypting")}
         </p>
+      ) : model.step === "unclear" ? (
+        <ChangeUnclear testId="settings-encrypt" text={model.error ?? ""} />
       ) : (
         <NewPassphraseForm
           testId="settings-encrypt"
@@ -672,6 +674,12 @@ function ChangePassphraseSheet({ device, onClose }: { device: boolean; onClose: 
     return (
       <Sheet title={t("settings.security.addPassphraseTitle")} width="medium" testId="settings-change-sheet" onClose={() => onClose(false)}>
         <PinGone testId="settings-change" closes />
+      </Sheet>
+    );
+  if (model.unclear)
+    return (
+      <Sheet title={t(device ? "settings.security.addPassphraseTitle" : "settings.security.changeTitle")} width="medium" testId="settings-change-sheet" onClose={() => onClose(false)}>
+        <ChangeUnclear testId="settings-change" text={error ?? ""} />
       </Sheet>
     );
   return (

@@ -8,11 +8,12 @@
 // `World.send.broadcast` picks what the next broadcast does.
 
 import type { AddressClass, AddressInfo, AppError, CoinSource, ChangePolicy, ContactRecipient, DisplayUnit, FeeMode, FeePolicy, OutPoint, PreparedTxSummary, QrMatrix, ReceiveRequest, Recipient, TxActionRefusalName, TxDetailExtrasInfo, TxEstimate, TxRow, Utxo, LockResolutionName, PaymentLockInfo, TxCounterparty, TxNote, TxNoteImportOutcome, HomePools, PaymentTarget } from "../api/generated/types";
-import type { Ctx, Handlers } from "./handlers";
+import { refuseUnsynced, type Ctx, type Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import { mainUsername } from "./dashpay";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { abandonFee } from "./shared";
+import { newShieldedAddress } from "./shielded";
 import { BASE58, FIXTURE_NOW, makeIds, prng, secs, TIP, txDetails, type HistoryVariant } from "./wallet";
 
 /** Where the fixture keeps a wallet's Home figures (the app's database stands in): per network and wallet. */
@@ -372,6 +373,13 @@ function rescanHeld(world: World): undefined {
   if (world.send.rescanHold)
     throw fail("tx_action_refused", "[fixture engine] Run Rescan from block 100 or earlier before spending.", { kind: "txAction", refusal: "rescanFirst", walletId: null });
   return undefined;
+}
+
+/** `replay_guard`: the wallet signs no payment while it is scanned again, or has to be. */
+function refuseRescan({ paymentSync }: World): void {
+  if (paymentSync === "rescanning") throw fail("rescan_in_progress", "a rescan is in progress");
+  if (paymentSync === "rescanInterrupted") throw fail("rescan_interrupted", "a rescan was interrupted");
+  if (paymentSync === "rescanFirst") throw fail("tx_action_refused", "a rescan has to run first", { kind: "txAction", refusal: "rescanFirst", walletId: null });
 }
 
 /** Confirmed or InstantSend-locked: what the fixture marks `spendable` from the start. */
@@ -1019,6 +1027,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       // Create Unsigned work (dw-engine `prepare_inner`).
       if (w.summary.watchOnly) throw fail("send.watch_only", "the wallet has no keys");
       if (d.contact) checkContact(world, d.walletId, d.contact, "prepare");
+      refuseRescan(world);
       const built = build(world, w, d);
       const h = world.send.handles + 1;
       const recipient = d.recipients[0];
@@ -1092,6 +1101,12 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       if (pay && lock) setPaymentLock(ctx, prep.walletId, pay, null);
       delete world.send.prepared[prepared];
       return { txid: prep.summary.txid };
+    },
+    draft_waits: ({ draft, waits }, { world }) => {
+      if (!world.send.drafts[draft]) throw fail("app.unknown_handle", "unknown handle");
+      if (waits) refuseUnsynced(world, "payment");
+      world.paymentWaits = waits ? draft : null;
+      return null;
     },
     draft_abandon: ({ draft, prepared }, { world }) => {
       if (preparedOf(world, draft, prepared).handedOver) throw fail("send.prepared_tx_spent", "the transaction may be on the network");
@@ -1264,10 +1279,10 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       const shieldedOverride = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
       const shieldedSpendsOn = shieldedOverride !== undefined ? shieldedOverride : shielded?.spendsAvailable !== false;
       const available = {
-        platform: !platformOff && platform?.receive.address,
-        shielded: shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && shielded.address,
+        platform: () => !platformOff && platform?.receive.address,
+        shielded: () => shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && newShieldedAddress(shielded),
       };
-      const address = pool === "dash" ? issueAddress(w, label).address : available[pool];
+      const address = pool === "dash" ? issueAddress(w, label).address : available[pool]();
       if (!address) throw fail("platform.unavailable", "Receive address unavailable");
       const request: ReceiveRequest = {
         pool,

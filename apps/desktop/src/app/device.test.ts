@@ -71,6 +71,28 @@ describe("fromNative", () => {
   });
 });
 
+describe("installNativeDevice", () => {
+  afterEach(() => {
+    vi.doUnmock("../api/generated/commands");
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("takes a phone whose shell doesn't answer as one that may be charged; a computer's connection charges nothing", async () => {
+    vi.doMock("../api/generated/commands", () => ({ deviceInfo: () => Promise.reject(new Error("no shell")) }));
+    vi.stubGlobal("window", { addEventListener: () => undefined });
+    const warn = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    for (const [userAgent, charged] of [[IPHONE, true], [ANDROID, true], [MAC, false]] as const) {
+      vi.stubGlobal("navigator", { userAgent });
+      vi.resetModules();
+      const { device, installNativeDevice } = await import("./device");
+      await installNativeDevice(true);
+      expect(await device.metered(), userAgent).toBe(charged);
+    }
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("device.locate", () => {
   afterEach(() => {
     vi.useRealTimers();

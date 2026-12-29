@@ -30,6 +30,7 @@ for (const [scenario, testId, textScale] of [
   ["dropped-one", "dropped-notice", 1],
   ["dropped-one", "dropped-notice", 1.3],
   ["history-gap", "history-gap-notice", 1],
+  ["sync-stuck", "sync-stuck-notice", 1],
   ["home-pending-failed", "pending-failed", 1],
   ["home-pending-failed", "pending-failed", 1.3],
 ] as const)

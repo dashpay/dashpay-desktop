@@ -16,13 +16,10 @@ async function lockFrom(page: Page, scenario: string) {
 async function settleAndReconcile(page: Page, change: "artifacts" | "leases") {
   const changedAt = await page.evaluate((change) => {
     const f = window.__dwFixture!;
-    const walletId = f.world.wallets[0].summary.walletId;
     if (change === "artifacts") for (const artifact of Object.keys(f.world.dispatch)) f.world.dispatch[artifact] = "sent";
     else f.world.leases = f.world.leases.map((l) => ({ ...l, state: { kind: "ended" }, inFlight: 0, callRunning: false }));
     const changedAt = Date.now();
-    for (const lease of f.world.leases) f.emit({ kind: "leaseChanged", network: "testnet", lease });
-    const artifact = f.world.cut.flows[0].artifacts[0].artifact;
-    f.emit({ kind: "dispatchResolved", network: "testnet", settled: { walletId, artifact, resolution: "sent" } });
+    f.emit({ kind: "lockReconcileChanged", network: "testnet" });
     return changedAt;
   }, change);
   await expect

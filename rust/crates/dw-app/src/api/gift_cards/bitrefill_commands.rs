@@ -23,7 +23,7 @@ use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     BitrefillAccount, BitrefillCardSecret, BitrefillMerchant, BitrefillMerchantDetails,
     BitrefillOrder, BitrefillOrderDetails, BitrefillOrderStatus, BitrefillPurchase, GiftInvoice,
-    checked_id, claim_url, fail, logo_cache_dir, now,
+    checked_id, claim_url, fail, logo_cache_dir, now, redeem_page,
 };
 use crate::error::AppError;
 use crate::settings;
@@ -1053,6 +1053,10 @@ pub(super) async fn bitrefill_merchant_details(
             async move { client.product_details(&tok, &id, &cur).await }
         })
         .await
+        .map(|details| BitrefillMerchantDetails {
+            links: state.gift_cards.links.give([details.instructions.as_deref(), None]),
+            ..details
+        })
 }
 
 pub(super) async fn bitrefill_purchase(
@@ -1434,14 +1438,11 @@ pub(super) async fn bitrefill_order_details(
         data.cards
             .into_iter()
             .map(|c: InvoiceOrderCard| {
-                let claim_host = (c.claim_link.as_deref())
-                    .and_then(claim_url)
+                let claim_host = redeem_page(c.claim_link.as_deref(), c.code.as_deref())
                     .and_then(|u| u.domain().map(str::to_owned));
                 let mut extras = c.extras;
                 // A link the wallet does not open is still shown as text.
-                if claim_host.is_none()
-                    && let Some(link) = c.claim_link
-                {
+                if let Some(link) = c.claim_link.filter(|link| claim_url(link).is_none()) {
                     extras.push(super::GiftCardField {
                         label: "Link".to_owned(),
                         value: link,
@@ -1451,6 +1452,7 @@ pub(super) async fn bitrefill_order_details(
                     code: c.code,
                     pin: c.pin,
                     claim_host,
+                    links: state.gift_cards.links.give([c.instructions.as_deref(), None]),
                     instructions: c.instructions,
                     barcode: c.barcode,
                     expires: c.expires,
@@ -1496,8 +1498,7 @@ pub(super) async fn bitrefill_open_claim(
     let url = data
         .cards
         .get(card as usize)
-        .and_then(|c| c.claim_link.as_deref())
-        .and_then(claim_url)
+        .and_then(|c| redeem_page(c.claim_link.as_deref(), c.code.as_deref()))
         .filter(|u| u.domain() == Some(host.as_str()))
         .ok_or_else(|| {
             fail("The redemption link changed or is unavailable. Refresh the order.")

@@ -11,7 +11,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
 import { keys, SEND_ROUTE_WATCH_MS, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
 import { SHIELDED_CODES } from "../../api/pending";
-import { isCode, SHIELDED_COPY } from "../../shielded/flow";
+import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
+import { ArrivalSeen } from "./ArrivalSeen";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
 import { leaveFinishedFlow } from "../../app/navigation";
@@ -24,7 +25,8 @@ import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
 import { paymentTotal, refusesFigures, routeErrorText, routeOpen, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
-import { usePaymentSyncHold } from "./usePaymentSyncHold";
+import { syncOffOf } from "./paymentSync";
+import { useSendHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
 import { ReviewedWalletPayee, walletPayeeSub } from "./WalletPayeeView";
 
@@ -117,15 +119,19 @@ export function useRouteSourceBalance(walletId: string, source: PaymentQuote["so
   return undefined;
 }
 
-export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClose, onLeave = leaveFinishedFlow }: {
+export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId, network, onClose, onReviewAgain, onLeave = leaveFinishedFlow }: {
   /** Leaves a payment shown as sent, after `onClose` (by default, back to where Send was opened from). */
   onLeave?: () => void;
   tip?: TipRecipient;
+  /** The earlier payments to them the user was warned of. */
+  acceptEarlier?: string[];
   quote: PaymentQuote;
   wallet?: WalletPayee;
   walletId: string;
   network: NetworkInfo;
   onClose: (started: boolean) => void;
+  /** Shows this payment's review again, once the sheet has closed. */
+  onReviewAgain?: () => void;
 }) {
   const t = useT();
   const compact = useCompact();
@@ -176,7 +182,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
   const paidEarly = starting && !started ? paidIn(routes.data) : undefined;
   const route = started ? (routes.data?.find((r) => r.id === started.id) ?? started) : (paidEarly ?? null);
   // Step 1 pays the Dash wallet: with the sync off, nothing sees it land and step 2 never runs.
-  const { held: syncHeld, text: syncHold } = usePaymentSyncHold(quote.source !== "core" && result === null && !launching && route === null);
+  const { held: syncHeld, text: syncHold } = useSendHold(walletId, quote.source !== "core" && result === null && !launching && route === null);
   // The engine's refusal for the sync is the hold's to say while there is one, and over once the hold went.
   const held = useRef(false);
   useEffect(() => {
@@ -184,7 +190,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
     held.current = syncHeld;
   }, [flow, syncHeld]);
   const holdId = useId();
-  const syncOff = usePaymentSync(!!route && routeWaitsForSync(route)).data === "stopped";
+  const syncOff = syncOffOf(usePaymentSync(walletId, !!route && routeWaitsForSync(route)).data);
   const { refetch: rereadRoutes } = routes;
   useEffect(() => {
     if (syncOff) void rereadRoutes();
@@ -210,6 +216,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
   // Refused while a payment is open (another one, or this one recorded before its move failed): its
   // sheet finishes or cancels it.
   const other = refused !== null ? (routes.data?.find(routeOpen) ?? null) : null;
+  const reviewsAgain = refusedForEarlier(flow.error?.error);
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A paid route's Done (or Escape) forgets it: nothing of a finished payment stays on Send. A
   // refusal to forget it is left to its card, which shows it.
@@ -245,7 +252,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
     setLaunching(true);
     const before = await routes.refetch();
     known.current = before.status === "success" ? new Set(before.data.map((r) => r.id)) : null;
-    const view = gone.current ? null : await flow.start(quote, warning, tip, named);
+    const view = gone.current ? null : await flow.start(quote, warning, tip, acceptEarlier, named);
     asking.current = false;
     // The sheet is gone (Done on a payment that had already landed, or the screen left): what
     // Start says now has no reader here, and the payment's card shows the rest.
@@ -333,6 +340,7 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
         {refused && !(syncHold !== null && isCode(flow.error?.error, "platform.sync_not_ready")) && !isCode(flow.error?.error, SHIELDED_CODES.unrecordedSpend) && (
           <p className="form-problem" role="alert" data-testid="pay-route-refused">
             {refused}
+            <ArrivalSeen walletId={walletId} error={flow.error?.error} />
           </p>
         )}
         {syncHold !== null && (
@@ -364,8 +372,8 @@ export function RouteConfirmSheet({ tip, quote, wallet, walletId, network, onClo
                 </DashButton>
               )
             ))}
-          <DashButton variant="filledBlue" size="large" data-testid="pay-route-go" arm={result === null} why={syncHold} whyId={syncHold !== null ? holdId : undefined} aria-disabled={syncHeld} disabled={syncHold !== null || launching || flow.busy !== null} onClick={() => (result ? leaveResult() : void start())}>
-            {result ? t("pay.route.card.dismiss") : flow.busy === "start" ? t("pay.route.card.finishing") : warning ? SHIELDED_COPY.unrecorded.go.send : t("pay.confirm.send")}
+          <DashButton variant="filledBlue" size="large" data-testid={reviewsAgain ? "pay-route-review-again" : "pay-route-go"} arm={result === null} why={syncHold} whyId={syncHold !== null ? holdId : undefined} aria-disabled={syncHeld} disabled={syncHold !== null || launching || flow.busy !== null} onClick={() => (result ? leaveResult() : reviewsAgain ? (close(), onReviewAgain?.()) : void start())}>
+            {reviewsAgain ? t("pay.form.review") : result ? t("pay.route.card.dismiss") : flow.busy === "start" ? t("pay.route.card.finishing") : warning ? SHIELDED_COPY.unrecorded.go.send : t("pay.confirm.send")}
           </DashButton>
         </div>
       </div>

@@ -302,8 +302,8 @@ describe("the flow over the fixture", () => {
 
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
-  async function open(outcome: ConnectOutcome, returnsTo: string | null = "yappr.example") {
-    const fixture = installFixture({ scenario: "dashpay-registered" });
+  async function open(outcome: ConnectOutcome, returnsTo: string | null = "yappr.example", lockGate = false) {
+    const fixture = installFixture({ scenario: "dashpay-registered", lockGate });
     const linkId = CONNECT_LINKS[outcome];
     fixture.world.links.push({ kind: "appConnect", linkId, returnsTo });
     const backend = new IpcBackend("fixture");
@@ -920,6 +920,30 @@ describe("the flow over the fixture", () => {
       stopBridge();
     }
   });
+  it("completes approval when final progress is withheld during lock", async () => {
+    const { fixture, flow, backend } = await open("ok", "yappr.example", true);
+    const progress = vi.fn();
+    const stop = await backend.onEvent((event) => {
+      if (event.kind === "appConnectProgress") progress(event);
+    });
+    try {
+      const release = fixture.hold("app_connect_approve");
+      const done = flow.approve();
+      await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
+      expect(await flow.grants.submit("demo")).toBe(true);
+      await vi.waitFor(() => expect(flow.phase).toBe("approving"));
+      await backend.lock();
+      release();
+      await done;
+      await backend.unlock("demo");
+      expect(flow.phase).toBe("done");
+      expect(flow.busy).toBe(false);
+      expect(progress).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it("defaults to the sheet's expiry preset, lets the user pick another preset or custom date, and grants the chosen expiry", async () => {
     const day = 86_400_000;
     const { flow, backend } = await open("ok");

@@ -20,6 +20,8 @@ async function toSecurity(page: Page) {
   await expect(page.getByTestId("settings-encryption-state")).toBeVisible();
 }
 
+const changeUnclear = (page: Page) => page.evaluate(() => void (window.__dwFixture!.world.changeUnclear = true));
+
 const failNext = (page: Page, cmd: string) => page.evaluate((c) => window.__dwFixture!.fail(c as never, "call"), cmd);
 
 /** The wipe's sentence as the sheet shows it, in the language in use. */
@@ -93,6 +95,23 @@ export const STATES: Record<string, State> = {
     await p.getByTestId("settings-change-repeat").fill("correct horse battery staple");
     await p.getByTestId("settings-change-submit").click();
     await expect(p.getByTestId("settings-change-error")).toBeVisible();
+  }),
+  "encrypt-unclear": state("unencrypted", ["settings-encrypt-sheet"], async (p) => {
+    await changeUnclear(p);
+    await p.getByTestId("settings-encrypt").click();
+    await p.getByTestId("settings-encrypt-new").fill("correct horse battery staple");
+    await p.getByTestId("settings-encrypt-repeat").fill("correct horse battery staple");
+    await p.getByTestId("settings-encrypt-submit").click();
+    await expect(p.getByTestId("settings-encrypt-unclear")).toBeVisible();
+  }),
+  "change-unclear": state("funded", ["settings-change-sheet"], async (p) => {
+    await changeUnclear(p);
+    await p.getByTestId("settings-change-passphrase").click();
+    await p.getByTestId("settings-change-current").fill(PASS);
+    await p.getByTestId("settings-change-new").fill("correct horse battery staple");
+    await p.getByTestId("settings-change-repeat").fill("correct horse battery staple");
+    await p.getByTestId("settings-change-submit").click();
+    await expect(p.getByTestId("settings-change-unclear")).toBeVisible();
   }),
   "wipe-sentence": state("funded", ["settings-wipe-sheet"], toWipe),
   "wipe-mismatch": state("funded", ["settings-wipe-sheet"], async (p) => {

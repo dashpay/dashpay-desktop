@@ -263,6 +263,13 @@ impl Scenario {
     /// counted nor taken by Max.
     fn assert_kept(&self, locked: bool, refusal: TxActionRefusal) {
         assert!(self.a_held(), "key-wallet gave a back: {:?}", self.p.txid());
+        self.assert_replaced(locked);
+        self.assert_abandon_refused(refusal);
+    }
+
+    /// P shows pending, and `a` is neither offered, listed, counted nor taken by
+    /// Max.
+    fn assert_replaced(&self, locked: bool) {
         let b = balances(&self.session, self.id);
         let (available, inputs) = self.max();
         let spendable = spendable(&self.engine, &self.session, self.id, self.a);
@@ -286,7 +293,6 @@ impl Scenario {
             ),
             "Activity, balance, coin control and Max after the fork"
         );
-        self.assert_abandon_refused(refusal);
     }
 
     /// #1219: after a restart P, whose record the store kept in the block
@@ -384,12 +390,12 @@ impl Scenario {
 impl Scenario {
     /// A fork takes P's block away with no wallet event reaching the hub,
     /// key-wallet scans back past P's height, and a payment of one more
-    /// coin in the next block sends the hub a balance snapshot. That block's
-    /// events may have the hub find the fork itself (a balance read again, a
-    /// reconcile), or not yet (#1355): the history still shows P in its
-    /// block or, when the engine has noticed the fork, back in the mempool,
-    /// and `a` is held either way. Returns, for P back in the mempool,
-    /// whether it is locked.
+    /// coin in the next block sends the hub a balance snapshot. A balance read
+    /// again or a reconcile, before that block or from its events, may have
+    /// the hub find the fork itself, or not yet (#1355): the history shows P
+    /// in its block or, when the engine has noticed the fork, back in the
+    /// mempool, and `a` is held either way. Returns, for P back in the
+    /// mempool, whether it is locked.
     fn silent_fork_caught_up(&self) -> Option<bool> {
         use platform_wallet::key_wallet_manager::WalletInterface;
         let manager = self.session.manager().unwrap();
@@ -400,8 +406,6 @@ impl Scenario {
             wm.update_wallet_last_processed_height(&self.id.0, TIP + 1);
         });
         assert!(self.a_held(), "key-wallet gave a back");
-        let entry = (self.session.hub.history.get(&self.id, &self.p.txid())).unwrap();
-        assert!(entry.context.block_info().is_some(), "P is in its block");
         let to = fresh_address(&self.engine, &self.session, self.id);
         let payment = funding(8, &[to], COIN);
         mined(&self.engine, &self.session, self.id, TIP + 2, vec![payment]);
@@ -519,6 +523,7 @@ fn assert_forked_parent_protected(child_mined: bool) {
     });
     assert!(!s.a_held());
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the parent's funding coin");
     let history = &s.session.hub.history;
     match history.get(&s.id, &child_id) {
@@ -572,6 +577,7 @@ fn a_child_lock_through_a_pending_parent_protects_its_forked_grandparent() {
     let (max_before, inputs_before) = s.max();
 
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(
         s.a_held(),
         "key-wallet restored the grandparent's funding coin"
@@ -620,6 +626,7 @@ fn a_child_lock_in_another_wallet_protects_the_senders_forked_input() {
     }
 
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the sender's funding coin");
     s.assert_fork_holds_funding_coin();
 }
@@ -632,8 +639,9 @@ fn forked_parent_and_late_locked_child(s: &Scenario) -> Transaction {
     let payments = vec![s.p.clone(), child.clone()];
     mined(&s.engine, &s.session, s.id, TIP + 1, payments);
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the parent's funding coin");
-    assert!(s.max().1.contains(&s.a));
+    assert!(!s.max().1.contains(&s.a));
     s.hear_verified_lock(InstantLock {
         txid: child.txid(),
         inputs: vec![change],
@@ -910,8 +918,12 @@ fn unrecorded_spender(hear_lock: bool) -> Scenario {
 }
 
 fn assert_restored_input(s: &Scenario, held: bool) {
-    assert!(s.a_held(), "key-wallet restored the input");
     assert_eq!(s.row(), None);
+    assert_input_restored(s, held);
+}
+
+fn assert_input_restored(s: &Scenario, held: bool) {
+    assert!(s.a_held(), "key-wallet restored the input");
     let (available, inputs) = s.max();
     let expected = if held { 11 * COIN } else { 12 * COIN };
     assert_eq!(
@@ -1142,16 +1154,198 @@ fn a_block_event_still_queued_at_a_silent_fork_keeps_the_locked_payment() {
     s.assert_kept(true, TxActionRefusal::InstantLocked);
 }
 
-/// A fork's removal of a payment no verified lock named this session is
-/// unchanged: the payment goes and its coin is offered again.
+/// A payment made on another device that no verified lock named stays too: it is
+/// Unconfirmed and its coin is held. Abandon is the way out.
 #[test]
-fn a_payment_without_a_lock_a_fork_removed_goes_and_frees_its_coin() {
+fn a_payment_without_a_lock_a_fork_removed_stays_unconfirmed_and_holds_its_coin() {
     let s = scenario();
     s.mined();
     s.fork();
-    assert_eq!(s.row(), None, "P is gone");
-    assert!(spendable(&s.engine, &s.session, s.id, s.a), "a is offered");
-    assert_eq!(balances(&s.session, s.id).total, 12 * COIN);
+    s.session.hub.settle_rereads();
+    s.assert_replaced(false);
+    start_offline_spv(&s.engine, &s.session);
+    (s.engine
+        .block_on(s.session.abandon_transaction(s.id, s.p.txid())))
+    .unwrap();
+    assert!(matches!(s.row(), Some((TxStatusKind::Abandoned, ..))));
+}
+
+/// One with a coin that is not there any more is not sent, and nothing is kept of it;
+/// one planned anew is sent.
+#[test]
+fn a_signed_payment_is_checked_again_before_it_is_sent() {
+    let cases = [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    for (heard, restarted, built_on) in cases {
+        let mut s = scenario();
+        s.mined();
+        if restarted {
+            wait_stored(&s.session, s.id, &[s.p.txid()]);
+            s = s.reopen();
+        }
+        let sent = Arc::new(Accept::default());
+        let plans = |source| {
+            let (engine, amount) = (&s.engine, CHANGE / 4);
+            prepare(engine, &s.session, s.id, source, amount, false, &sent)
+        };
+        let mut change = OutPoint::new(s.p.txid(), 1);
+        if built_on {
+            let spend = s.own_spend(&s.p, 1, CHANGE / 2);
+            mempool(&s.engine, &s.session, s.id, &spend);
+            change = OutPoint::new(spend.txid(), 0);
+        }
+        let (draft, signed) = plans(CoinSource::Outpoints(vec![change]));
+        if heard {
+            s.fork();
+        } else {
+            s.truncate_silently();
+        }
+        let refused = s.engine.block_on(draft.broadcast(signed.unwrap()));
+        assert!(matches!(
+            refused,
+            Err(EngineError::Send(crate::SendFailure::PreparedTxSpent))
+        ));
+        assert!(sent.0.lock().unwrap().is_empty());
+        assert!(sent_marks(&s.session, s.id).is_empty());
+        s.session.hub.settle_rereads();
+        s.assert_replaced(false);
+
+        let (draft, signed) = plans(CoinSource::Any);
+        (s.engine.block_on(draft.broadcast(signed.unwrap()))).unwrap();
+        let sent = sent.0.lock().unwrap();
+        assert!(sent.len() == 1 && sent[0].input.iter().all(|i| i.previous_output != change));
+    }
+}
+
+/// Nor is one with a coin of a locked payment, until the wallet has that payment again.
+#[test]
+fn a_signed_payment_of_a_locked_payments_change_waits_for_that_payment() {
+    for (early, back) in [(true, true), (false, true), (true, false), (false, false)] {
+        let case = format!("locked early {early}, back in a block {back}");
+        let s = scenario().signed_p();
+        s.mined();
+        let sent = Arc::new(Accept::default());
+        let change = OutPoint::new(s.p.txid(), 1);
+        let plan = || {
+            let source = CoinSource::Outpoints(vec![change]);
+            prepare(
+                &s.engine,
+                &s.session,
+                s.id,
+                source,
+                CHANGE / 4,
+                false,
+                &sent,
+            )
+        };
+        let (draft, signed) = plan();
+        if early {
+            s.hear_lock();
+        }
+        s.fork();
+        s.hear_lock();
+        s.session.hub.settle_rereads();
+        let row = s.row().map(|r| (r.0, r.1));
+        assert_eq!(row, Some((TxStatusKind::Unconfirmed, true)), "{case}");
+        let refused = s.engine.block_on(draft.broadcast(signed.unwrap()));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::Send(crate::SendFailure::PreparedTxSpent))
+            ),
+            "{case}: {refused:?}"
+        );
+        assert!(sent.0.lock().unwrap().is_empty(), "{case}");
+        if back {
+            s.mined();
+        } else {
+            mempool(&s.engine, &s.session, s.id, &s.p);
+            instant_lock_of(&s);
+        }
+        s.session.hub.settle_rereads();
+        assert_eq!(
+            balances(&s.session, s.id).total,
+            11 * COIN + CHANGE,
+            "{case}"
+        );
+        let (draft, signed) = plan();
+        s.engine.block_on(draft.broadcast(signed.unwrap())).unwrap();
+        assert_eq!(sent.0.lock().unwrap().len(), 1, "{case}");
+    }
+}
+
+/// Key-wallet hears the lock of P.
+fn instant_lock_of(s: &Scenario) {
+    let (p, lock) = (s.p.clone(), s.lock());
+    deliver(&s.engine, &s.session, s.id, move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.process_mempool_instant_send_lock(&p, lock).await;
+        })
+    });
+}
+
+#[test]
+fn a_signed_psbt_is_checked_again_before_it_is_sent() {
+    for (full, silent, again) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, true, true),
+        (true, true, true),
+        (true, false, true),
+    ] {
+        let case = format!("full {full}, silent {silent}, sent again {again}");
+        let s = scenario().signed_p();
+        s.mined();
+        let change = OutPoint::new(s.p.txid(), 1);
+        let spend = super::spend_of(change, vec![(super::elsewhere(), CHANGE - 1_000)]);
+        let mut psbt = dw_psbt::PartiallySignedTransaction::from_unsigned_tx(spend).unwrap();
+        psbt.inputs[0].non_witness_utxo = Some(s.p.clone());
+        let grant = s.session.vault().authorize(
+            dw_vault::GrantPurpose::Spend { max_duffs: COIN },
+            Some(&s.id.0),
+            dw_vault::Credential::None,
+        );
+        let signed = s.session.sign_psbt(s.id, psbt, grant.unwrap().id);
+        let signed = s.engine.block_on(signed).unwrap();
+        if full {
+            s.overflow_early_locks();
+        }
+        if silent {
+            s.truncate_silently();
+        } else {
+            s.fork();
+        }
+        let manager = s.session.manager().unwrap();
+        if again {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            s.engine.block_on(async {
+                let wm = manager.wallet_manager_arc();
+                let mut wm = wm.write().await;
+                let heard = wm.process_mempool_transaction(&s.p, None).await;
+                assert!(heard.is_relevant, "{case}");
+            });
+        }
+        (s.engine).block_on(s.session.refresh_wallet_state(&manager, s.id));
+        drop(manager);
+        s.session.hub.settle_rereads();
+        let row = s.row().map(|r| (r.0, r.1));
+        assert_eq!(row, Some((TxStatusKind::Unconfirmed, false)), "{case}");
+        assert_eq!(balances(&s.session, s.id).total, 11 * COIN, "{case}");
+        let refused = s.engine.block_on(s.session.broadcast_psbt(signed.clone()));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(coin))) if coin == change
+            ),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[test]
@@ -1159,8 +1353,8 @@ fn a_lock_verified_after_the_fork_recovers_the_payment_and_holds_its_input() {
     let s = scenario();
     s.mined();
     s.fork();
-    assert_eq!(s.row(), None);
-    assert!(s.max().1.contains(&s.a));
+    s.session.hub.settle_rereads();
+    s.assert_replaced(false);
 
     s.hear_lock();
     s.session.hub.settle_rereads();
@@ -1222,14 +1416,15 @@ fn with_stored_payment_copied(s: &Scenario, while_paused: impl FnOnce()) {
 }
 
 #[test]
-fn stale_history_after_a_fork_preserves_the_removed_spend_for_a_late_lock() {
+fn stale_history_after_a_fork_keeps_the_payment_out_of_its_block() {
     let s = scenario();
     s.mined();
     with_stored_payment_copied(&s, || {
         s.fork();
-        assert_eq!(s.row(), None);
+        s.session.hub.settle_rereads();
+        s.assert_replaced(false);
     });
-    assert_eq!(s.row(), None, "the copied row belongs to the removed block");
+    s.assert_replaced(false);
 
     s.hear_lock();
     s.session.hub.settle_rereads();
@@ -1238,11 +1433,10 @@ fn stale_history_after_a_fork_preserves_the_removed_spend_for_a_late_lock() {
 
 /// #1318: the wallet is loaded again, so its history starts empty, and a
 /// fork takes P's block away before the stored records are merged. P's
-/// stored row doesn't bring it back, and a lock heard later lists it
-/// pending and locked, with A not offered, as when the history held P at
-/// the fork.
+/// stored row is pending, as when the history held P at the fork, with A not
+/// offered, and a lock heard later lists it locked.
 #[test]
-fn a_fork_during_an_empty_history_load_keeps_the_removed_payment_out() {
+fn a_fork_during_an_empty_history_load_keeps_the_payment_out_of_its_block() {
     use std::sync::atomic::Ordering;
     let s = scenario();
     s.mined();
@@ -1265,7 +1459,12 @@ fn a_fork_during_an_empty_history_load_keeps_the_removed_payment_out() {
     s.session.hub.settle_rereads();
     let (row, offered) = (s.row(), spendable(&s.engine, &s.session, s.id, s.a));
     eprintln!("#1318 fork during an empty history load: row {row:?}, A offered {offered}");
-    assert_eq!(row, None, "the copied row belongs to the removed block");
+    let amount = CHANGE as i64 - COIN as i64;
+    assert_eq!(
+        (row, offered),
+        (Some((TxStatusKind::Unconfirmed, false, amount)), false),
+        "the copied row belongs to the removed block"
+    );
 
     s.hear_lock();
     s.session.hub.settle_rereads();
@@ -1294,11 +1493,12 @@ fn stale_history_after_a_fork_keeps_a_local_payments_sent_mark() {
         false,
     );
     s.mined();
+    let out = Some((TxStatusKind::Unconfirmed, false));
     with_stored_payment_copied(&s, || {
         s.fork();
-        assert_eq!(s.row(), None);
+        assert_eq!(s.row().map(|r| (r.0, r.1)), out);
     });
-    assert_eq!(s.row(), None, "the copied row belongs to the removed block");
+    assert_eq!(s.row().map(|r| (r.0, r.1)), out, "after the load");
     assert!(sent_marks(&s.session, s.id).contains(&s.p.txid()));
 }
 
@@ -1430,12 +1630,16 @@ fn a_reported_fork_during_an_unknown_hold_keeps_its_input_held_after_a_deep_resc
 #[test]
 fn an_overflow_fork_holds_the_input_of_a_payment_known_only_by_its_change() {
     let (s, funding) = before_funding();
+    let s = s.signed_p();
     s.overflow_early_locks();
     s.mined();
     assert!(s.row().is_some(), "P is recorded through its change");
     s.fork();
+    let status = || s.row().map(|r| (r.0, r.1));
+    assert_eq!(status(), Some((TxStatusKind::Unconfirmed, false)));
     s.fund(funding);
-    assert_restored_input(&s, true);
+    assert_eq!(status(), Some((TxStatusKind::Unconfirmed, false)));
+    assert_input_restored(&s, true);
 }
 
 #[test]
@@ -1593,6 +1797,7 @@ fn a_recorded_locked_child_protects_its_forked_parent_after_a_restart() {
     assert!(!s.a_held(), "P spends a");
     let (max_before, inputs_before) = s.max();
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the parent's funding coin");
     // P's change goes with P; the child's output to the wallet stays.
     let after = balances(&s.session, s.id);
@@ -1632,7 +1837,10 @@ fn a_returning_payment_under_a_forked_spend_with_a_locked_child_is_kept() {
     );
     s.hear_child_lock(OutPoint::new(spend.txid(), 0));
     s.fork();
-    assert!(s.session.hub.history.get(&s.id, &spend.txid()).is_none());
+    s.session.hub.settle_rereads();
+    let history = &s.session.hub.history;
+    let out = history.get(&s.id, &spend.txid()).unwrap();
+    assert!(out.context.block_info().is_none());
 
     mempool(&s.engine, &s.session, s.id, &s.p);
     assert!(!s.a_held(), "G spends a again");
@@ -1694,6 +1902,7 @@ fn an_abandoned_intermediary_still_links_a_locked_child_to_its_forked_parent() {
     s.hear_child_lock(OutPoint::new(spend.txid(), 0));
     assert!(!s.a_held());
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the payment's funding coin");
     s.assert_fork_holds_funding_coin();
 }
@@ -1720,6 +1929,7 @@ fn an_intermediary_the_recipient_still_shows_mined_links_the_lock_to_the_forked_
     assert!(history.read_wallet(&recipient, |h| h.session_locks.contains(&child)));
     assert!(!s.a_held());
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the sender's funding coin");
     s.assert_fork_holds_funding_coin();
 }
@@ -1740,6 +1950,7 @@ fn assert_external_child_lock_protects(buffered: bool) {
     };
     assert!(!s.a_held());
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the payment's funding coin");
     s.assert_fork_holds_funding_coin();
     let child = child.to_string();
@@ -1807,6 +2018,7 @@ fn a_deeper_fork_after_the_recipient_closes_keeps_the_ancestry_held() {
         .block_on(s.session.unload_wallet(recipient))
         .unwrap();
     s.fork();
+    s.session.hub.settle_rereads();
     assert!(s.a_held(), "key-wallet restored the parent's funding coin");
     s.assert_fork_holds_funding_coin();
 }
@@ -1971,7 +2183,14 @@ fn psbt_sign_and_broadcast_refuse_fork_held_input() {
             .block_on(s.session.sign_psbt(s.id, psbt, spend_grant())),
         s.a,
     );
-    assert_fork_refused(s.engine.block_on(s.session.broadcast_psbt(pre_signed)), s.a);
+    let refused = s.engine.block_on(s.session.broadcast_psbt(pre_signed));
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(o))) if o == s.a
+        ),
+        "{refused:?}"
+    );
 }
 
 /// A transaction that is not the wallet's, spending an outpoint of its own.
@@ -2074,12 +2293,16 @@ fn reads_between_blocks_without_a_fork_apply_no_truncation() {
 #[test]
 fn an_overflow_fork_holds_every_input_of_a_payment_known_only_by_its_change_until_mined_again() {
     let (s, funding) = before_funding();
+    let s = s.signed_p();
     s.overflow_early_locks();
     s.mined();
     assert!(s.row().is_some(), "P is recorded through its change");
     s.fork();
+    let status = || s.row().map(|r| (r.0, r.1));
+    assert_eq!(status(), Some((TxStatusKind::Unconfirmed, false)));
     s.fund(funding);
-    assert_restored_input(&s, true);
+    assert_eq!(status(), Some((TxStatusKind::Unconfirmed, false)));
+    assert_input_restored(&s, true);
 
     mined(&s.engine, &s.session, s.id, TIP + 1, vec![s.p.clone()]);
     assert!(!s.a_held(), "P spends a again");

@@ -14,19 +14,20 @@ import { useCoinJoinStatus } from "../../coinjoin/queries";
 import { corePools } from "../../format/homeBalance";
 import { WalletName } from "../../components/walletName";
 import { Chip, DashButton } from "../../components/basics";
-import { EVM_CHOICES, type ExternalCryptoMatch } from "../../dex/address";
+import { detectExternalCrypto, EVM_CHOICES, type ExternalCryptoMatch } from "../../dex/address";
 import { resolveCatalogAsset } from "../../dex/link";
 import { refreshAfter, useContactDetail, useContactsOwner, useHasKeys } from "../../contacts/queries";
 import { publicly } from "../../contacts/model";
-import { earlierPayment, earlierText, earlierUsed, kindFrom, openPaymentTo, publishedKinds, startKind, tipName, type Published, type TipRecipient } from "../../dashpay/tips";
+import { earlierPayment, kindFrom, lostRecipient, publishedKinds, startKind, tipName, type Published, type TipRecipient } from "../../dashpay/tips";
 import type { PoolReading } from "../../format/homeBalance";
 import { fieldAmount, useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { sendFor } from "../../platform/send";
-import { shieldedCanChange } from "../../shielded/flow";
+import { refusedForEarlier, shieldedCanChange } from "../../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff } from "../../shielded/spends";
 import { ShieldedSheet } from "../ShieldedSheet";
+import { EARLIER_TEXT, EarlierNotice, EarlierWarning, useEarlier } from "./EarlierPayment";
 import { AddressBookPicker } from "../tools/AddressBook";
 import { Outcome as ActionLine } from "../tools/common";
 import { focusIsLost, QuestionSheet, Sheet } from "../../components/sheet";
@@ -74,6 +75,9 @@ import { useServiceAgreed } from "../../services/agreed";
 import { SwapServicesSheet } from "../services/ServicesSheet";
 
 type PickedPayee = { payee: Payee };
+
+/** The room over a phone's pinned footer in which the form fades out (`--dw-space-l`). */
+const FOOT_FADE = 16;
 
 export function Pay({
   prefill, coins, walletId, network,
@@ -659,7 +663,7 @@ export function Pay({
   const shielded = useShieldedPay({
     walletId, network, tip, active: shieldedActive, to: shieldedPayTo, coreRecipient: shieldedActive && address?.route === "core" ? address.address : null, text: amount.text, duffs, memo, setAmount: (text) => setAmountFrom("user", text),
     settled: amount.settled && !amount.fiat.error && !scanner.busy,
-    blocked: spendsOff ? SHIELDED_SPENDS_COPY.unavailable : tip && shieldedRoute && openPaymentTo(shieldedRoute, tip.address) ? earlierText(earlierUsed(shieldedRoute, tip.address)) : multi && more.length > 0 ? t("pay.shielded.oneRecipient") : chosenReason(rows, "shielded"),
+    blocked: spendsOff ? SHIELDED_SPENDS_COPY.unavailable : tip && shieldedRoute && lostRecipient(shieldedRoute) ? t("dashpay.tips.spendPending") : multi && more.length > 0 ? t("pay.shielded.oneRecipient") : chosenReason(rows, "shielded"),
   });
   const shieldedFlow = shielded.flow;
   const pair = !trezor && contact === null && !card && !external && address ? pairRoute(source, address.route) : null;
@@ -679,8 +683,8 @@ export function Pay({
     else if (routeSource !== "core") setRouteCoinsShown(false);
   }, [coinsChosen, routeSource]);
   const routeRowWhy = !routed ? null
-    // A payment to a username waits while an earlier one, from Shielded or to that address, may still go through.
-    : tip && shieldedRoute && earlierPayment(shieldedRoute, tip.address) ? earlierText(earlierUsed(shieldedRoute, tip.address))
+    // A payment to a username waits while an earlier one from Shielded may still go through (`earlier` asks of the Dash wallet's).
+    : tip && shieldedRoute && earlierPayment(shieldedRoute) ? t("dashpay.tips.spendPending")
     : watchOnly ? t("pay.error.watchOnly")
     : multi && more.length > 0 ? t("pay.route.oneRecipient", { source: sourceLabel(routeSource) })
     : routeSource === "core" && spendsOff ? SHIELDED_SPENDS_COPY.unavailable
@@ -689,7 +693,7 @@ export function Pay({
     : routeSource === "shielded" ? shielded.problem : chosenReason(rows, routeSource);
   const routeDuffs = routed && amount.settled && !amount.fiat.error && typeof duffs === "number" && duffs > 0 ? duffs : null;
   const routeBlocked = scanner.busy || locked || sheets.held || (routeSource === "core" && rescanHeld);
-  const [routeConfirm, setRouteConfirm] = useState<{ quote: PaymentQuote; wallet?: WalletPayee; tip?: TipRecipient } | null>(null);
+  const [routeConfirm, setRouteConfirm] = useState<{ quote: PaymentQuote; wallet?: WalletPayee; tip?: TipRecipient; acceptEarlier?: string[] } | null>(null);
   const routeQuote = useSendRouteQuote(walletId, !routeBlocked && !routeRowWhy ? routeSource : null, address?.address ?? null, routeDuffs, routeCoins, routeConfirm !== null);
   const routeProblem = routeRowWhy ?? (routeDuffs !== null && routeQuote.isError ? routeErrorText(routeQuote.error, "start", { credits: (credits) => shown.withUnit(Number(BigInt(credits) / 1000n)), duffs: shown.withUnit, chain: shown.chain, unit: shown.amountUnit }, routeSource, coinsChosen) : null);
   const quote = !routeProblem && !routeBlocked && routed && routeDuffs !== null ? routeQuote.data : undefined;
@@ -701,6 +705,18 @@ export function Pay({
     else transferFor(b, walletId).start(move);
   };
   const coreForm = !platform && !external && !shieldedActive && !moveFirst && !routed;
+  // What an earlier payment from the Dash wallet to the same Shielded address, or username, asks first.
+  const earlier = useEarlier(walletId, (shieldedActive || routeSource === "core") && address?.route === "shielded" ? address.address : null, tip);
+  const acceptEarlier = earlier.warns.map((p) => p.txid);
+  const [warned, setWarned] = useState<{ of: string; go: () => void } | null>(null);
+  /** Goes on to the payment's own review, once the user was warned of what may still go through. */
+  const afterWarning = (go: () => void) => (earlier.warns.length > 0 ? setWarned({ of: acceptEarlier.join(), go }) : go());
+  // The warning is of what stood at Review: anything else is reviewed again.
+  const warningStands = warned !== null && !earlier.holds && warned.of === acceptEarlier.join();
+  useEffect(() => {
+    if (warned && !warningStands) setWarned(null);
+  }, [warned, warningStands]);
+  const earlierAmount = (duffs: number) => <bdi dir="ltr">{shown.withUnit(duffs)}</bdi>;
   // The line under the amount can take two rows in a narrow window, and which it takes changes with the recipient and
   // the balance: the amount keeps the most room it had, so From stays where it is, until its width changes.
   const amountRoom = useRef({ width: 0, height: 0 });
@@ -735,7 +751,7 @@ export function Pay({
     if (sentStep === "running" || sentStep === "done") {
       if (sentRequest?.kind === "send" || sentRequest?.kind === "out") shieldedSentTo.current = sentRequest.to ?? null;
       shieldedSentUser.current = sentRequest?.kind === "send" ? (sentRequest.tip?.identity ?? null) : null;
-    } else if (sentStep === "confirm" || (sentStep === "refused" && shieldedCanChange(sentError))) {
+    } else if (sentStep === "confirm" || (sentStep === "refused" && (shieldedCanChange(sentError) || refusedForEarlier(sentError)))) {
       shieldedSentTo.current = null;
       shieldedSentUser.current = null;
     } else if (sentStep === "form" && !sentOpen && shieldedSentTo.current !== null) {
@@ -889,14 +905,18 @@ export function Pay({
   // A payment the phone's scanner read with an amount: its review opens once it is ready. An edit,
   // a refusal, or a form that pays some other way (a balance, Platform) leaves the form as it is.
   const [scanReview, setScanReview] = useState(() => ui.get().payReview);
+  const [scannedSwap] = useState(() => (scanReview && prefill ? detectExternalCrypto(prefill.address) : null));
+  const [askingSwap, setAskingSwap] = useState(false);
   useEffect(() => {
-    if (!scanReview) return;
-    const id = setTimeout(() => setScanReview(false), 10_000);
+    if (!scanReview || askingSwap) return;
+    // A swap's coins, prices and quote are read from the network.
+    const id = setTimeout(() => setScanReview(false), scannedSwap ? 30_000 : 10_000);
     return () => clearTimeout(id);
-  }, [scanReview]);
+  }, [scanReview, askingSwap, scannedSwap]);
   useEffect(() => {
     if (!scanReview) return;
     if (ui.get().payReview) ui.set({ payReview: false });
+    if (scannedSwap) return;
     // A name the link claims for the payee is said only on the form: that form is shown, not skipped.
     if (amountOrigin.current !== "link" || linkUsername !== null || estimate.isError || general !== null || amount.fiat.error || (amount.settled && amount.error)) setScanReview(false);
     else if (ready && estimate.data && spec && !hold && phase.kind === "editing" && started !== null && watchOnly !== undefined) {
@@ -998,7 +1018,6 @@ export function Pay({
       detail: undefined,
     }),
   };
-  const [askingSwap, setAskingSwap] = useState(false);
   const externalReason = asksForSwap ? null : externalBlocked;
   const continueInDex = () => {
     if (!external || !externalChoice || externalBlocked !== null || externalAmount.duffs === null || externalAmount.duffs <= 0) return;
@@ -1019,6 +1038,20 @@ export function Pay({
     // The payment is Swap's now: Send, kept, must not offer it again.
     clearAll();
   };
+  // The same for another coin's code: on to the swap's review, with the amount the code asks for. The swap services
+  // are asked about first, as Continue does.
+  useEffect(() => {
+    if (!scanReview || !scannedSwap || askingSwap) return;
+    if (external === null ? entry.text !== prefill?.address
+      : external.address !== scannedSwap.address || externalAssetId !== scannedSwap.assetId || externalAmount.unit !== "asset" || externalAmount.value !== scannedSwap.externalAmount) setScanReview(false);
+    else if (external === null || watchOnly === undefined || locked || scanner.busy) return;
+    else if (asksForSwap) setAskingSwap(true);
+    else if (externalAmount.waitingForPrice || externalFunds.available === undefined || externalFunds.limits === undefined) return;
+    else {
+      setScanReview(false);
+      continueInDex();
+    }
+  });
 
   // What the phone's Options row holds, on its second line: only what was chosen; nothing chosen, no line.
   const optionsNote = [
@@ -1042,6 +1075,47 @@ export function Pay({
     ready,
     incomplete: !spec,
   };
+  // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
+  // and only while the form still says what was refused.
+  const [returning, setReturning] = useState<{ of: string; looked: boolean } | null>(null);
+  const formSays = JSON.stringify([earlier.to, tip?.identity, source, amount.text]);
+  const lookingAgain = returning !== null && !returning.looked;
+  // On a phone what an earlier payment asks makes the pinned footer taller: the amount being typed stays above it.
+  const asksAbove = compact && earlier.holds;
+  useEffect(() => {
+    const foot = reviewButton.current?.closest(".pay-footer");
+    const page = amountSlot?.closest("main");
+    if (!asksAbove || !foot || !page || !amountSlot) return;
+    let frame = 0;
+    const clear = () => {
+      const room = amountSlot.getBoundingClientRect().bottom + FOOT_FADE - foot.getBoundingClientRect().top;
+      if (room > 0 && amountSlot.contains(document.activeElement)) page.scrollTop += room;
+    };
+    // WebKit moves the pinned footer a frame after what made it move.
+    const sizes = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(clear);
+    });
+    for (const el of [foot, amountSlot, page]) sizes.observe(el);
+    return () => {
+      sizes.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [asksAbove, amountSlot]);
+  const form = useRef<HTMLFormElement>(null);
+  const backToReview = () => {
+    setReturning({ of: formSays, looked: false });
+    void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) }).then(() => setReturning((r) => r && { ...r, looked: true }));
+  };
+  useEffect(() => {
+    if (!returning) return;
+    if (returning.of !== formSays || footer.problem) return setReturning(null);
+    if (!returning.looked || earlier.looking || (!earlier.holds && !footer.ready)) return;
+    setReturning(null);
+    if (!earlier.holds) form.current?.requestSubmit();
+  }, [returning, formSays, footer.problem, earlier.looking, earlier.holds, footer.ready]);
+  // Left meanwhile (Send may be kept behind another page): nothing opens there.
+  useEffect(() => () => setReturning(null), []);
   // A phone's cards say the network and what arrives; a window says them here. A request's own amount is said in both.
   const externalAsks = external?.externalAmount && (
     <span data-testid="pay-external-uri-amount">{t("pay.external.uriAmountHint", { amount: external.externalAmount, symbol: external.symbol })}</span>
@@ -1074,18 +1148,18 @@ export function Pay({
   return (
     <div ref={pageKeep}>
       <NotKept when={sheets.inFlight || shieldedSending || platformSendMayLand(walletId)} />
-      <form className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={() => setScanReview(false)} onSubmit={(e) => {
+      <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={() => setScanReview(false)} onSubmit={(e) => {
         e.preventDefault();
-        if (sheets.held) return;
+        if (sheets.held || lookingAgain) return;
         if (external) {
           if (asksForSwap) setAskingSwap(true);
           else continueInDex();
         } else if (moveFirst) {
           return;
         } else if (routed) {
-          if (quote && !routeQuote.isFetching) setRouteConfirm({ quote, wallet: targetWallet ?? undefined, tip });
+          if (quote && !routeQuote.isFetching && !earlier.holds) afterWarning(() => setRouteConfirm({ quote, wallet: targetWallet ?? undefined, tip, acceptEarlier }));
         } else if (shieldedActive) {
-          if (shielded.ready) shielded.review();
+          if (shielded.ready && !earlier.holds) afterWarning(() => shielded.review(acceptEarlier));
         } else if (balance.active) {
           if (!held && balance.ready) {
             nameCheck.recheck();
@@ -1130,7 +1204,7 @@ export function Pay({
               updateEntry({ ...current, text: match.address });
               setExternal(match);
               setExternalAssetId(match.assetId);
-              requestAnimationFrame(() => amountField.current?.focus());
+              if (!scanReview) requestAnimationFrame(() => amountField.current?.focus());
             }}
             onContact={pickContact}
             onWallet={pickWallet}
@@ -1397,6 +1471,8 @@ export function Pay({
               </div>
             ) : !platform && !moveFirst && (
               <PayFooter
+                above={<EarlierNotice key={`${earlier.to}:${tip?.identity}`} earlier={lookingAgain ? { ...earlier, looking: true, holds: true } : earlier} walletId={walletId} network={network} tip={tip} amount={earlierAmount} next={reviewButton} ready={footer.ready} focus={returning !== null} />}
+                heldBy={earlier.holds || lookingAgain ? EARLIER_TEXT : undefined}
                 form={contact || tip ? "contact" : "address"}
                 reviewLabel={!routed && contact === null && unsignedOnly ? t("pay.toAddress.reviewPsbt") : t("pay.form.review")}
                 problem={footer.problem}
@@ -1405,7 +1481,7 @@ export function Pay({
                 total={footer.total}
                 entered={!routed && !shieldedActive && !balance.active && spec ? [spec.recipient, ...spec.more].reduce((sum, r) => sum + r.amount, 0) : null}
                 shown={shown}
-                ready={footer.ready}
+                ready={footer.ready && !earlier.holds && !lookingAgain}
                 incomplete={footer.incomplete}
                 reviewRef={reviewButton}
               />
@@ -1426,11 +1502,13 @@ export function Pay({
       {routeConfirm && (
         <RouteConfirmSheet
           tip={routeConfirm.tip}
+          acceptEarlier={routeConfirm.acceptEarlier}
           onLeave={() => finished(routePaid.current)}
           quote={routeConfirm.quote}
           wallet={routeConfirm.wallet}
           walletId={walletId}
           network={network}
+          onReviewAgain={backToReview}
           onClose={(started) => {
             const routedWallet = routeConfirm.wallet;
             const paidWithCoins = routeConfirm.quote.source === "core" && routeConfirm.quote.coins !== null;
@@ -1454,7 +1532,7 @@ export function Pay({
           }}
         />
       )}
-      <ShieldedSheet flow={shieldedFlow} walletId={walletId} network={network} status={shielded.status} onSentDone={() => finished(found !== null && shieldedSentUser.current === found.identity ? found : null)} />
+      <ShieldedSheet flow={shieldedFlow} walletId={walletId} network={network} status={shielded.status} onReviewAgain={backToReview} onSentDone={() => finished(found !== null && shieldedSentUser.current === found.identity ? found : null)} />
       {picking && (
         <AddressBookPicker walletId={walletId} network={network} purpose="send" onChoose={(address, name) => {
           chooseSaved(address, name);
@@ -1536,8 +1614,14 @@ export function Pay({
             setAskingSwap(false);
             continueInDex();
           }}
-          onClose={() => setAskingSwap(false)}
+          onClose={() => {
+            setAskingSwap(false);
+            setScanReview(false);
+          }}
         />
+      )}
+      {warned && warningStands && (
+        <EarlierWarning warns={earlier.warns} tip={tip} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

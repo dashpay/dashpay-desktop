@@ -260,6 +260,10 @@ export const LOCKED_COMMANDS: ReadonlySet<string> = new Set<keyof IpcBackend>([
   "lastLockReport",
   "leases",
   "dispatchStatus",
+  // A restore's answer about its download, given or taken back around a lock: it holds or starts the sync only.
+  "syncWait",
+  "answerWifi",
+  "wifiImportEnded",
   "checkMnemonic",
   "recoverWithMnemonic",
   // A phone lost the key: an empty vault takes the place of one nothing opens. Returns no secret.
@@ -318,13 +322,6 @@ export function guardWhileLocked<B extends Backend>(backend: B): B {
       };
     },
   });
-}
-
-/** Starts sync past the gate: a reset under way puts sync back even if the wallet locked after it
- * stopped it. */
-export function startSpvPastLock(backend: Pick<Backend, "startSpv">): Promise<null> {
-  const unguarded = (backend as unknown as Record<symbol, Pick<Backend, "startSpv"> | undefined>)[UNGUARDED] ?? backend;
-  return unguarded.startSpv();
 }
 
 /** The ids of the wallets this network holds, also while locked (a tapped notification, which

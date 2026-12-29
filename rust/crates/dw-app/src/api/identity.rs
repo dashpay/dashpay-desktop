@@ -45,7 +45,7 @@ use self::registration::{
 };
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
 use self::shielded::{
-    FundAmount, MixedShieldQuote, MovePurposeName, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, StuckShieldFunding,
@@ -800,7 +800,7 @@ commands! {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
-    /// The moves from Shielded made for the gift card order `order` of
+    /// The moves from Shielded made for the payment `order` of
     /// `provider`, the oldest first: a restart in the middle of one goes on
     /// with it.
     #[facade("DashPay::purchase_moves")]
@@ -918,6 +918,7 @@ commands! {
         "NetworkSession::route_views",
         "NetworkSession::route_begin",
         "NetworkSession::route_note_step1",
+        "Vault::grant_was_asked",
         "DashPay::move_to_core",
         "DashPay::unshield_to_core"
     )]
@@ -1270,6 +1271,13 @@ commands! {
         Ok(dashpay.shielded_receive_address().await?.into())
     }
 
+    /// Another address of the same Shielded balance, for Receive's New address.
+    #[facade("DashPay::shielded_new_address")]
+    fn shielded_new_address(state, wallet_id: String) -> ShieldedAddress {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.shielded_new_address().await?.into())
+    }
+
     /// What moving `amount` of the Core balance into the pool costs and
     /// buys.
     #[facade("DashPay::shield_quote")]
@@ -1296,7 +1304,8 @@ commands! {
     /// Pays the Shielded address `to` from the Dash wallet under `grant`,
     /// with `coins` from those coins alone, as quoted. `payee`: the username
     /// whose published address `to` is; the pending payment and its history
-    /// name them.
+    /// name them. `acceptEarlier`: the `warn` payments of `earlierPayments`
+    /// the user was warned of.
     #[facade("DashPay::shield_payment")]
     fn shield_payment(
         state,
@@ -1306,11 +1315,43 @@ commands! {
         grant: String,
         coins: Option<Vec<OutPoint>>,
         payee: Option<ShieldPayee>,
+        accept_earlier: Vec<String>,
     ) -> ShieldOutcome {
         let coins = coins.as_deref().map(OutPoint::to_core_all).transpose()?;
         let dashpay = state.dashpay(&wallet_id).await?;
         let payee = payee.map(Into::into);
-        Ok(dashpay.shield_payment(to, amount_duffs, grant, coins, payee).await?.into())
+        Ok(dashpay.shield_payment(to, amount_duffs, grant, coins, payee, accept_earlier).await?.into())
+    }
+
+    /// The earlier payments of the Dash wallet to the person at the Shielded
+    /// address `to` (`payee`: the username it belongs to) that stand between
+    /// them and a new payment, oldest first; empty where none does. For one
+    /// whose result is not known it asks Platform and scans, 30 seconds at
+    /// most.
+    #[facade("DashPay::earlier_payments")]
+    fn earlier_payments(
+        state,
+        wallet_id: String,
+        to: String,
+        payee: Option<ShieldPayee>,
+    ) -> Vec<EarlierPayment> {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let found = dashpay.earlier_payments(to, payee.map(Into::into)).await?;
+        Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// Keeps whether the user says that the payment by lock `txid` arrived,
+    /// once it is proved used with no sign of its arrival. Sends and settles
+    /// nothing; a later answer corrects it.
+    #[facade("DashPay::answer_earlier_payment")]
+    fn answer_earlier_payment(
+        state,
+        wallet_id: String,
+        txid: String,
+        arrived: bool,
+    ) -> PaymentArrival {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.answer_earlier_payment(txid, arrived).await?.into())
     }
 
     /// Core → Shielded: moves `amount` of the Core balance into the pool
@@ -1374,7 +1415,8 @@ commands! {
     }
 
     /// Shielded → Shielded: sends `credits` to `to` under `grant`. `tip`: the
-    /// username whose published address `to` is.
+    /// username whose published address `to` is. `acceptEarlier` as for
+    /// `shieldPayment`.
     #[facade("DashPay::shielded_send")]
     fn shielded_send(
         state,
@@ -1385,11 +1427,12 @@ commands! {
         grant: String,
         confirm_unrecorded: bool,
         tip: Option<ShieldPayee>,
+        accept_earlier: Vec<String>,
     ) -> ShieldedSpendOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&credits)?;
         Ok(dashpay
-            .shielded_send(to, credits, memo, grant, dw_engine::platform::ShieldedSendOptions { confirm_unrecorded, tip: tip.map(Into::into), invoice: None })
+            .shielded_send(to, credits, memo, grant, dw_engine::platform::ShieldedSendOptions { confirm_unrecorded, tip: tip.map(Into::into), invoice: None, accept_earlier })
             .await?
             .into())
     }
@@ -1498,7 +1541,7 @@ commands! {
 
     /// Shielded → the wallet's own Dash wallet or Platform address: moves
     /// `credits` as quoted, in one or more transitions, under `grant`.
-    /// `purchase`: the gift card payment a move to the Dash wallet is for.
+    /// `purchase`: the payment a move to the Dash wallet is for.
     /// `purpose` of any other: what is not said is a payment, refused while
     /// the sync is not running (`platform.sync_not_ready`) before `grant` is
     /// used, as a gift card's is.
@@ -1550,7 +1593,7 @@ commands! {
         Ok(dashpay.shielded_move_dismiss(id).await?.into())
     }
 
-    /// Gives up the rest of the moves made for a gift card order that were
+    /// Gives up the rest of the moves made for a payment that were
     /// cut off part way, before a payment of the order moves it itself.
     #[facade("DashPay::stop_purchase_moves")]
     fn stop_purchase_moves(state, wallet_id: String, provider: String, order: String) -> () {

@@ -647,13 +647,24 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
         )
       }
       keepScreen()
-      invoke.resolve()
+      invoke.resolve(screenKept())
     }
   }
 
+  private var kept = false
+  private var keptChange = 0L
+
+  private fun screenKept() = JSObject().put("on", kept).put("change", keptChange)
+
   private fun keepScreen() {
     val saving = ContextCompat.getSystemService(activity, PowerManager::class.java)?.isPowerSaveMode == true
-    if (bright || (awake && !saving)) {
+    val keeps = awake && !saving
+    if (keeps != kept) {
+      kept = keeps
+      keptChange += 1
+      trigger("screenKept", screenKept())
+    }
+    if (bright || keeps) {
       activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     } else {
       activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -664,7 +675,8 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun metered(invoke: Invoke) {
     val network = ContextCompat.getSystemService(activity, ConnectivityManager::class.java)
-    invoke.resolve(JSObject().put("metered", network?.activeNetwork == null || network.isActiveNetworkMetered))
+    val none = network?.activeNetwork == null
+    invoke.resolve(JSObject().put("metered", none || network?.isActiveNetworkMetered != false).put("none", none))
   }
 
   /**

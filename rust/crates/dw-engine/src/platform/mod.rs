@@ -107,6 +107,7 @@ pub(crate) mod registration_platform;
 mod registration_rows;
 mod registration_shielded;
 pub(crate) use registration_shielded::preserve_consumed_proofs;
+mod earlier_payment;
 #[cfg(test)]
 mod own_unlock_tests;
 #[cfg(test)]
@@ -224,7 +225,7 @@ pub use names::{
 };
 pub use notifications::{DashPayEvent, EventKind, EventPage, MAX_NEWS};
 pub use old_identity::OldIdentityCheck;
-pub use payment_sync::{MoveFor, MovePurpose, PaymentSync};
+pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, Waiting};
 pub use payments::{
     ActivityDirection, ActivityFilter, ActivityItem, ActivityPage, ContactPayOutcome,
     ContactPayQuote, Counterparty, LockResolution, PaymentLock, PaymentSource, PayoutState,
@@ -248,13 +249,14 @@ pub use registration::{
     ShieldedReadiness,
 };
 pub use shielded::{
-    HeldSpend, MixedShieldQuote, PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome,
-    ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount, ShieldedActivity,
-    ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress, ShieldedDirection,
-    ShieldedInvoice, ShieldedPendingReason, ShieldedRefusal, ShieldedScanProgress,
-    ShieldedSendOptions, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState,
-    ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait, StuckShieldFunding,
-    UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
+    EarlierPayment, EarlierState, HeldSpend, MixedShieldQuote, PaymentAnswer, PaymentArrival,
+    PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome, ShieldPayee, ShieldQuote,
+    ShieldRepairCost, ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind,
+    ShieldedActivityStatus, ShieldedAddress, ShieldedDirection, ShieldedInvoice,
+    ShieldedPendingReason, ShieldedRefusal, ShieldedScanProgress, ShieldedSendOptions,
+    ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus,
+    ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait, StuckShieldFunding, UnrecordedSpend,
+    UnresolvedSpend, UnshieldToPlatformOutcome,
 };
 pub use shielded_move::{
     MAX_TRANSITIONS, MAX_TRANSITIONS_OWN_KEY, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveState,
@@ -266,8 +268,8 @@ pub use signers::{
     VaultScanKey,
 };
 pub use startup::{
-    AddressSync, DashPayStatus, DashPaySyncStatus, NoIdentityReason, ProtocolCompatibility,
-    QuorumSource, StartupStatus, SyncLoop, SyncLoopStatus, SyncPassReport,
+    AddressSync, DashPayStatus, DashPaySyncStatus, NoIdentityReason, OpenContest,
+    ProtocolCompatibility, QuorumSource, StartupStatus, SyncLoop, SyncLoopStatus, SyncPassReport,
 };
 pub use startup_status::{DashPayStartup, PlatformCadence, SpvState};
 pub use status::PlatformStatus;

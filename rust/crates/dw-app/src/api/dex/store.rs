@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dw_engine::{NetworkSession, WalletId};
 
 use super::{DexOrder, fail};
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode, VaultCode};
 
 const ORDER_PREFIX: &str = "dex.order.";
 const ORDER_PURPOSE: &str = "dex.order";
@@ -18,11 +18,41 @@ fn storage_error() -> AppError {
 /// An order that was not saved, for the log: what asked says only that a quote
 /// or a swap failed. A vault that is locked, or open for mixing only, is no fault.
 fn not_saved(e: AppError) -> AppError {
-    let code = e.code_str();
-    if !code.ends_with("locked") && code != "vault.mixing_only" {
+    if !matches!(
+        e.code,
+        ErrorCode::Vault(VaultCode::Locked | VaultCode::MixingOnly)
+    ) {
         crate::ipc::log_failure("dex_order_save", &e);
     }
     storage_error()
+}
+
+#[cfg(test)]
+#[test]
+fn only_non_vault_lock_errors_are_logged() {
+    use crate::error::{CreditsCode, NameCode, SignerCode};
+    use crate::log_line::tests::kept;
+
+    for code in [VaultCode::Locked, VaultCode::MixingOnly] {
+        let error = AppError::new(code, "expected lock");
+        let lines = kept(|| assert_eq!(not_saved(error), storage_error()));
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    let codes: [ErrorCode; 3] = [
+        NameCode::Locked.into(),
+        CreditsCode::CoinsLocked.into(),
+        SignerCode::Locked.into(),
+    ];
+    for code in codes {
+        let error = AppError::new(code, "diagnostic detail");
+        let lines = kept(|| assert_eq!(not_saved(error.clone()), storage_error()));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("dex_order_save") && lines[0].contains(error.code_str()),
+            "{lines:?}"
+        );
+    }
 }
 
 #[derive(Clone)]

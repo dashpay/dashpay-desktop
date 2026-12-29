@@ -62,10 +62,12 @@ pub mod masternode_keys;
 pub mod masternodes;
 #[cfg(test)]
 mod mempool_sync_tests;
+mod mined_records;
 mod multiwallet;
 mod network;
 pub mod network_choice;
 mod network_folders;
+mod off_chain;
 pub mod platform;
 mod pump;
 #[cfg(test)]
@@ -79,8 +81,12 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod scanned_before;
+mod scanned_block;
 pub(crate) mod send;
 mod session;
+mod spv_watch;
+mod standstill;
 #[cfg(test)]
 mod startup_list_tests;
 mod status_recheck;
@@ -123,7 +129,7 @@ pub use coinjoin::CoinJoinFailure;
 pub use coins::{CoinFence, CoinFilter, CoinInfo, DUST_PROTECTION_MAX};
 pub use compat::{
     CompatFailure, CoreExportFormat, CoreMnemonicCompatibility, ExportReport, ExportWarning,
-    ImportReport, KeyMaterial, WalletFileKind, inspect_wallet_file,
+    ImportReport, KeyMaterial, P2pkOmission, WalletFileKind, inspect_wallet_file,
 };
 pub use dw_appdb::{BookPurpose, NoteImport, TaxCategory, TxNoteRow};
 pub use dw_hw::{

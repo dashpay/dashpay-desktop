@@ -84,6 +84,11 @@ pub enum VaultError {
     /// Reading or writing the vault file failed.
     #[error("vault storage: {0}")]
     Storage(String),
+    /// A change of the passphrase, or the first one, failed, and the vault file
+    /// may have changed all the same: after a restart either the old or the new
+    /// way opens it. Nothing that opens it may be deleted.
+    #[error("the vault may have changed although it was not confirmed: {0}")]
+    ChangeUnclear(String),
     /// The call needs a feature that is not built yet.
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),
@@ -121,6 +126,7 @@ impl VaultError {
             Self::Corrupt(_) => "vault.corrupt",
             Self::InvalidArgument(_) => "invalid_argument",
             Self::Storage(_) => "storage",
+            Self::ChangeUnclear(_) => "vault.change_unclear",
             Self::NotImplemented(_) => "not_implemented",
             Self::Internal(_) => "internal",
         }

@@ -3,7 +3,7 @@ import type { ShellCommand } from "../src/api/generated/types";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
-// Settings ▸ Backups ▸ Import keys takes an HD seed or an extended private key: like the
+// Settings ▸ Backups ▸ Import keys takes an HD seed: like the
 // recovery-phrase flows (onboarding.spec.ts, D27), the field is not on the page until the shell
 // has answered that the window is kept out of screen captures.
 

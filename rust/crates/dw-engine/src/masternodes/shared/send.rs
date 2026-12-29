@@ -479,6 +479,7 @@ impl NetworkSession {
         row: &dw_appdb::SharedSessionRow,
         fence: CoinFence,
     ) -> Result<(), MasternodesError> {
+        self.refuse_until_taken_back(wallet)?;
         let chain = self.shared_chain(wallet).await?;
         let facts = self.coin_facts(wallet, row, &chain).await?;
         let (coins, fee) = match facts.test(chain.history()) {

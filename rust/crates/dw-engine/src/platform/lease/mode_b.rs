@@ -300,6 +300,22 @@ pub(crate) struct SignedLock {
     pub(crate) inputs: Vec<OutPoint>,
     /// Its `signed_lock` row landed (or was loaded).
     pub(crate) durable: bool,
+    /// Its place among the wallets' signed locks: a later one's is higher.
+    pub(crate) seq: u64,
+    /// When it was signed (UNIX seconds).
+    pub(crate) at: u64,
+}
+
+/// A payment of the Dash wallet to a Shielded address: its funding step and
+/// the lock that step signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShieldPaymentLock {
+    pub(crate) step: String,
+    pub(crate) txid: Txid,
+    /// [`SignedLock::seq`].
+    pub(crate) seq: u64,
+    /// [`SignedLock::at`].
+    pub(crate) at: u64,
 }
 
 /// One of Repair's self-spends of a funding step, standing against its
@@ -1563,12 +1579,35 @@ impl LeaseTable {
         })
     }
 
+    /// The wallet's payments to Shielded addresses, oldest first; none until
+    /// the journal is read.
+    pub(crate) fn shield_payments(&self, wallet: WalletId) -> Vec<ShieldPaymentLock> {
+        self.with_j(|inner, _| inner.fence.shield_payments(wallet))
+    }
+
     pub(crate) fn shield_payment_txids(&self, wallet: WalletId) -> Option<HashSet<Txid>> {
         self.with_j(|inner, _| {
             (inner.fence.journal == JournalState::Ready).then(|| {
                 inner
                     .fence
                     .signed_lock_txids_where(&wallet, |step| step.starts_with("shield/pay-"))
+            })
+        })
+    }
+
+    /// The order in which the wallet's payments to Shielded addresses were
+    /// signed, by their locks: a later one's number is higher. `None` until
+    /// the dispatch journal is read.
+    pub(crate) fn shield_payment_order(&self, wallet: WalletId) -> Option<HashMap<Txid, u64>> {
+        self.with_j(|inner, _| {
+            let order = |p: ShieldPaymentLock| (p.txid, p.seq);
+            (inner.fence.journal == JournalState::Ready).then(|| {
+                inner
+                    .fence
+                    .shield_payments(wallet)
+                    .into_iter()
+                    .map(order)
+                    .collect()
             })
         })
     }
@@ -2449,6 +2488,10 @@ impl Resumer for SessionTracked {
             Ok(None) => return Resumed::Suppressed,
             Err(_) => return Resumed::NotRun,
         };
+        if let Err(e) = session.recall(&w, txid).await {
+            tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
+            return Resumed::NotRun;
+        }
         drop(session);
         match await_asset_lock_resume(gate, async move {
             w.asset_locks().resume_asset_lock(&out_point, None).await
@@ -2490,6 +2533,7 @@ impl NetworkSession {
         else {
             return Ok(None);
         };
+        self.recall(&wallet, outpoint.txid).await?;
         await_asset_lock_resume(gate, async move {
             wallet
                 .asset_locks()

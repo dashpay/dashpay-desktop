@@ -4898,7 +4898,7 @@ pub(crate) async fn move_to_core(
     (amount, (to, purpose), exit_of): (WithdrawAmount, (&str, super::MovePurpose), Option<&str>),
     grant: &str,
 ) -> Result<MoveToCoreOutcome, CreditsError> {
-    session.check_move(purpose)?;
+    session.check_move(wallet_id, purpose).await?;
     held_exit_open_for(
         session,
         session.vault.network(),
@@ -5479,9 +5479,10 @@ pub(crate) async fn run(
         .collect::<Result<_, _>>()?;
     // Held until the grant is redeemed: no stop of the sync comes between.
     let admitted = match target {
-        Target::Core(_, purpose) => session.admit_move(purpose)?,
+        Target::Core(_, purpose) => session.admit_move(wallet_id, purpose).await?,
         _ => None,
     };
+    let redeems = matches!(authority, NameAuthority::Grant(_));
     let lease = match authority {
         NameAuthority::Lease(lease) => lease,
         NameAuthority::Grant(grant) => session
@@ -5489,7 +5490,7 @@ pub(crate) async fn run(
             .await
             .map_err(PlatformError::from)?,
     };
-    drop(admitted);
+    let scanned = admitted.map(|(scanned, _)| scanned);
     let label = match target {
         Target::Core(..) => "move_to_core",
         Target::Platform(..) => "platform_send",
@@ -5528,6 +5529,33 @@ pub(crate) async fn run(
         permit.finish(false);
         if let Some(leg) = contact.as_deref_mut() {
             leg.unrecorded(&record).await;
+        }
+        return Err(e.into());
+    }
+    // A rescan that began since the move was let go: nothing is signed, and the
+    // record goes again.
+    if let Some(scanned) = scanned
+        && let Err(e) = session.still_scanned(wallet_id, scanned).await
+    {
+        drop(signer);
+        permit.finish(false);
+        let gone = vec![(format!("{MOVE_PREFIX}{}", record.id), None)];
+        if let Err(e) = commit_outcome(&store, gone).await {
+            tracing::warn!(id = %record.id, "removing a move that was not signed: {e}");
+            // Kept as any move that ended unsigned: failed, holding nothing.
+            record.state = PlatformActivityState::Failed;
+            record.can_land = false;
+            let kept = async { commit_outcome(&store, vec![move_write(&record)?]).await };
+            if let Err(e) = kept.await {
+                tracing::error!(id = %record.id, "a move that was not signed stays pending: {e}");
+            }
+        }
+        session
+            .hub
+            .pump
+            .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
+        if redeems {
+            session.give_back_unused(&lease, grant);
         }
         return Err(e.into());
     }

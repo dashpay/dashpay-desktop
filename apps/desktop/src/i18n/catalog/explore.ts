@@ -15,7 +15,7 @@ export const explore = {
   /** Who Spend & buy contacts and what each one learns, a line per service; the same on every platform. */
   privacy: {
     list: "Store list: Google Firebase. Logos: Google, CTX and PiggyCards. Each sees your IP address.",
-    giftCards: "Gift cards: the companies turned on (CTX, PiggyCards, Bitrefill, CardsRelay); Settings turns each off. Each one contacted sees your IP address; Bitrefill also sees your country.",
+    giftCards: "Gift cards: the companies turned on (CTX, PiggyCards, Bitrefill, CardsRelay); Settings turns each off. Each one contacted sees your IP address; Bitrefill and CardsRelay also see your country.",
     swap: "Swap prices: NEAR Intents and Maya Protocol see your IP address.",
     map: "Map: OpenFreeMap sees your IP address and the area shown, which is near you if you use your location.",
     searches: "Your searches stay on this device.",

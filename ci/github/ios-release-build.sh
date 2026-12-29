@@ -14,7 +14,8 @@
 # a revision listed in SWIFT_PINS (ci/github/ios-swift-seed.sh), or the build fails before anything is staged.
 # Needs macOS with Xcode (DEVELOPER_DIR or xcode-select), rustup with rust/rust-toolchain.toml's toolchain and the
 # aarch64-apple-ios target, node and pnpm with apps/desktop's packages installed, and the pinned-sources protoc.
-# Signing for TestFlight or the App Store is not here: see "Signed iOS builds (later)" in MOBILE-CANDIDATES.md.
+# With IOS_ARCHIVE_OUT=FILE it also writes the unsigned .xcarchive there as a tar, for the sign job of
+# ios-testflight.yml. Signing is not here: see "TestFlight" in MOBILE-CANDIDATES.md.
 set -euo pipefail
 
 out=${1:?usage: $0 OUT_DIR VERSION}
@@ -86,6 +87,12 @@ if [[ -e "$app/_CodeSignature" ]] || grep -q '^Authority=' <<<"$sig"; then
   exit 1
 fi
 echo "ios-release-build: $id $short ($code), $exe for $archs, unsigned" >&2
+
+if [[ -n "${IOS_ARCHIVE_OUT:-}" ]]; then
+  plutil -replace ApplicationProperties.CFBundleShortVersionString -string "$short" "$work/DashPay.xcarchive/Info.plist"
+  plutil -replace ApplicationProperties.CFBundleVersion -string "$code" "$work/DashPay.xcarchive/Info.plist"
+  tar -C "$work" -cf "$IOS_ARCHIVE_OUT" DashPay.xcarchive
+fi
 
 mkdir -p "$work/ipa/Payload" "$out"
 cp -R "$app" "$work/ipa/Payload/"

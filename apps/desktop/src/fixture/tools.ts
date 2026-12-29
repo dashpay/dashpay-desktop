@@ -4,7 +4,7 @@
 // address book, message signing, PSBTs, coin locks, and files from the OS dialog (dw-app's
 // `api/files.rs`, D20). The texts and codes are the engine's (dw-console, dw-message, dw-app).
 
-import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, Utxo, VerifyMessageResult } from "../api/generated/types";
+import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, SyncWait, Utxo, VerifyMessageResult } from "../api/generated/types";
 import type { AppError, AppEvent } from "../api/generated/commands";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
@@ -60,6 +60,8 @@ export interface ToolsWorld {
   rescanStep: number;
   /** How often `reset_chain_data` ran. */
   resets: number;
+  /** A phone's sync waits for Wi-Fi: the number of its last change, and how it waits. */
+  wait?: SyncWait;
   /** What `history_gap` answers; a reset clears it. */
   historyGap: WalletHistoryGap | null;
   /** A signed mixing round still holds its inputs: `reset_chain_data` is refused. */
@@ -414,6 +416,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     const auth = grant(world, grantId, walletId, ["payment"]);
     if (!auth || auth.pays !== paymentTerms(world, walletId, { kind: "psbt", psbt })) throw fail("send.grant_invalid", "grant invalid");
     useGrant(world, grantId);
+    if (world.send.catchingUp) throw fail("rescan_in_progress", "a rescan is in progress");
     if (device && analysis.signability !== "trezor") throw fail("hardware", "wrong account", { kind: "hardware", reason: "mismatch" });
     if (!device && (analysis.signability === "watchOnly" || analysis.signability === "trezor")) throw fail("psbt.watch_only", "the wallet holds no private keys");
     if (analysis.total === null) throw fail("psbt.fee_unknown", "fee unknown");
@@ -423,6 +426,18 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     const signed = B64(atob(psbt) + "/signed");
     world.tools.psbts[signed] = { ...payment, signedInputs: payment.inputs };
     return signed;
+  }
+
+  /** The connection still charges, as the fixture's phone is asked about it only then. */
+  function setWait(ctx: Parameters<typeof syncChanged>[0], waits: boolean): number {
+    const { tools } = ctx.world;
+    const number = (tools.wait?.number ?? 0) + 1;
+    tools.wait = { number, waits, paused: false, waitsLater: false };
+    ctx.world.sync = { ...ctx.world.sync, running: !waits, connectedPeers: waits ? 0 : tools.peers.length };
+    syncChanged(ctx);
+    ctx.emit({ kind: "spvStateChanged", network: ctx.world.launch.network.dirName, running: !waits });
+    ctx.emitShell?.({ kind: "syncWait" });
+    return number;
   }
 
   return {
@@ -451,28 +466,43 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       syncChanged(ctx);
       return null;
     },
+    sync_wait: (_, { world }) => world.tools.wait ?? { number: 0, waits: false, paused: false, waitsLater: false },
+    answer_wifi: ({ answer }, ctx) => setWait(ctx, answer === "wait"),
+    wifi_import_ended: ({ answer, failed }, ctx) => {
+      if (failed && ctx.world.tools.wait?.number === answer) setWait(ctx, false);
+      return null;
+    },
     start_spv: (_, ctx) => {
+      // The phone's connection still charges: the wait goes on.
+      if (ctx.world.tools.wait?.waits) return null;
       ctx.world.sync = { ...ctx.world.sync, running: true, connectedPeers: ctx.world.tools.peers.length };
       syncChanged(ctx);
       return null;
     },
-    reset_chain_data: (_, { world }) => {
-      if (world.sync.running) throw fail("spv_running", "SPV is running");
+    reset_chain_data: ({ answer }, ctx) => {
+      const { world } = ctx;
       if (world.wallets.some((w) => mixerBusy(world, w.summary.walletId)))
         throw fail("app.network_busy", "mixing", { kind: "networkBusy", flows: [], stalled: false, mixing: true, broadcast: false, draining: false });
       if (world.tools.inputsHeld) throw fail("coinjoin.inputs_held", "a signed mixing round still holds its inputs");
       world.tools.resets += 1;
       world.tools.historyGap = null;
+      if (world.sync.stuck) {
+        world.sync = { ...world.sync, stuck: false, secondsSinceProgress: 0 };
+        syncChanged(ctx);
+      }
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     history_gap: (_, { world }) => world.tools.historyGap,
-    rescan: ({ from }, { world }) => {
+    rescan: ({ from, answer }, ctx) => {
+      const { world } = ctx;
       if (!world.sync.running) throw fail("spv_not_running", "SPV is not running");
       if (world.tools.rescan) throw fail("rescan_in_progress", "a rescan is running");
       const tip = world.sync.tipHeight ?? TIP;
       const height = from.kind === "genesis" ? 0 : from.kind === "height" ? from.height : Math.min(...world.wallets.map((w) => w.summary.birthHeight ?? 0));
       if (height > tip) throw fail("height_out_of_range", "height above the tip");
       startRescan(world, height);
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     // Each poll moves the rescan on by `rescanStep`; it ends at the tip.
@@ -488,13 +518,15 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       world.tools.rescan = null;
       return running;
     },
-    set_birth_height: ({ walletId, height }, { world }) => {
+    set_birth_height: ({ walletId, height, answer }, ctx) => {
+      const { world } = ctx;
       const w = wallet(world, walletId);
       if (height > (world.sync.tipHeight ?? TIP)) throw fail("height_out_of_range", "height above the tip");
       const lower = height < (w.summary.birthHeight ?? Infinity);
       w.summary = { ...w.summary, birthHeight: height };
       // IOS-113: a lower height schedules a rescan from it.
       if (lower && world.sync.running && !world.tools.rescan) startRescan(world, height);
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     // Counts the unconfirmed coins that are not InstantSend-locked; they stay listed (not modelled).

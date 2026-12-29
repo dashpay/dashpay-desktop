@@ -5,6 +5,7 @@
 // (`closable` false) gives both ways and never closes. The backdrop lightens with the drag.
 
 import { useEffect, useRef, type RefObject } from "react";
+import { holdPinKeys } from "./sheetArrival";
 
 export const DISMISS_FRACTION = 0.3;
 /** A release faster than this (px/ms, downward) closes the sheet once it has moved `FLICK_MIN_PX`. */
@@ -122,6 +123,7 @@ export function useSheetDrag(
         if (y > 0) scrim.style.setProperty("--sheet-shown", String(shown));
         else scrim.style.removeProperty("--sheet-shown");
       }
+      if (y === 0 && ms) holdPinKeys(sheet);
     };
     // The sheet's own height controls when a drag is a dismissal. A sheet mounted in a page
     // must travel the viewport height on exit, even when its loading or error content is short.

@@ -504,6 +504,13 @@ impl NetworkSession {
                 .as_ref()
                 .is_none_or(|list| list.contains(&id));
             let startup = this.startup_list_after_removal(&live, id);
+            for next in startup.iter().flatten() {
+                if live.store.is_unloaded(&next.0)
+                    && let Err(error) = this.mark_closed(*next).await
+                {
+                    tracing::warn!(wallet_id = %next, %error, "the next start opens it without a look back over its last blocks");
+                }
+            }
             let stored = startup.clone();
             #[cfg(test)]
             let pause = crate::coins::held_appdb_job();
@@ -550,6 +557,7 @@ impl NetworkSession {
             // delete left, or is refused (`AppDb::readmit_wallet`).
             live.tap.forget(&id);
             live.replay.forget(id).await;
+            (live.store.forks.followed).set_not_taken_back(id, false);
             deleted??;
             this.sink.emit(EngineEvent::WalletRemoved {
                 network: this.network.clone(),

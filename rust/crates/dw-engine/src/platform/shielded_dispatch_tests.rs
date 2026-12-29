@@ -921,6 +921,33 @@ fn a_refused_shielded_payment_leaves_its_invoice_payable() {
     assert_eq!((h.artifact(2), h.paid()), (None, None));
 }
 
+/// The hook asks for a rescan last of all, for the withdrawal a payment waits
+/// for alone: one that began since the move was let go refuses it unsent, and
+/// says why.
+#[test]
+fn the_hook_refuses_a_payments_withdrawal_once_a_rescan_began() {
+    use super::super::PaymentSync;
+    use super::super::payment_sync::MoveSlot;
+    let h = Hooked::new();
+    let (s, wallet) = (&h.f.session, h.f.wallet);
+    let withdrawal = |n: u8| h.staged_as(n, &[u64::from(n)], ShieldedDispatchKind::Withdraw);
+    let scanned = NetworkSession::SCANNED;
+    s.rescan_in_tests(wallet, PaymentSync::Ready);
+    let slot = MoveSlot::set(s, wallet, scanned);
+    assert_eq!(h.dispatch(withdrawal(1)), Ok(()));
+    assert_eq!(slot.refused(), None);
+    s.scan_height_in_tests(wallet, scanned - 600);
+    assert!(h.dispatch(withdrawal(2)).is_err());
+    assert_eq!(slot.refused(), Some(PaymentSync::Rescanning));
+    // Asked after the artifact was written: it stands as not executed, and no pass
+    // sends it.
+    assert_eq!(h.artifact(2).unwrap().status, ArtifactStatus::NotExecuted);
+    assert!(h.admit(0, 2, h.st_hash(2)).is_err());
+    drop(slot);
+
+    assert_eq!(h.dispatch(withdrawal(3)), Ok(()), "the user's own");
+}
+
 /// A binding whose transition this journal does not know (a wallet restored
 /// on another computer) counts as paid.
 #[test]
@@ -5282,6 +5309,7 @@ fn a_collected_tip_is_a_receipt_in_main_history() {
                 confirm_unrecorded: true,
                 tip: Some(super::username_payee()),
                 invoice: None,
+                accept_earlier: Vec::new(),
             },
         )
         .await;
@@ -5453,7 +5481,7 @@ fn a_tip_accounts_hold_and_rows_read_as_account_0s() {
 /// #2688: a move to the Dash wallet made for a gift card payment.
 mod purchase_links {
     use super::super::super::incoming::{
-        PurchaseIntent, PurchaseMove, PurchaseSlot, note_purchase,
+        PurchaseIntent, PurchaseMove, PurchaseSlot, named_by_records, note_purchase,
     };
     use super::*;
     use crate::kill9;
@@ -5523,16 +5551,26 @@ mod purchase_links {
     /// is enough.
     #[test]
     fn a_killed_app_finds_the_move_of_an_order_and_of_no_other() {
+        let before = crate::coins::now_secs();
         let (dir, folder) = kill9::killed_at(CHILD, ROW, "sent");
+        let made_in = before..=crate::coins::now_secs();
         let (engine, session) = kill9::engine_at(&dir.path().join(folder), PASS, false);
         let wallet = session.wallet_infos().unwrap()[0].wallet_id;
         let read = |provider, order| moves_of(&engine, &session, wallet, provider, order);
-        let made = PurchaseMove {
+        let [made] = &read("piggy", "7")[..] else {
+            panic!("one move")
+        };
+        let want = PurchaseMove {
+            id: hex::encode([1; 32]),
+            address: core_address(1).to_string(),
+            at: made.at,
             duffs: PAYMENT,
             brings: NOTE / 1000 - 190,
             arriving: true,
+            maybe_paid: false,
         };
-        assert_eq!(read("piggy", "7"), [made]);
+        assert_eq!(*made, want);
+        assert!(made_in.contains(&made.at), "{} not in {made_in:?}", made.at);
         assert!(read("ctx", "7").is_empty(), "another seller's");
         assert!(read("piggy", "8").is_empty(), "of the same amount");
         let scope = dw_appdb::local_scope(&wallet.to_string());
@@ -5543,6 +5581,106 @@ mod purchase_links {
             .unwrap();
         assert_eq!(links.len(), 1, "a plain withdrawal has no link");
         assert!(!links[0].1.contains("piggy"), "{}", links[0].1);
+    }
+
+    /// A kept row that names no address is no row: the move is followed by its
+    /// link, and with that damaged too it stops its payment.
+    #[test]
+    fn a_damaged_row_gives_way_to_the_link() {
+        use platform_wallet::wallet::shielded::{
+            ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+        };
+        let h = Hooked::new();
+        assert_eq!(h.withdraw_for(1, Some(purchase("piggy", "7"))), Ok(()));
+        let row = |counterparty: Vec<u8>| {
+            let row = ShieldedActivityEntry {
+                id: [1; 32],
+                kind: ShieldedActivityKind::Withdrawal,
+                direction: ShieldedDirection::Out,
+                amount: NOTE,
+                fee: Some(1),
+                counterparty: Some(counterparty),
+                memo: None,
+                block_height: None,
+                status: ShieldedActivityStatus::Confirmed,
+                created_at_ms: crate::events::unix_now() * 1_000,
+                min_note_position: None,
+                note_cmxs: Vec::new(),
+                spent_nullifiers: vec![[1; 32]],
+            };
+            let (session, wallet) = (&h.f.session, h.f.wallet);
+            let appdb = &session.live().unwrap().appdb;
+            crate::platform::shielded_kept::write(appdb, session.vault(), wallet, &[row]).unwrap();
+        };
+        let dashpay = h.f.session.dashpay(h.f.wallet);
+        let read = || (h.f.engine).block_on(dashpay.purchase_moves("piggy".into(), "7".into()));
+        let address =
+            |read: Vec<PurchaseMove>| read.into_iter().map(|m| m.address).collect::<Vec<_>>();
+        let to = core_address(1);
+        row(to.script_pubkey().to_bytes());
+        assert_eq!(address(read().unwrap()), [to.to_string()]);
+        row(vec![0x6a]);
+        assert_eq!(address(read().unwrap()), [to.to_string()], "by its link");
+
+        let path = h.f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let script = hex::encode(to.script_pubkey().as_bytes());
+        let sql = format!(
+            "UPDATE settings_kv SET value = replace(value, '{script}', '6a') \
+             WHERE key LIKE 'shielded-purchase:%'"
+        );
+        assert_eq!(db.execute(&sql, []).unwrap(), 1);
+        let refused = read().unwrap_err();
+        assert!(refused.to_string().contains("unreadable"), "{refused}");
+        row(to.script_pubkey().to_bytes());
+        assert_eq!(address(read().unwrap()), [to.to_string()], "by its row");
+    }
+
+    /// With its row damaged, a move's payout is the wallet's own by the link
+    /// while the journal says its spend may still pay, whatever of the row
+    /// reads, and unless the row says it failed.
+    #[test]
+    fn a_damaged_row_names_its_payout_while_the_spend_may_pay() {
+        let h = Hooked::new();
+        assert_eq!(h.withdraw_for(1, Some(purchase("piggy", "7"))), Ok(()));
+        let (session, wallet) = (&h.f.session, h.f.wallet);
+        let scope = dw_appdb::local_scope(&wallet.to_string());
+        let key = format!("shielded.history_row.{}", hex::encode([1; 32]));
+        let row = |value: Option<&str>| {
+            let appdb = &session.live().unwrap().appdb;
+            appdb.set_setting_durable(&scope, &key, value).unwrap();
+        };
+        let named = || {
+            let own = crate::platform::shielded_kept::own_payouts(session, wallet);
+            (h.f.engine.block_on(own).into_iter())
+                .map(|(a, _)| (a.script, a.duffs, a.at))
+                .collect::<Vec<_>>()
+        };
+        let by_link = [(core_address(1).script_pubkey(), NOTE / 1_000, None)];
+        let pending = format!(r#"{{"kind":5,"amount":{NOTE},"status":0,"counterparty":"6a"}}"#);
+        let failed = pending.replace(r#""status":0"#, r#""status":2"#);
+        let no_amount = |row: &str| row.replace(&format!("{NOTE}"), "null");
+        for damaged in [&*pending, "{}", ""] {
+            row(Some(damaged));
+            assert_eq!(named(), by_link, "{damaged}");
+        }
+        for failed in [&failed, &no_amount(&failed)] {
+            row(Some(failed));
+            assert_eq!(named(), [], "it failed: {failed}");
+        }
+        row(Some(&pending));
+        h.rewrite(1, "status = 'not_executed'");
+        assert_eq!(named(), [], "it never went");
+        h.rewrite(1, "status = 'executed'");
+        assert_eq!(named(), by_link, "it was paid");
+        row(None);
+        assert_eq!(named(), [], "no row at all");
+        row(Some(&pending));
+        h.f.engine.block_on(session.leases.close_journal());
+        assert_eq!(named(), [], "the journal can't be read");
+        let confirmed = pending.replace(r#""status":0"#, r#""status":1"#);
+        row(Some(&no_amount(&confirmed)));
+        assert_eq!(named(), by_link, "its row says that it went");
     }
 
     /// A link that does not read fails the read of its own order, unless its
@@ -5596,6 +5734,14 @@ mod purchase_links {
         assert!(read("7").unwrap().is_empty(), "it never went");
         h.rewrite(1, "status = 'executed'");
         assert!(read("7").is_err(), "it was paid");
+        // A day on it stops the order no more.
+        let day = 24 * 3_600;
+        let recorded =
+            |ago: u64| h.rewrite(1, &format!("at = {}", crate::events::unix_now() - ago));
+        recorded(day + 60);
+        assert!(read("7").unwrap().is_empty());
+        recorded(day - 60);
+        assert!(read("7").is_err());
         damage(&format!("value = '{whole}'"));
         assert_eq!(read("7").unwrap().len(), 1, "a whole link reads");
     }
@@ -5663,7 +5809,7 @@ mod purchase_links {
                 id: "feed".into(),
                 to: ShieldedMoveTo::Core,
                 address: core_address(1).to_string(),
-                created_at: 1,
+                created_at: crate::events::unix_now(),
                 steps: vec![step(1, StepNote::Done, true), step(2, noted.clone(), row)],
                 dismissed: false,
                 opening: false,
@@ -5679,6 +5825,12 @@ mod purchase_links {
             let why = format!("{noted:?}, sent {sent}, row {row}");
             assert_eq!(read("7").ok().map(|m| m.len()), found, "{why}");
             assert!(read("8").unwrap().is_empty(), "another order: {why}");
+            let session = &h.f.session;
+            let named = named_by_records(session, wallet);
+            let named = h.f.engine.block_on(named).unwrap();
+            let mut parts = vec![[1; 32]];
+            parts.extend((found == Some(2)).then_some([2; 32]));
+            assert_eq!(named, parts.into_iter().collect(), "Home's: {why}");
             if found == Some(2) {
                 h.rewrite(2, "status = 'not_executed'");
                 assert_eq!(read("7").unwrap().len(), 1, "it never went: {why}");
@@ -5686,6 +5838,16 @@ mod purchase_links {
             let s = Arc::clone(&h.f.session);
             (h.f.engine).block_on(async move { write_raw(&s, wallet, "feed", "{}").await });
             assert!(read("7").is_err(), "the record does not read: {why}");
+            let named = named_by_records(&h.f.session, wallet);
+            let named = h.f.engine.block_on(named).unwrap();
+            assert!(named.is_empty(), "Home goes on without it: {why}");
+            let old = r#"{"createdAt":1}"#;
+            let s = Arc::clone(&h.f.session);
+            (h.f.engine).block_on(async move { write_raw(&s, wallet, "feed", old).await });
+            assert!(
+                read("7").is_ok(),
+                "nor an old one, which stops nothing: {why}"
+            );
             assert!(read("8").unwrap().is_empty(), "another order: {why}");
         }
     }

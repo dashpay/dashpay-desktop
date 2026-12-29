@@ -84,6 +84,7 @@ const OPENER_METHODS = new Set([
   "openTxInExplorer",
   "dexOpenExplorer",
   "giftCardOpenTerms",
+  "giftCardOpenLink",
 ]);
 
 const TEXT_VARIANTS = new Set(["plainBlue", "plainRed", "plainWhite", "link"]);

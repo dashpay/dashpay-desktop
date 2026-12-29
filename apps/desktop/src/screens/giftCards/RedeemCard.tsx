@@ -7,6 +7,8 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { GiftBarcode, GiftCardField } from "../../api/generated/types";
+import { errorMessage } from "../../api/errorText";
+import { useBackend } from "../../api/queries";
 import { device } from "../../app/device";
 import { DashButton } from "../../components/basics";
 import { CopyValue } from "../../components/detail";
@@ -24,6 +26,8 @@ export interface RedeemCardProps {
   onOpenClaim?: () => void;
   barcode?: GiftBarcode | null;
   instructions?: string | null;
+  /** The web addresses in `instructions`. */
+  links?: readonly string[];
   extras?: GiftCardField[];
   /** What a provider adds below the rows (CardsRelay's redeem challenge and its own barcode). */
   children?: ReactNode;
@@ -88,7 +92,7 @@ function useTillScreen(on: boolean) {
   }, [on]);
 }
 
-export function RedeemCard({ code, codeLabel, pin, pinLabel, claimHost, onOpenClaim, barcode, instructions, extras = [], children }: RedeemCardProps) {
+export function RedeemCard({ code, codeLabel, pin, pinLabel, claimHost, onOpenClaim, barcode, instructions, links = [], extras = [], children }: RedeemCardProps) {
   const t = useT();
   const scan = scannable(code, barcode);
   const [pick, setPick] = useState<Pick>(() => (scan && "value" in scan ? preferredPick(instructions, scan.code128) : "code128"));
@@ -153,7 +157,7 @@ export function RedeemCard({ code, codeLabel, pin, pinLabel, claimHost, onOpenCl
             </span>
           </button>
         )}
-        {instructions && <TextRow label={t("giftCards.howToUse")} text={instructions} testId="gift-redeem-how" sheetTestId="gift-instructions" />}
+        {instructions && <TextRow label={t("giftCards.howToUse")} text={instructions} links={links} testId="gift-redeem-how" sheetTestId="gift-instructions" />}
       </div>
       {children}
       {full && shown && (
@@ -186,8 +190,66 @@ export function RedeemCard({ code, codeLabel, pin, pinLabel, claimHost, onOpenCl
   );
 }
 
+/** `text` in parts, each of `links` in it a part of its own, but not inside a word or an email address. */
+export function linkParts(text: string, links: readonly string[]): { text: string; link: boolean }[] {
+  const longestFirst = [...links].sort((a, b) => b.length - a.length);
+  const parts: { text: string; link: boolean }[] = [];
+  let plain = 0;
+  for (let at = 0; at < text.length; ) {
+    const link = /[\w/.@-]/.test(text.charAt(at - 1)) ? undefined : longestFirst.find((l) => text.startsWith(l, at));
+    if (!link) {
+      at += 1;
+      continue;
+    }
+    if (at > plain) parts.push({ text: text.slice(plain, at), link: false });
+    parts.push({ text: link, link: true });
+    plain = at += link.length;
+  }
+  if (plain < text.length) parts.push({ text: text.slice(plain), link: false });
+  return parts;
+}
+
+/** A seller's text; its web addresses open in the browser. */
+function SellerText({ text, links }: { text: string; links: readonly string[] }) {
+  const t = useT();
+  const b = useBackend();
+  const [problem, setProblem] = useState<string | null>(null);
+  const giftCardOpenLink = (link: string) => {
+    setProblem(null);
+    void b.giftCardOpenLink(link).catch((e: unknown) => setProblem(errorMessage(e, t("errors.app.browser_open"))));
+  };
+  return (
+    <>
+      <p className="sheet-text gift-redeem-instructions" dir="auto">
+        {linkParts(text, links).map((part, i) =>
+          part.link ? (
+            <span
+              key={i}
+              role="link"
+              tabIndex={0}
+              className="gift-text-link"
+              data-testid="gift-text-link"
+              onClick={() => giftCardOpenLink(part.text)}
+              onKeyDown={(e) => e.key === "Enter" && !e.repeat && giftCardOpenLink(part.text)}
+            >
+              <bdi dir="ltr">{part.text}</bdi>
+            </span>
+          ) : (
+            part.text
+          ),
+        )}
+      </p>
+      {problem && (
+        <p className="form-problem" role="alert">
+          {problem}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** A long text a seller gives for a card (how to use it, its terms), behind a row that opens it. */
-export function TextRow({ label, text, testId, sheetTestId }: { label: string; text: string; testId: string; sheetTestId: string }) {
+export function TextRow({ label, text, links, testId, sheetTestId }: { label: string; text: string; links: readonly string[]; testId: string; sheetTestId: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -199,9 +261,7 @@ export function TextRow({ label, text, testId, sheetTestId }: { label: string; t
       </button>
       {open && (
         <Sheet title={label} onClose={() => setOpen(false)} width="small" testId={sheetTestId}>
-          <p className="sheet-text gift-redeem-instructions" dir="auto">
-            {text}
-          </p>
+          <SellerText text={text} links={links} />
         </Sheet>
       )}
     </>

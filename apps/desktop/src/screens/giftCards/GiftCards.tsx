@@ -97,8 +97,8 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
     retry: false,
   });
   const cardsrelayMerchants = useQuery({
-    queryKey: ["cardsrelayGiftCards", network.dirName, "merchants"],
-    queryFn: () => b.cardsrelayGiftCardMerchants(),
+    queryKey: ["cardsrelayGiftCards", network.dirName, "merchants", where],
+    queryFn: () => b.cardsrelayGiftCardMerchants(where),
     enabled: cardsrelaySupported,
     staleTime: 5 * 60_000,
     retry: false,

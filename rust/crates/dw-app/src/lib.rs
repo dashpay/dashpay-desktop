@@ -44,6 +44,7 @@ mod quit_tests;
 pub mod settings;
 pub mod shell;
 pub mod state;
+mod sync_owner;
 pub mod updates;
 #[cfg(test)]
 mod upgrade_path_tests;
@@ -618,17 +619,19 @@ fn run_desktop() {
             && let Some(state) = handle.try_state::<AppState>()
         {
             #[cfg(desktop)]
-            shell::quit::end_if_stuck();
+            shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
             // First: neither the clipboard nor the claim, which may wait for others, holds it up.
-            state.lock_for_quit();
+            let limit = state.begin_quit();
+            #[cfg(desktop)]
+            shell::quit::end_if_stuck(limit);
             #[cfg(desktop)]
             shell::device::clear_secret();
             // Before the wait: a launch during it would hand itself to this
             // process and end, showing nothing. Without the claim it waits
             // for the instance lock, or says why it can't open.
             shell::native::release_single_instance(handle);
-            shell::quit::close_engine(handle, shell::quit::ENGINE_LIMIT);
+            shell::quit::close_engine(handle, limit);
         }
         // An AppImage restarts off its old mount; elsewhere Tauri restarts.
         #[cfg(target_os = "linux")]
@@ -682,10 +685,15 @@ pub(crate) fn app_builder<R: Runtime>(
         .plugin(shell::camera::plugin())
         .on_permission_request(shell::camera::on_permission_request)
         // Start-up breakdown for U5, next to the renderer's own marks (`startup_mark`).
-        .on_page_load(move |_, payload| {
+        .on_page_load(move |webview, payload| {
             let mark = match payload.event() {
                 tauri::webview::PageLoadEvent::Started => {
                     shell::webview_health::page_load_started();
+                    if let Some(state) = webview.try_state::<AppState>()
+                        && let Some(session) = state.session_for_lock()
+                    {
+                        session.no_draft_waits();
+                    }
                     "page-load-started"
                 }
                 tauri::webview::PageLoadEvent::Finished => "page-load-finished",

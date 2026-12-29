@@ -53,6 +53,7 @@ use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
 use self::plan::{ChangeRule, InputChoice, MAX_MONEY, Plan, PlanError, PlanOutput, dust_threshold};
 use crate::coins::{CoinFence, CoinSnapshot, now_secs};
+use crate::platform::Waiting;
 use crate::platform::lease::fence::HandOff;
 use crate::platform::lease::{
     AdmitRequest, ArtifactId, ArtifactKind, DispatchScope, Lease, LeaseError, Outcome, Settlement,
@@ -590,12 +591,21 @@ impl PendingSpends {
     /// The coins an owner other than `owner` holds (a ProTx resend's
     /// check, MG-04 D7).
     pub(crate) fn held_by_others(&self, wallet: &WalletId, owner: SpendOwner) -> HashSet<OutPoint> {
+        self.held_besides(wallet, &[owner])
+    }
+
+    /// The coins an owner that is none of `owners` holds.
+    pub(crate) fn held_besides(
+        &self,
+        wallet: &WalletId,
+        owners: &[SpendOwner],
+    ) -> HashSet<OutPoint> {
         self.map()
             .get(wallet)
             .map(|claims| {
                 claims
                     .iter()
-                    .filter(|(_, owners)| owners.keys().any(|o| *o != owner))
+                    .filter(|(_, held)| held.keys().any(|o| !owners.contains(o)))
                     .map(|(o, _)| *o)
                     .collect()
             })
@@ -933,6 +943,12 @@ impl std::fmt::Debug for TxDraft {
             .field("wallet_id", &self.wallet_id)
             .field("id", &self.id)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for TxDraft {
+    fn drop(&mut self) {
+        self.waits_no_more();
     }
 }
 
@@ -1605,6 +1621,18 @@ impl TxDraft {
         self.wallet_id
     }
 
+    /// Its payment waits from here on for Dash on its way to the Dash wallet
+    /// ([`NetworkSession::payment_waits`]).
+    pub async fn waits(&self) -> Result<(), crate::platform::PlatformError> {
+        let what = Waiting::Draft(self.id);
+        self.session.payment_waits(self.wallet_id, what).await
+    }
+
+    /// It is sent, or is not going to be.
+    pub fn waits_no_more(&self) {
+        (self.session).payment_waits_no_more(Waiting::Draft(self.id));
+    }
+
     /// Whether the draft spends CoinJoin coins a lock's record names
     /// (Repair's self-spend of a drain, [`NetworkSession::new_draft`]).
     pub(crate) fn spends_coinjoin(&self) -> bool {
@@ -2025,7 +2053,11 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                this.prepare_inner(grant_id, invoice).await
+                let prepared = this.prepare_inner(grant_id, invoice).await;
+                if prepared.is_err() {
+                    this.waits_no_more();
+                }
+                prepared
             })
             .await
     }
@@ -2622,7 +2654,10 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                this.broadcast_inner_with_invoice(prepared, invoice).await
+                let _sending = this.session.payment_broadcasts();
+                let answer = this.broadcast_inner_with_invoice(prepared, invoice).await;
+                this.waits_no_more();
+                answer
             })
             .await
     }
@@ -2946,14 +2981,26 @@ impl TxDraft {
                 }
                 .into());
             }
+            if first && let Some(tx) = tx {
+                let state = crate::wallet_read::info_of(&wallet).await?;
+                let hub = &self.session.hub;
+                if let Some(coin) = hub.input_gone(self.wallet_id, &state.core_wallet, tx) {
+                    tracing::warn!(wallet = %self.wallet_id, %coin, "not sent: a coin of the payment is not there any more");
+                    return Err(SendFailure::PreparedTxSpent.into());
+                }
+            }
+            #[cfg(test)]
+            crate::coins::pause_at(&self.session.hub.pause_hand_off).await;
             if self.check_dispatch_exclusions
                 && let Some(tx) = tx
             {
                 let state = crate::wallet_read::info_of(&wallet).await?;
-                let excluded = self
-                    .session
-                    .hub
-                    .recovery_exclusions(self.wallet_id, &state.core_wallet);
+                let (hub, core) = (&self.session.hub, &state.core_wallet);
+                let again = crate::withhold::SentAgain { tx, origins: true };
+                let excluded = match first {
+                    true => hub.recovery_exclusions(self.wallet_id, core),
+                    false => hub.recovery_exclusions_again(self.wallet_id, core, again),
+                };
                 if let Some(input) = tx
                     .input
                     .iter()
@@ -3010,6 +3057,7 @@ impl TxDraft {
     /// network (sent or outcome unknown).
     pub async fn abandon(self: &Arc<Self>, prepared: Arc<PreparedTx>) -> Result<(), EngineError> {
         self.check_mine(&prepared)?;
+        self.waits_no_more();
         let session = Arc::clone(&self.session);
         self.session
             .on_runtime(async move {

@@ -9,6 +9,7 @@
     "allow-gift-card-accounts",
     "allow-gift-card-signup",
     "allow-gift-card-open-terms",
+    "allow-gift-card-open-link",
     "allow-gift-card-verify-email",
     "allow-gift-card-sign-in",
     "allow-gift-card-sign-out",

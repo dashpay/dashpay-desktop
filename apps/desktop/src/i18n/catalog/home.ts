@@ -32,6 +32,12 @@ export const home = {
     some: "One address couldn't be changed yet. Try again in a moment.",
     notReady: "Your address isn't ready yet. Unlock the wallet, let it finish syncing, and try again.",
   },
+  /** A payment from the Shielded balance (a swap's deposit, a merchant's payment) that was not sent after its Dash had moved to the Dash wallet, as when the app was closed in between. The title stands on a phone's row alone, the rest in the sheet it opens. */
+  unsentPayment: {
+    title: "A payment wasn't sent",
+    arrived: "The Dash moved from your Shielded balance is in your Dash wallet. Your next payment can use it.",
+    coming: "The Dash moved from your Shielded balance is on its way to your Dash wallet. Your next payment can use it.",
+  },
   /** The hero's line above the balance. */
   sync: {
     syncing: "Syncing, balance may change",
@@ -48,6 +54,15 @@ export const home = {
     unknownNotSynced: "Not synced yet",
     /** No network, or no peer answering: what is shown may be out of date. */
     offline: "No connection",
+  },
+  /** The sync held back until the phone is on Wi-Fi. */
+  wifiWait: {
+    title: "Waiting for Wi-Fi",
+    /** The download had begun, and Wi-Fi went away. */
+    paused: "Download paused until Wi-Fi is back",
+    /** Something on its way, such as a payment, ends first. */
+    later: "The sync will wait for Wi-Fi once what is under way is done",
+    now: "Download now",
   },
   /** The breakdown under the hero: each pool's name and what it is. */
   pools: {
@@ -266,6 +281,13 @@ export const home = {
     link: "GitHub releases",
     dismiss: "Dismiss",
     openFailed: "Could not open the releases page.",
+  },
+  /** The app is connected, but the sync has not moved for minutes. In place of `historyGap`, whose
+   * buttons it has. `title` is also a phone's one-line notice; the sheet it opens says `text`. The sync
+   * progress sheet says `text` too. */
+  syncStuck: {
+    title: "Sync is stuck",
+    text: "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.",
   },
   /** Open wallets whose history starts before the block data this install keeps: their earlier
    * payments are missing until chain data is reset. `wallet` is a wallet's name. */

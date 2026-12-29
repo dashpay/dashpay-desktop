@@ -25,7 +25,9 @@ use dw_vault::{Credential, GrantPurpose};
 use super::own_spend_disk_tests::{
     Accept, COIN, FUNDED_AT, abandon, fresh_address, funding, prepare, wait_stored,
 };
-use super::{BIRTH, balances, engine_wallet, instant_lock, mempool, mined, reopen, rows};
+use super::{
+    BIRTH, balances, engine_wallet, instant_lock, mempool, mined, reopen, rows, wait_stored_locked,
+};
 use crate::history::TxStatusKind;
 use crate::send::{CoinSource, FeeMode, SendFailure};
 use crate::session::NetworkSession;
@@ -1132,13 +1134,50 @@ fn the_estimate_says_a_payment_waits_for_an_incoming_one() {
     assert!(!estimate(CoinSource::Any));
 }
 
-/// #2688: the Dash a gift card payment moved from Shielded is arriving until
-/// the payment can spend it, across a restart either side of its arrival.
-/// The link is written here as the engine stores it.
-#[test]
-fn a_purchases_move_is_arriving_until_the_dash_wallet_can_spend_it() {
+/// Keeps a withdrawal from Shielded of [`UNLOCKED`] to `to`, made for a payment
+/// of `duffs` of order `7`: its link is written here as the engine stores it.
+pub(super) fn keep_payments_move(session: &NetworkSession, id: WalletId, to: &Address, duffs: u64) {
     use dashcore::hashes::sha256;
-    let (_dir, engine, mut session, id) = engine_wallet();
+    own_withdrawal(session, id, 1, to, UNLOCKED);
+    let order = sha256::Hash::hash(b"piggy\n7").to_string();
+    let link = serde_json::json!({
+        "purchase": {
+            "order": order,
+            "duffs": duffs,
+        },
+        "script": hex::encode(to.script_pubkey().as_bytes()),
+        "credits": (UNLOCKED + 190) * 1_000,
+        "at": 1_796_400_000,
+        "scanned": session.wallet_scan_height(&id).unwrap(),
+    })
+    .to_string();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let key = format!("shielded-purchase:{order}:{}", hex::encode([1u8; 32]));
+    (session.live().unwrap().appdb)
+        .set_setting_durable(&scope, &key, Some(&link))
+        .unwrap();
+}
+
+/// The moves [`keep_payments_move`] kept.
+pub(super) fn payments_moves(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+) -> Vec<crate::platform::PurchaseMove> {
+    let dashpay = session.dashpay(id);
+    (engine.block_on(dashpay.purchase_moves("piggy".into(), "7".into()))).unwrap()
+}
+
+/// The Dash wallet with one foreign coin, and a move on its way to the address
+/// returned for a payment of [`PAY`].
+fn wallet_with_a_payments_move() -> (
+    tempfile::TempDir,
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    Address,
+) {
+    let (dir, engine, session, id) = engine_wallet();
     mined(
         &engine,
         &session,
@@ -1147,28 +1186,275 @@ fn a_purchases_move_is_arriving_until_the_dash_wallet_can_spend_it() {
         vec![super::own_spend_disk_tests::foreign()],
     );
     let to = fresh_address(&engine, &session, id);
-    own_withdrawal(&session, id, 1, &to, UNLOCKED);
-    let order = sha256::Hash::hash(b"piggy\n7").to_string();
-    let link = serde_json::json!({
-        "purchase": {
-            "order": order,
-            "duffs": PAY,
-        },
-        "script": hex::encode(to.script_pubkey().as_bytes()),
-        "credits": (UNLOCKED + 190) * 1_000,
-        "at": 1_796_400_000,
-    })
-    .to_string();
-    let scope = dw_appdb::local_scope(&id.to_string());
-    let key = format!("shielded-purchase:{order}:{}", hex::encode([1u8; 32]));
-    (session.live().unwrap().appdb)
-        .set_setting_durable(&scope, &key, Some(&link))
-        .unwrap();
+    keep_payments_move(&session, id, &to, PAY);
+    (dir, engine, session, id, to)
+}
+
+/// What the wallet's coin list offers of `to`'s, in duffs.
+fn at_address(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, to: &Address) -> u64 {
+    let filter = crate::CoinFilter {
+        include_locked: true,
+        fully_mixed_only: false,
+        min_confirmations: None,
+    };
+    (engine.block_on(session.utxos(id, filter)).unwrap().iter())
+        .filter(|c| c.address == to.to_string() && c.spendable)
+        .map(|c| c.amount)
+        .sum()
+}
+
+/// After the Dash moved and before the payment is sent, a restart finds the
+/// move, its address and its Dash, and no payment. A payment the app marked as
+/// sent, whether or not it left, is one that may have been sent: the move says
+/// so and its coin is not offered, across a restart that lost its record.
+#[test]
+fn a_restart_tells_a_payment_not_sent_from_one_that_may_have_been() {
+    let (_dir, engine, mut session, id, to) = wallet_with_a_payments_move();
     let read = |engine: &Engine, session: &Arc<NetworkSession>| {
-        let dashpay = session.dashpay(id);
-        (engine.block_on(dashpay.purchase_moves("piggy".into(), "7".into())))
+        let made = payments_moves(engine, session, id);
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].address, to.to_string());
+        assert_eq!(made[0].id, hex::encode([1u8; 32]));
+        (made[0].arriving, made[0].maybe_paid)
+    };
+    let paid = unlock(&to, UNLOCKED, 42);
+    mempool(&engine, &session, id, &paid);
+    instant_lock(&engine, &session, id, &paid);
+    wait_stored_locked(&session, id, paid.txid());
+    assert_eq!(read(&engine, &session), (false, false));
+    session = reopen(&engine, session);
+    assert_eq!(read(&engine, &session), (false, false));
+    assert_eq!(at_address(&engine, &session, id, &to), UNLOCKED);
+
+    let coin = CoinSource::Outpoints(vec![OutPoint::new(paid.txid(), 0)]);
+    let sent = super::own_spend_disk_tests::send(&engine, &session, id, coin, PAY, false);
+    // The wallet has not recorded it yet: its sent mark says so.
+    assert!(session.hub.history.get(&id, &sent.txid()).is_none());
+    assert_eq!(read(&engine, &session), (false, true));
+    session = reopen(&engine, session);
+    assert_eq!(
+        read(&engine, &session),
+        (false, true),
+        "its record was lost"
+    );
+    assert_eq!(at_address(&engine, &session, id, &to), 0);
+
+    // Abandoned, it was not sent, and the Dash is there again.
+    abandon(&engine, &session, id, sent.txid());
+    assert!(!read(&engine, &session).1, "abandoned");
+}
+
+/// Another amount paid to someone is not the payment.
+#[test]
+fn another_payment_is_not_the_one_a_move_was_made_for() {
+    let (_dir, engine, session, id, to) = wallet_with_a_payments_move();
+    let own = unlock(&to, UNLOCKED, 42);
+    mined(&engine, &session, id, REQUESTED + 1, vec![own.clone()]);
+    let coin = CoinSource::Outpoints(vec![OutPoint::new(own.txid(), 0)]);
+    super::own_spend_disk_tests::send(&engine, &session, id, coin, PAY + 1, false);
+    assert!(!payments_moves(&engine, &session, id)[0].maybe_paid);
+}
+
+/// A payment mined after its move stays one that may have been sent, whatever
+/// this device's clock said when the move was recorded: here it was years ahead
+/// of the block's.
+#[test]
+fn a_mined_payment_is_not_older_than_its_move_by_a_wrong_clock() {
+    let (_dir, engine, mut session, id, to) = wallet_with_a_payments_move();
+    let own = unlock(&to, UNLOCKED, 42);
+    mined(&engine, &session, id, REQUESTED + 1, vec![own.clone()]);
+    let coin = CoinSource::Outpoints(vec![OutPoint::new(own.txid(), 0)]);
+    let payment = super::own_spend_disk_tests::send(&engine, &session, id, coin, PAY, false);
+    mined(&engine, &session, id, REQUESTED + 2, vec![payment.clone()]);
+    let dated = |session: &NetworkSession| {
+        let entry = session.hub.history.get(&id, &payment.txid()).unwrap();
+        crate::history::timestamp_of(&entry).unwrap()
+    };
+    let read = |session: &Arc<NetworkSession>| payments_moves(&engine, session, id).remove(0);
+    let made = read(&session);
+    assert!(!made.arriving, "its Dash is in");
+    assert!(dated(&session) + 7_200 < made.at, "the clock was ahead");
+    assert!(made.maybe_paid);
+    session = reopen(&engine, session);
+    let made = read(&session);
+    assert!(made.maybe_paid && !made.arriving, "after a restart");
+}
+
+/// A payment's move whose kept row names no address: by its link, its unmined
+/// payout is the wallet's own in the coin list and in history. With a second
+/// payout that fits too, which a peer may have forged, neither is until a block
+/// has one.
+#[test]
+fn a_damaged_rows_unmined_payout_is_the_wallets_own_by_its_link() {
+    let (_dir, engine, session, id, to) = wallet_with_a_payments_move();
+    let appdb = &session.live().unwrap().appdb;
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let (_, key, whole) = (appdb.local_settings_with_prefix("shielded.history_row."))
+        .unwrap()
+        .remove(0);
+    let row = |field: &str, value: serde_json::Value| {
+        let mut row: serde_json::Value = serde_json::from_str(&whole).unwrap();
+        row["counterparty"] = "6a".into();
+        row[field] = value;
+        (appdb.set_setting_durable(&scope, &key, Some(&row.to_string()))).unwrap();
+    };
+    let own = unlock(&to, UNLOCKED, 42);
+    mempool(&engine, &session, id, &own);
+    assert_eq!(max(&engine, &session, id), UNLOCKED, "a whole row");
+    row("status", 2.into());
+    assert_eq!(max(&engine, &session, id), 0, "a failed withdrawal");
+    row("status", 0.into());
+    assert_eq!(max(&engine, &session, id), 0, "a spend no journal has");
+    row("status", 1.into());
+    assert_eq!(max(&engine, &session, id), UNLOCKED);
+    let payouts = engine.block_on(crate::platform::shielded_kept::own_payouts(&session, id));
+    let shielded = crate::history::TxPurpose::FromShielded;
+    let [(awaited, purpose)] = &payouts[..] else {
+        panic!("one payout: {payouts:?}")
+    };
+    assert_eq!((awaited.at, purpose), (None, &shielded));
+    assert_eq!(awaited.script, to.script_pubkey());
+
+    let forged = unlock(&to, UNLOCKED, 43);
+    mempool(&engine, &session, id, &forged);
+    assert_eq!(max(&engine, &session, id), 0, "two payouts fit");
+    mined(&engine, &session, id, REQUESTED + 1, vec![own]);
+    assert_eq!(max(&engine, &session, id), UNLOCKED, "its block has one");
+}
+
+/// A payment's move recorded while this device's clock was a day ahead: with the
+/// clock put right since, its unmined payout is still the wallet's own, so the
+/// payment spends it before its block, and history calls it a move from
+/// Shielded.
+#[test]
+fn a_moves_unmined_payout_is_the_wallets_own_by_a_wrong_clock() {
+    let (_dir, engine, session, id, to) = wallet_with_a_payments_move();
+    let appdb = &session.live().unwrap().appdb;
+    let (_, key, row) = (appdb.local_settings_with_prefix("shielded.history_row."))
+        .unwrap()
+        .remove(0);
+    let ahead = (crate::events::unix_now() + 86_400) * 1_000;
+    let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+    row["created_at_ms"] = ahead.into();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    (appdb.set_setting_durable(&scope, &key, Some(&row.to_string()))).unwrap();
+
+    let paid = unlock(&to, UNLOCKED, 42);
+    mempool(&engine, &session, id, &paid);
+    assert_eq!(max(&engine, &session, id), UNLOCKED);
+    assert!(!payments_moves(&engine, &session, id)[0].arriving);
+    let payouts = engine.block_on(crate::platform::shielded_kept::own_payouts(&session, id));
+    let shielded = crate::history::TxPurpose::FromShielded;
+    let [(awaited, purpose)] = &payouts[..] else {
+        panic!("one payout: {payouts:?}")
+    };
+    assert_eq!((awaited.at, purpose), (None, &shielded));
+}
+
+/// An older app finished a payment's move and wrote no link, with the clock a
+/// day ahead or right. Home knows the part whose Dash is in by the move's
+/// record, at every read and once that record is gone, and lists the equal part
+/// on its way until that is in too. A withdrawal of the same amount to the same
+/// address that the record doesn't name stays the clock's, though it is older.
+#[test]
+fn a_landed_part_an_older_app_moved_is_not_listed_whatever_the_clock_said() {
+    use crate::platform::shielded_move::{RECORD_V, plan_tests::write_raw};
+    for ahead in [86_400, 0] {
+        let (_dir, engine, session, id) = engine_wallet();
+        let foreign = super::own_spend_disk_tests::foreign();
+        mined(&engine, &session, id, FUNDED_AT, vec![foreign]);
+        let to = fresh_address(&engine, &session, id);
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let appdb = &session.live().unwrap().appdb;
+        let set = |key: &str, value: Option<&str>| {
+            appdb.set_setting_durable(&scope, key, value).unwrap();
+        };
+        for part in [1, 2, 3] {
+            own_withdrawal(&session, id, part, &to, UNLOCKED);
+        }
+        let rows = (appdb.settings_with_prefix(&scope, "shielded.history_row.")).unwrap();
+        assert_eq!(rows.len(), 3);
+        let at = (crate::events::unix_now() + ahead) * 1_000;
+        for (n, (key, row)) in [2, 3, 1].into_iter().zip(rows) {
+            let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+            row["created_at_ms"] = (at + n * 1_000).into();
+            set(&key, Some(&row.to_string()));
+        }
+        let listed = || {
+            let list = engine.block_on(session.dashpay(id).incoming_transfers());
+            (list.unwrap().into_iter().map(|t| t.id)).collect::<Vec<_>>()
+        };
+        let part = |n: u8| hex::encode([n; 32]);
+        let by_clock = match ahead {
+            0 => vec![part(1), part(2)],
+            _ => vec![part(3), part(1), part(2)],
+        };
+        mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 42));
+        assert_eq!(listed(), by_clock, "nothing but the clock");
+
+        let step = |n: u8| {
+            serde_json::json!({
+                "credits": 1,
+                "fee": 1,
+                "notes": [part(0x10 + n)],
+                "noted": {"kind": "done"},
+                "activity": part(n),
+            })
+        };
+        let record = serde_json::json!({
+            "v": RECORD_V,
+            "id": "feed",
+            "to": "core",
+            "address": to.to_string(),
+            "createdAt": 1_796_400_000,
+            "steps": [step(1), step(2)],
+            "tag": "00",
+        });
+        let s = Arc::clone(&session);
+        engine.block_on(async move { write_raw(&s, id, "feed", &record.to_string()).await });
+        assert_eq!(listed(), by_clock, "a move made for no payment");
+        let purchase = "shielded-move-purchase:0a:2000000:feed";
+        set(purchase, Some("1"));
+        for read in 1..=3 {
+            assert_eq!(listed(), [part(3), part(2)], "read {read}, {ahead} ahead");
+        }
+        set(purchase, None);
+        set("shielded-move:feed", None);
+        for read in 1..=2 {
+            let list = listed();
+            assert_eq!(list, [part(3), part(2)], "its record is gone, read {read}");
+        }
+        mempool(&engine, &session, id, &unlock(&to, UNLOCKED, 43));
+        assert_eq!(listed(), [part(3)], "both are in");
+    }
+}
+
+/// A removed wallet's moves go with it, also when it is added again.
+#[test]
+fn a_removed_wallets_moves_are_forgotten() {
+    let (_dir, engine, session, id, _) = wallet_with_a_payments_move();
+    let kept = |of: &str| {
+        (session.live().unwrap().appdb)
+            .settings_with_prefix(&dw_appdb::local_scope(&id.to_string()), of)
             .unwrap()
-            .into_iter()
+            .len()
+    };
+    assert_eq!(kept("shielded-purchase:"), 1);
+    let wipe = (session.vault())
+        .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
+        .unwrap()
+        .id;
+    engine.block_on(session.remove_wallet(id, wipe)).unwrap();
+    assert_eq!(kept("shielded-purchase:"), 0);
+}
+
+/// #2688: the Dash a payment moved from Shielded is arriving until the payment
+/// can spend it, across a restart either side of its arrival.
+#[test]
+fn a_purchases_move_is_arriving_until_the_dash_wallet_can_spend_it() {
+    let (_dir, engine, mut session, id, to) = wallet_with_a_payments_move();
+    let read = |engine: &Engine, session: &Arc<NetworkSession>| {
+        (payments_moves(engine, session, id).into_iter())
             .map(|m| (m.duffs, m.brings, m.arriving))
             .collect::<Vec<_>>()
     };

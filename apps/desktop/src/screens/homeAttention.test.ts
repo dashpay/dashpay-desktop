@@ -155,6 +155,16 @@ describe("Home asks for attention only for what needs the user", () => {
     expectNoPoolSection(html);
   });
 
+  it("a payment to someone else names what they get, not what the lock took", () => {
+    reads.shielded!.pendingShields = [{ txid: "checking", duffs: 50_110_000, delivers: 50_000_000, proved: true, consumptionUnknown: true, recipient: "tdash1z" }];
+    expect(spoken(home())).toContain("Can't confirm 0.50 tDASH reached Shielded");
+    reads.shielded!.pendingShields = [{ ...reads.shielded!.pendingShields[0], used: true }];
+    expect(spoken(home())).toContain("Can't confirm your payment of 0.50 tDASH arrived");
+    // Where that is not known, no amount.
+    reads.shielded!.pendingShields = [{ ...reads.shielded!.pendingShields[0], used: false, delivers: undefined }];
+    expect(spoken(home())).toContain("An earlier payment may still go through");
+  });
+
   it("without the wallet's keys the line stays, and its action says what is missing", () => {
     reads.shielded!.pendingShields = [{ txid: "checking", duffs: 50_000_000, proved: true, consumptionUnknown: true }];
     const action = () => /<button[^>]*data-testid="pending-checking-action"[^>]*>/.exec(home())![0];

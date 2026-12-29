@@ -26,7 +26,7 @@ function formatRemaining(ms: number): string {
 }
 
 /** The order fields a checkout reads, shared by CTX and CardsRelay orders. */
-type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null; network?: CardsRelayNetwork };
+type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null; currency?: string; network?: CardsRelayNetwork };
 
 /** Pays a CTX or CardsRelay order's invoice through the ordinary Pay sheets. */
 export function CtxCheckout({
@@ -114,7 +114,7 @@ export function CtxCheckout({
             <AmountText text={shown.exact(invoice.duffs)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t(`giftCards.${provider}.beforeFee`)}</p>
-            <CardMarketPrice duffs={invoice.duffs} worth={order.cents === null ? null : BigInt(order.cents)} />
+            <CardMarketPrice duffs={invoice.duffs} worth={order.cents === null ? null : BigInt(order.cents)} currency={order.currency} />
             <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t(`giftCards.${provider}.preparing`) : null} />
           </div>
           <DashButton ref={review} className="gift-cta-full" variant="filledBlue" size="large" disabled={!ready} onClick={() => {

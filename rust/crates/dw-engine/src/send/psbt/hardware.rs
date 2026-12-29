@@ -333,7 +333,7 @@ impl NetworkSession {
         self.replay_guard(id, 0).await?;
         let claim = device_claim(psbt);
         let snapshot = self
-            .coin_snapshot_exempt(&fence, &wallet, Some(claim))
+            .coin_snapshot_exempt(&fence, &wallet, Some(claim), None)
             .await?;
         let state = crate::wallet_read::info_of(&wallet).await?;
         let excluded = self.hub.recovery_exclusions(id, &state.core_wallet);

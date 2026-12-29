@@ -8,17 +8,22 @@ published without make_latest=false becomes Latest. A write with a conditional h
 After every write it appends the state of Latest to $FAKE/history.
 
 Lists of runs start with the newest, and times are whole seconds: all runs that are dispatched here start in the same one.
+Issues and comments are in `texts` by their number, and what a login may do is in `people`.
 A dispatched run gets the title that the workflow's own `run-name` gives it, from the files in $WORKFLOWS.
 
-`gh attestation verify` accepts the files whose SHA-256 is in $FAKE/attested. MEANWHILE=N runs $FAKE/meanwhile, another
+`gh run download` copies $FAKE/artifacts/<run>/<name>, and `gh release download` the release's assets.
+`gh attestation verify` accepts the files whose SHA-256 is in $FAKE/attested. With $FAKE/attested-by, a line there "SHA-256 workflow ref
+commit" must match what the call asks for. MEANWHILE=N runs $FAKE/meanwhile, another
 person's work, right before write N, and MEANWHILE_CALL=N right before call N of `gh` since $FAKE/calls was removed.
 
 FAIL_READ=TEXT fails the calls with TEXT in their path or options, all of them or the first FAIL_TIMES since $FAKE/failed was removed,
 and with MEANWHILE_CALL only from call FAIL_FROM on.
+FAIL_START=WORKFLOW refuses to start that one.
 FAIL_AT=N with FAIL=before|after|kill breaks write N: refused, done but answered with an error, or done and the caller
 killed.
 """
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -177,13 +182,34 @@ def main():
         if n < int(os.environ.get("FAIL_TIMES", "1000")) and not early:
             failed.write_text("x" * (n + 1))
             fail("Bad Gateway (HTTP 502)")
+    if args[:2] == ["workflow", "run"] and args[2] == os.environ.get("FAIL_START"):
+        fail("could not create workflow dispatch event (HTTP 500)")
     if args[:2] == ["workflow", "run"]:
         dispatch(args)
         return
     if args[:2] == ["attestation", "verify"]:
         have = hashlib.sha256(pathlib.Path(args[2]).read_bytes()).hexdigest()
-        if have not in (root / "attested").read_text().split():
+        given = dict(zip(args[3:], args[4:]))
+        by_whom = " ".join([have, given["--signer-workflow"].rpartition("/")[2], given["--source-ref"], given["--source-digest"]])
+        exact = root / "attested-by"
+        if have not in (root / "attested").read_text().split() and not (exact.exists() and by_whom in exact.read_text().splitlines()):
             fail("no attestations found (HTTP 404)")
+        return
+    if args[:2] == ["run", "download"]:
+        given = dict(zip(args[3:], args[4:]))
+        kept = root / "artifacts" / args[2] / given["-n"]
+        if not kept.is_dir():
+            fail("no valid artifacts found to download")
+        shutil.copytree(kept, given["-D"], symlinks=True)
+        return
+    if args[:2] == ["release", "download"]:
+        release, names = by("tag_name", args[2]), [v for o, v in zip(args, args[1:]) if o == "-p"]
+        for a in release["assets"]:
+            if any(fnmatch.fnmatchcase(a["name"], n) for n in names):
+                shutil.copy(root / f"asset-{a['id']}", pathlib.Path(dict(zip(args, args[1:])).get("-D", ".")) / a["name"])
+        return
+    if args[:2] == ["release", "view"]:
+        print(json.dumps({"isPrerelease": by("tag_name", args[2])["prerelease"]}))
         return
     if args[:2] == ["release", "upload"]:
         r, path = by("tag_name", args[2]), pathlib.Path(args[3])
@@ -274,6 +300,10 @@ def main():
                 out = write(patch)
             elif len(parts) == 3:
                 out = out["assets"]
+    elif parts[0] == "collaborators":
+        out = {"permission": db.get("people", {}).get(parts[1]) or fail("Not Found (HTTP 404)")}
+    elif parts[0] == "issues" and len(parts) > 1:
+        out = db.get("texts", {}).get(parts[-1]) or fail("Not Found (HTTP 404)")
     elif parts[0] == "issues":
         out = db["issues"].get(path.split("labels=")[1].split("&")[0], [])
     elif parts[:2] == ["actions", "workflows"]:
@@ -286,6 +316,14 @@ def main():
                 if str(r["id"]) == parts[2]:
                     r.update(status="queued", conclusion=None, run_attempt=r["run_attempt"] + 1)
         state_file.write_text(json.dumps(db))
+    elif parts[:2] == ["actions", "runs"] and len(parts) == 3:
+        out = next((dict(r, path=f".github/workflows/{w}", head_repository={"full_name": r.get("from", "o/r")})
+                    for w, runs in db["runs"].items() for r in runs if str(r["id"]) == parts[2]), None) or fail("Not Found (HTTP 404)")
+    elif parts[0] == "commits":
+        out = {"sha": subprocess.run(["git", "rev-parse", f"refs/tags/{parts[1]}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()}
+    elif parts[0] == "compare":
+        base, head = parts[1].split("...")
+        out = {"status": "identical" if subprocess.run(["git", "merge-base", "--is-ancestor", head, base], check=False).returncode == 0 else "diverged"}
     elif parts[:2] == ["actions", "runs"]:
         run = next((r for runs in db["runs"].values() for r in runs if str(r["id"]) == parts[2]), {})
         out = {"jobs": [{"name": n, "conclusion": "success"} for n in run.get(

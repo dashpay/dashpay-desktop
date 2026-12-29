@@ -446,6 +446,7 @@ impl NetworkSession {
         row: &SharedSessionRow,
         outpoints: &[OutPoint],
     ) -> Result<Vec<super::build::OwnInput>, MasternodesError> {
+        self.refuse_until_taken_back(wallet)?;
         let dead = || {
             stage_refusal(SharedStage::Dead {
                 reason: super::super::shared_records::DeadReason::InputsSpent,

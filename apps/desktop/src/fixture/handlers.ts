@@ -18,7 +18,7 @@
 import { shieldedSeam } from "./shieldedSeam";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
-import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults } from "../api/generated/commands";
+import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
 import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck } from "../api/generated/types";
 import { isCheckable } from "../api/lockReport";
 import { CREDITS_PER_DUFF } from "../api/pending";
@@ -64,6 +64,8 @@ export interface Ctx {
   moveStage?: (stage: import("../api/generated/types").MoveStage) => void;
   world: World;
   emit(event: AppEvent): void;
+  /** An event of the shell (absent outside a page). */
+  emitShell?(event: ShellEvent): void;
   /** Runs `then` as the call answers: at once, or when a held call is released. */
   whenAnswered?(then: () => void): void;
   /** Quits and relaunches the page as `FixtureHandle.relaunch` does (absent outside a page). */
@@ -415,12 +417,12 @@ function revokeGrants(w: World) {
   w.grants = [];
 }
 
-/** `admit_move`: a payment's move to the Dash wallet is refused while the sync is not running, its grant unspent. A
- * purpose left unsaid is a payment's. */
+/** `admit_move`: a payment's move to the Dash wallet is refused while the sync is not running or the wallet is scanned
+ * again, its grant unspent. A purpose left unsaid is a payment's. */
 export function refuseUnsynced(world: World, purpose: MovePurposeName | null | undefined): void {
   const state = world.paymentSync ?? "ready";
   if (purpose === "own" || state === "ready") return;
-  throw fail("platform.sync_not_ready", "the sync is not running, so what this payment moves would not be seen", { kind: "reason", reason: state });
+  throw fail("platform.sync_not_ready", "the sync this payment waits for is not ready", { kind: "reason", reason: state });
 }
 
 /** `Vault::check_grant`: the unused grant `id` of `walletId` and of one of `kinds`, if a key
@@ -1114,6 +1116,7 @@ export const HANDLERS: Handlers = {
     if (!world.phone?.protected) throw notDeviceProtected();
     if (world.phone.recoveryUnfinished) throw fail("app.device_unlock_recovery_unfinished", "finish restoring this wallet before changing its unlock method");
     if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
     world.passphrase = newPassphrase;
     world.phone.protected = false;
     // Set a PIN (Security ▸ Advanced) moves a device-protected wallet to a PIN the same way.
@@ -1274,6 +1277,7 @@ export const HANDLERS: Handlers = {
     if (!credentialGrant(world, grantId)) throw fail("vault.grant_invalid", "grant invalid");
     if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
     useGrant(world, grantId);
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
     world.passphrase = newPassphrase;
     world.lock = { ...world.lock, quickUnlockEnrolled: false, legacyQuickUnlock: false };
     endVaultEpoch(ctx, "passphraseChange");
@@ -1293,6 +1297,7 @@ export const HANDLERS: Handlers = {
     checkCredential(world, isPinCredential(oldPassphrase) ? { kind: "pin", pin: pinOf(oldPassphrase) } : { kind: "passphrase", passphrase: oldPassphrase }, []);
     if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
     if (isPinCredential(newPassphrase) && !isWellFormedPin(pinOf(newPassphrase))) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
     world.passphrase = newPassphrase;
     // PIN ⇄ passphrase (Security ▸ Advanced): the new credential says which the wallet is now; a
     // passphrase drops the PIN's biometric item.

@@ -237,7 +237,6 @@ export const settings = {
     hdSeedHexField: "HD seed (128 hex digits)",
     keyKinds: {
       hdSeed: "HD seed (hex)",
-      xprv: "Extended private key",
       descriptors: "listdescriptors true",
     },
     checking: "Checking…",
@@ -288,6 +287,9 @@ export const settings = {
         one: "{count} script, such as a multisig address, was not imported. Move its coins to this wallet from Dash Core.",
         other: "{count} scripts, such as multisig addresses, were not imported. Move their coins to this wallet from Dash Core.",
       },
+      // Import summary. Amount from the source file, which may include immature mining rewards.
+      p2pkAmount: "The saved file shows {amount} in unspent coins paid directly to a public key. These coins aren’t shown in this wallet. When they’re available in Dash Core, send them to an address from this wallet’s Receive screen.",
+      p2pkUnknownAmount: "The saved file shows coins paid directly to a public key that this wallet doesn’t show. It doesn’t establish how much is unspent. In Dash Core, send any available coins to an address from this wallet’s Receive screen.",
       invalidSeedHex: "Enter a 64-byte HD seed (128 hexadecimal digits).",
       invalidXprv: "This is not an extended private key (tprv or xprv) of this network.",
       invalidDescriptors: "Paste the whole output of listdescriptors true.",
@@ -648,6 +650,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     "showPhrase@mobile": "Show recovery phrase",
     backUpPhrase: "Back up your wallet",
     forgot: "Forgot passphrase?",
+    /** Encrypting failed, and the first passphrase may be in force all the same. */
+    encryptUnclear: "DashPay Desktop can't tell whether the wallet was encrypted. Keep the new passphrase. Close and reopen the app. If it asks for a passphrase, use the new one.",
     /** dash-qt `AskPassphraseDialog` after `encryptWallet`, then the lock that follows. */
     encryptedLocked: "Your wallet is encrypted and locked. Unlock it with the new passphrase.",
     /** `osKeyRetirementPending`: the passphrase is set, but deleting the data key from the OS

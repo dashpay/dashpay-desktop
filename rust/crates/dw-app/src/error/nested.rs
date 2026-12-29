@@ -102,6 +102,8 @@ codes! {
         PassphraseRequired = "compat.passphrase_required",
         WrongPassphrase = "compat.wrong_passphrase",
         NoHdChain = "compat.no_hd_chain",
+        NoPrivateKeys = "compat.no_private_keys",
+        UnsupportedHdMaterial = "compat.unsupported_hd_material",
         NetworkMismatch = "compat.network_mismatch",
         InvalidKeyMaterial = "compat.invalid_key_material",
         WatchOnly = "compat.watch_only",
@@ -389,6 +391,8 @@ impl From<CompatFailure> for AppError {
             F::PassphraseRequired => (CompatCode::PassphraseRequired.into(), None),
             F::WrongPassphrase => (CompatCode::WrongPassphrase.into(), None),
             F::NoHdChain => (CompatCode::NoHdChain.into(), None),
+            F::NoPrivateKeys => (CompatCode::NoPrivateKeys.into(), None),
+            F::UnsupportedHdMaterial(_) => (CompatCode::UnsupportedHdMaterial.into(), None),
             F::NetworkMismatch { mainnet } => (
                 CompatCode::NetworkMismatch.into(),
                 Some(ErrorData::KeysNetwork { mainnet }),
@@ -669,6 +673,11 @@ mod tests {
             ),
             (CompatFailure::WrongPassphrase, "compat.wrong_passphrase"),
             (CompatFailure::NoHdChain, "compat.no_hd_chain"),
+            (CompatFailure::NoPrivateKeys, "compat.no_private_keys"),
+            (
+                CompatFailure::UnsupportedHdMaterial(s()),
+                "compat.unsupported_hd_material",
+            ),
             (
                 CompatFailure::NetworkMismatch { mainnet: true },
                 "compat.network_mismatch",

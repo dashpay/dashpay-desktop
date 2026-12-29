@@ -417,6 +417,34 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
+    /// Opens the vault's signing window: the vault, and what it may sign.
+    pub(crate) fn open_window(&self) -> (dw_vault::Vault, u64) {
+        use dw_vault::{Credential, GrantPurpose, UnlockScope, VaultError};
+        const PASS: &[u8] = b"window passphrase";
+        let opened = self.s.vault_op(|v| {
+            let change = v.authorize(GrantPurpose::ChangeCredential, None, Credential::None)?;
+            v.encrypt(PASS, &change.id)?;
+            v.unlock(PASS, UnlockScope::Full)?;
+            v.set_signing_window_allowed(&v.vault_id().unwrap(), true);
+            Ok::<_, VaultError>(())
+        });
+        self.engine.block_on(opened).unwrap();
+        let vault = self.s.vault.clone();
+        let full = vault.signing_window_remaining().unwrap();
+        (vault, full)
+    }
+
+    /// A grant the open window issues without asking.
+    pub(crate) fn window_grant(&self, max_credits: u64) -> String {
+        let purpose = dw_vault::GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits,
+        };
+        let none = dw_vault::Credential::None;
+        let granted = self.s.vault.authorize(purpose, Some(&self.wallet.0), none);
+        granted.unwrap().id
+    }
+
     /// Our identity at index 0 with its DashPay keys and `balance` credits,
     /// Erin a contact, Frank asking, Grace asked; Bob, Carol and Dave as
     /// their consts say.

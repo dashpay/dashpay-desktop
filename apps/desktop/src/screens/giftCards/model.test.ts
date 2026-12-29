@@ -449,7 +449,7 @@ describe("an open gift card order", () => {
       minMinor: null,
       maxMinor: null,
       stepMinor: null,
-      instructions: null,
+      instructions: null, links: [],
     };
     // CTX 2% discount beats Bitrefill +5% markup.
     const both = pickOffersForAmount(5000, amazonUs.ctx, null, null, { ctx: false, piggy: false, bitrefill: false }, bitrefillDetails);
@@ -558,7 +558,7 @@ describe("an open gift card order", () => {
         minMinor: 100_000,
         maxMinor: 500_000,
         stepMinor: 100_000,
-        instructions: null,
+        instructions: null, links: [],
       },
     );
     expect(jpyOffers).toHaveLength(1);

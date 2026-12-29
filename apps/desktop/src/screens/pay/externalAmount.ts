@@ -42,7 +42,7 @@ export interface ExternalPricing {
 }
 
 const DUFFS_PER_DASH = 100_000_000n;
-const MAX_ASSET_DECIMALS = 18;
+export const MAX_ASSET_DECIMALS = 18;
 
 export function numberToPriceString(n: number): string | null {
   if (!Number.isFinite(n) || n <= 0) return null;

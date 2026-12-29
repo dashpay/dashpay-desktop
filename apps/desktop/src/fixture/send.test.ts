@@ -43,15 +43,26 @@ async function prepared(r: Recipient) {
 it.each(["platform", "shielded"] as const)("keeps a %s request and routes its link back to the selected address", async (pool) => {
   fixture.world.dashpay = registered();
   await cmd.setUsernameInRequests(W, true);
-  const { address } = pool === "platform" ? await cmd.platformReceiveAddress(W) : await cmd.shieldedReceiveAddress(W);
+  const shown = pool === "platform" ? await cmd.platformReceiveAddress(W) : await cmd.shieldedReceiveAddress(W);
   const request = await cmd.createReceiveRequest(W, 12345, "A & B", "Dinner", true, pool);
-  expect(request).toMatchObject({ pool, address, username: pool === "shielded" ? null : "alice" });
+  const { address } = request;
+  expect(address === shown.address).toBe(pool === "platform");
+  expect(request).toMatchObject({ pool, username: pool === "shielded" ? null : "alice" });
   expect(await cmd.receiveRequests(W)).toEqual([request]);
   expect(await cmd.routeLink("testnet", request.uri)).toMatchObject({
     kind: "pay", uri: { address, amount: 12345, label: "A & B", message: "Dinner" }, username: request.username,
   });
   await cmd.deleteReceiveRequest(W, request.id);
   expect(await cmd.receiveRequests(W)).toEqual([]);
+});
+
+it("gives a different Shielded address each time, as long as the wallet's own", async () => {
+  const own = (await cmd.shieldedReceiveAddress(W)).address;
+  const seen = new Set([own]);
+  for (let i = 0; i < 40; i++) seen.add((await cmd.shieldedNewAddress(W)).address);
+  seen.add((await cmd.createReceiveRequest(W, null, null, null, null, "shielded")).address);
+  expect(seen.size).toBe(42);
+  expect([...seen].every((a) => a.length === own.length)).toBe(true);
 });
 
 describe("fixture receive username (DP3-03)", () => {
