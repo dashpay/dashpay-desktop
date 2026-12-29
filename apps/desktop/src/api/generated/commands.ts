@@ -8225,6 +8225,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.earlier_unconfirmed",
   "shielded.earlier_arrived",
   "shielded.earlier_unchecked",
+  "shielded.paid_since",
+  "shielded.paid_since_unread",
   "shielded.spend_pending",
   "shielded.spend_refused",
   "shielded.mixing_active",

@@ -87,6 +87,8 @@ export const SHIELDED_CODES = {
   earlierUnconfirmed: "shielded.earlier_unconfirmed",
   earlierArrived: "shielded.earlier_arrived",
   earlierUnchecked: "shielded.earlier_unchecked",
+  paidSince: "shielded.paid_since",
+  paidSinceUnread: "shielded.paid_since_unread",
   spendPending: "shielded.spend_pending",
   spendRefused: "shielded.spend_refused",
   storeClosed: "shielded.store_closed",

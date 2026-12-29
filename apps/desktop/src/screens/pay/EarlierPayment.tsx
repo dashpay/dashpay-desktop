@@ -132,9 +132,9 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     );
   }
   if (!asks) {
-    return came && came.to === earlier.to && came.duffs !== null ? (
+    return came && came.to === earlier.to ? (
       <p className="earlier-payment field-hint" role="status" data-testid="earlier-shown">
-        <span>{t.rich("pay.earlier.shown", { amount: amount(came.duffs) })}</span>
+        <span>{came.duffs === null ? t("pay.earlier.shownNoAmount") : t.rich("pay.earlier.shown", { amount: amount(came.duffs) })}</span>
       </p>
     ) : null;
   }
@@ -205,10 +205,15 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
 }
 
 /** After Review, before the payment's own: the earlier payments that may still go through. */
-export function EarlierWarning({ warns, tip, amount, onGo, onClose }: { warns: readonly EarlierPayment[]; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
+export function EarlierWarning({ warns, to, walletId, network, tip, amount, onGo, onClose }: { warns: readonly EarlierPayment[]; /** The address the new payment goes to. */ to: string | null; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
   const t = useT();
+  const finish = useFinishPayment(walletId, network);
   const name = tip ? nameIn(tipName(tip)) : null;
   const [first] = warns;
+  // A username paid again since: finishing the first one is offered too, behind its own review. Of several it couldn't
+  // say which one.
+  const finishes = !!tip && warns.length === 1 && finish.reviews(first.txid, to);
+  const why = finishes ? finish.why(first.txid) : null;
   const of = warns.length === 1 && first.duffs !== null ? amount(first.duffs) : null;
   const text = (): ReactNode => {
     if (warns.length > 1) return name ? t.rich("pay.earlier.warnSeveral", { count: warns.length, name }) : t("pay.earlier.warnSeveralAddress", { count: warns.length });
@@ -222,6 +227,20 @@ export function EarlierWarning({ warns, tip, amount, onGo, onClose }: { warns: r
         <DashButton variant="tintedGray" data-autofocus data-testid="earlier-back" onClick={onClose}>
           {t("transfer.shielded.unrecorded.back")}
         </DashButton>
+        {finishes && (
+          <DashButton
+            variant="tintedBlue"
+            data-testid="earlier-warning-finish"
+            disabled={why !== null}
+            why={why}
+            onClick={() => {
+              onClose();
+              finish.run(first.txid);
+            }}
+          >
+            {t("pay.earlier.finishGo")}
+          </DashButton>
+        )}
         <DashButton
           variant="filledBlue"
           data-testid="earlier-go"

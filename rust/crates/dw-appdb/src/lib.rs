@@ -101,6 +101,16 @@ pub fn local_scope(wallet_id: &str) -> String {
     format!("local:{wallet_id}")
 }
 
+/// Settings scope for the marks of a wallet's payments to Shielded addresses,
+/// which stay when the wallet is removed, as the dispatch journal's do.
+pub fn dispatch_scope(wallet_id: &str) -> String {
+    format!("shield-dispatch:{wallet_id}")
+}
+
+/// The keys, in [`dispatch_scope`], of whom each send from the Shielded balance
+/// paid by username, sealed by the vault.
+pub const SHIELDED_PAYEE_PREFIX: &str = "shielded_payee/";
+
 /// The `local:` key [`AppDb::insert_dp_contact_payout_durable`] writes
 /// beside a payout's row: a row without it was not written on this install
 /// (a `.dwbackup` restore), so its source record's absence proves nothing.
@@ -440,8 +450,18 @@ fn unfinished(set: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
 }
 
 /// Deletes every row of `wallet_id`: the tables [`WALLET_TABLES`] and its
-/// two settings scopes.
+/// two settings scopes. Whom its sends paid ([`SHIELDED_PAYEE_PREFIX`]) stays,
+/// sealed, with its dispatch marks: versions up to 1.0.2 kept that in its
+/// `local:` scope.
 fn delete_wallet_rows(tx: &rusqlite::Transaction<'_>, wallet_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE OR IGNORE settings_kv SET scope = ?1 WHERE scope = ?2 AND key GLOB ?3 || '*'",
+        params![
+            dispatch_scope(wallet_id),
+            local_scope(wallet_id),
+            SHIELDED_PAYEE_PREFIX
+        ],
+    )?;
     for table in WALLET_TABLES {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1"),
@@ -3552,6 +3572,41 @@ mod tests {
         assert_eq!(db.wallet_names().unwrap(), vec![(W2.into(), "n".into())]);
         assert_eq!(db.address_book(W2, None).unwrap().len(), 1);
         assert_eq!(db.locks(W2).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_wallet_keeps_whom_its_sends_paid() {
+        let db = AppDb::open_in_memory().unwrap();
+        let (old, now) = (local_scope(W), dispatch_scope(W));
+        let key = |id: &str| format!("{SHIELDED_PAYEE_PREFIX}{id}");
+        for (scope, id, value) in [
+            (&old, "1", "as 1.0.2 kept it"),
+            (&old, "2", "older"),
+            (&now, "2", "newer"),
+            (&local_scope(W2), "1", "another's"),
+        ] {
+            db.set_setting(scope, &key(id), Some(value)).unwrap();
+        }
+        db.set_setting(&old, "k", Some("v")).unwrap();
+        db.delete_wallet(W).unwrap();
+        // The removal may be finished later, too.
+        db.readmit_wallet(W).unwrap();
+        assert_eq!(db.settings_with_prefix(&old, "").unwrap(), []);
+        assert_eq!(
+            db.settings_with_prefix(&now, "").unwrap(),
+            [
+                (key("1"), "as 1.0.2 kept it".into()),
+                (key("2"), "newer".into())
+            ]
+        );
+        assert_eq!(
+            db.setting(&local_scope(W2), &key("1")).unwrap().as_deref(),
+            Some("another's")
+        );
+        assert_eq!(
+            db.settings_with_prefix(&dispatch_scope(W2), "").unwrap(),
+            []
+        );
     }
 
     #[test]
