@@ -279,10 +279,22 @@ test("a balance picked for someone else waits for a two-step payment to the next
   await twoStep(page);
   await page.getByTestId("pay-address").fill(OTHER);
   await amount(page, "0.5");
+  await expect(review(page)).toBeEnabled();
   await pick(page, "core");
   await expect(review(page)).toBeEnabled();
   await page.getByTestId("pay-address").fill(PAYEE);
   await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
+  await held(page);
+});
+
+test("a balance picked while the recipient is still being read waits for a two-step payment to them too", async ({ page }) => {
+  await twoStep(page);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("classify_address", undefined, true));
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("classify_address"))).toBe(true);
+  await pick(page, "core");
+  await amount(page, "0.5");
+  await release.evaluate((go) => go());
   await held(page);
 });
 
