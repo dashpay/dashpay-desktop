@@ -15,7 +15,7 @@ import { messageTable, t } from "../i18n";
 import { listed } from "../network/choice";
 import { INSTANT_COPY, type TemporaryOutcome } from "./instantOffer";
 import { PAY_WITH_COPY } from "./payWith";
-import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, stepOf, resultLine, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
+import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, leftOpen, resultLine, stepOf, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
 import { platformHoldText } from "../api/platformHold";
 import { progressOffer } from "./alerts";
 
@@ -600,7 +600,7 @@ function votingScreen(label: string, endsAt: number | null, date: (secs: number)
     lines.push(INSTANT_COPY.failure(instant.label, existing));
     actions.unshift(act("instantRetry", INSTANT_COPY.retry));
   }
-  return { kind: "voting", label, title: REG_COPY.voting.title, lines, step: null, busy: false, actions };
+  return { kind: "voting", label, title: leftOpen(endsAt) ? COPY.voting.title(label) : REG_COPY.voting.title, lines, step: null, busy: false, actions };
 }
 
 /** DP5-03 C2 (F2, D8): a claim's Done note on the request to its inviter; `null` when none was

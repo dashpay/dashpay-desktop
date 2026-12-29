@@ -59,7 +59,7 @@ export function coreGap(
   const confirming = take(pendingCoreDuffs(i.balance));
   // A pointer, not a subtraction: it takes nothing from what a reserve or a lock may explain.
   const coinjoin = rest > 0 && i.coinjoin?.inHomeDash ? i.coinjoin.duffs : 0;
-  // One mixing holds on the CoinJoin account is in that figure already.
+  // One on the CoinJoin account that mixing holds is in that figure already; any other there is said as not available.
   const reservedCoins = sum((c) => c.reserved && !c.userLocked && !c.coinjoinDenominated && !(coinjoin > 0 && c.coinjoinAccount));
   const reserved = shows(reservedCoins) ? take(reservedCoins) : 0;
   // Locked coins Home's figure holds: settled (not pending), mature, not kept out of every balance. A masternode

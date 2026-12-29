@@ -486,7 +486,7 @@ function RequestCard({ walletId, main, contest, inputs }: { walletId: string; ma
             <DashButton variant="tintedBlue" size="small" data-testid="profile-instant" disabled={keysFirst !== null} why={keysFirst} whyId={`${id}-keys`} onClick={() => chooseName(b, walletId, main.identity, true)}>
               {PROFILE_COPY.request.instant}
             </DashButton>
-            {!leftOpen(contest.endsAt) && <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>}
+            {!leftOpen(read.data?.endsAt ?? contest.endsAt) && <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>}
           </>
         )}
         {m.short && (

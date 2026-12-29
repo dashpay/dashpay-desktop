@@ -461,6 +461,12 @@ describe("refusals of a start", () => {
     expect(startErrorText(new Error("boom"), amount)).toBe("Something went wrong.");
   });
 
+  it("a request whose vote was left open for good is not said to have begun", () => {
+    const m = screenModel(row({ phase: "contested", waiting: null, contestEndsAt: 9_223_372_036_854_775 }), I);
+    expect(m).toMatchObject({ kind: "voting", title: expect.stringMatching(/^Voting – @/) });
+    expect(m.lines).toContain("Voting has ended without a result.");
+  });
+
   it("claim nothing of money: an earlier press, before a restart too, may have paid", () => {
     const refusals = [
       "registration.coins_locked", "registration.not_synced", "registration.quote_changed", "registration.shielded_not_ready", "registration.funding_unknown_recent",

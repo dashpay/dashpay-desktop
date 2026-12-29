@@ -581,6 +581,22 @@ describe("a move into Shielded that waits for the user's Finish", () => {
     expect(ui.get()).toMatchObject({ route: "home", poolSheet: null });
   });
 
+  it("also a late one this session sent that covers the price by less than the fee a lock is guessed to lose", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = start("empty-activity");
+    app.world.lock = { ...app.world.lock, encrypted: true, state: "unlocked" };
+    app.world.paymentAuth = true;
+    shieldSending(walletId, 3_000_000)({ txid: TXID, state: { kind: "proofWaiting" } } as never);
+    app.shields({ duffs: 3_210_000 });
+    app.finisher.update({ shields: app.world.pending.shielded!.pendingShields, funds: null, shieldReady: true });
+    await vi.waitFor(() => expect(app.finisher.shieldsToFinish).toHaveLength(1));
+    await app.settled();
+    vi.setSystemTime(Date.now() + LATE_MS);
+    const html = app.page();
+    expect(has(html, "join-finish")).toBe(true);
+    expect(has(html, "join-receive")).toBe(false);
+  });
+
   it("never where finishing it would still be too little, nor beside a Dash wallet that pays", async () => {
     const small = await asks(1_000_000);
     expect(has(await small.settled(), "join-receive")).toBe(true);

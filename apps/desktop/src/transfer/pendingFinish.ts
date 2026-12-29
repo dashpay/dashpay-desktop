@@ -175,7 +175,7 @@ export class PendingFinisher extends Model {
     return { waits: state === "pending" || state === "needsUser", lateAt: this.seenAt(key("shielded", s.txid)) + LATE_MS };
   }
 
-  /** The open moves into the wallet's own Shielded balance that only the user's Finish goes on with, a late one too. */
+  /** The open moves into the wallet's own Shielded balance whose finish the vault asks a credential for, late ones too. */
   get shieldsToFinish(): PendingShield[] {
     return (this.#inputs.shields ?? []).filter((s) => !paysOther(s) && !s.consumptionUnknown && this.#entries.get(key("shielded", s.txid))?.stop?.kind === "needsUser");
   }

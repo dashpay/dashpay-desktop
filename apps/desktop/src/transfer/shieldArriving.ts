@@ -18,9 +18,10 @@ const useFinisher = (walletId: string) => {
  * waits; `finish` leads to where Home offers it. */
 export function useShieldToFinish(walletId: string): { duffs: number | null; finish: () => void } {
   const finisher = useFinisher(walletId);
+  const { moves } = useSyncExternalStore(onShieldArrivals, () => shieldArrivals(walletId));
   const open = finisher.shieldsToFinish;
   return {
-    duffs: open.length === 0 ? null : open.reduce((n, s) => n + gainOf(s.duffs), 0),
+    duffs: open.length === 0 ? null : open.reduce((n, s) => n + (moves.find((m) => m.txid === s.txid)?.duffs ?? gainOf(s.duffs)), 0),
     // A late one is a line of Home's own; until then its Finish is in the balance's sheet.
     finish: () => navigate("home", { poolSheet: finisher.transfers.some((p) => p.kind === "shielded" && p.state === "needsUser" && !paysOther(p)) ? "shielded" : null }),
   };
