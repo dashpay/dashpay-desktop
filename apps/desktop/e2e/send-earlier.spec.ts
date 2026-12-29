@@ -362,3 +362,25 @@ test("once the payment's own move is settled, Send goes on by itself with the Da
   await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
   expect(await made(page, PAID)).toEqual(["unshield_to_core", "draft_broadcast"]);
 });
+
+test("a balance the user picked, and its Max, stay as the earlier payment is settled", async ({ page }) => {
+  await open(page);
+  await poolNews(page, { balance: "0" });
+  await seedEarlier(page, { used: true });
+  await toMallory(page);
+  await expect(question(page)).toBeVisible();
+  // Its tile is on already where the wallet chose it.
+  await pick(page, "shielded");
+  await pick(page, "core");
+  await expect(note(page)).toContainText(PUBLIC);
+  await page.getByTestId("pay-max").click();
+  await expect(page.getByTestId("pay-amount")).toHaveValue("5.00");
+  const max = await page.getByTestId("pay-amount").inputValue();
+  await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.pendingShields = []));
+  await poolNews(page, {});
+  await page.waitForTimeout(1_000);
+  await expect(page.getByTestId("pay-amount")).toHaveValue(max);
+  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
+  await expect(note(page)).toContainText(PUBLIC);
+  await expect(review(page)).toBeEnabled();
+});

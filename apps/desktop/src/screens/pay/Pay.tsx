@@ -670,11 +670,11 @@ export function Pay({
     }
     const keepShielded = !addressPicked && someOpen;
     if (sheets.held || (!addressPicked && openUnread && !someOpen)) return;
+    if (addressPicked) keptFor.current = null;
     const freed = !someOpen && keptFor.current === found.identity;
     // Again when the address picked is no longer published, one the wallet chose is no longer to be paid by itself, or
     // the payment it kept their Shielded one for is settled or answered for.
     if (tip && !freed && (tip.kind === "shielded" || !keepShielded)) return;
-    keptFor.current = keepShielded ? found.identity : null;
     const duffsOf = (r: PoolReading) => (typeof r === "number" ? r : r === "loading" ? undefined : 0);
     const kind = (keepShielded ? "shielded" : explicit !== null ? kindFrom(explicit, payable) : null) ?? startKind(payable, {
       // Coins the user chose pay it, whatever they hold now: their figure decides nothing, so nothing waits for it.
@@ -685,6 +685,7 @@ export function Pay({
       // Mixed can be the form's own pick, so it moves no payment to another address than their balances decide.
     }, advanced.coins === "selected" ? "core" : null);
     if (!kind) return;
+    keptFor.current = keepShielded ? found.identity : null;
     // The address the form paid is gone: what was filled for it does not carry to another kind of payment.
     if (userKind?.identity === found.identity) {
       if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
