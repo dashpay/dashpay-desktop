@@ -13,7 +13,7 @@ import { CameraIcon, QrSources } from "../../components/qrSources";
 import { ScanScreen } from "../../components/ScanScreen";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
-import { initials, NETWORK_DEBOUNCE_MS, networkPrefix, publicly, relationTitle, SEARCH_DEBOUNCE_MS } from "../../contacts/model";
+import { initials, NETWORK_DEBOUNCE_MS, NETWORK_LIMIT, NETWORK_LIMIT_MAX, NETWORK_SHOWN, networkPrefix, publicly, relationTitle, SEARCH_DEBOUNCE_MS } from "../../contacts/model";
 import { useNetworkSearch, useScreenScanMode } from "../../contacts/queries";
 import { useUsernameCheck } from "../../dashpay/queries";
 import { shortAddress } from "../../format/tx";
@@ -146,6 +146,10 @@ export function RecipientField({
   const localText = useDebounced(localQuery.replace(/^@/, ""), SEARCH_DEBOUNCE_MS);
   const prefix = networkPrefix(search.replace(/^@/, ""));
   const lookup = useDebounced(prefix, NETWORK_DEBOUNCE_MS);
+  // The first page keeps the picker compact. Show more asks the same search for the next page,
+  // while keeping the text, amount and any already selected recipient untouched.
+  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, limit: NETWORK_LIMIT });
+  const networkLimit = networkPage.prefix === lookup ? networkPage.limit : NETWORK_LIMIT;
   // "all" is a window's list on a click in the empty field: recent contacts, wallets, then every contact.
   const browsingAll = popup === "all";
   const browsingContacts = popup === "contacts" || browsingAll;
@@ -153,13 +157,14 @@ export function RecipientField({
   const browsing = browsingContacts || browsingWallets;
   const local = usePayPicker(walletId, browsingContacts || localQuery ? identity : null, browsingContacts ? "" : localText);
   const frequent = useFrequentContacts(walletId, browsingContacts ? identity : null);
-  const remote = useNetworkSearch(walletId, identity ?? "", !browsing && identity && lookup === prefix ? lookup : null);
+  const remote = useNetworkSearch(walletId, identity ?? "", !browsing && identity && lookup === prefix ? lookup : null, networkLimit);
   const savedBook = useQuery({ queryKey: ["pay-saved-addresses", walletId], queryFn: () => b.addressBook(walletId, "send"), enabled: search !== "" && !disabled, staleTime: 0, retry: false });
   const saved = search ? savedMatches(savedBook.data ?? [], search.replace(/^@/, "")) : [];
   const listing = browsingContacts || localText === localQuery.replace(/^@/, "") ? pickerListing({ data: local.data, placeholder: local.isPlaceholderData, failed: local.isError }) : null;
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
-  const hits = remoteReady && !remote.isError && !browsing && search !== "" ? remote.data : undefined;
-  const networkHits = listing ? pickerHits(hits, listing) : null;
+  const retainMoreResults = networkLimit > NETWORK_LIMIT && remote.data !== undefined;
+  const hits = !browsing && search !== "" && lookup === prefix && ((remoteReady && !remote.isError) || retainMoreResults) ? remote.data : undefined;
+  const networkHits = listing ? pickerHits(hits, listing, networkLimit === NETWORK_LIMIT ? NETWORK_SHOWN : networkLimit) : null;
   const options = listing && !browsingWallets ? recipientSuggestions(listing, hits) : [];
   const fallbackMatched = walletFallback || (addressFallback && options.length > 0);
   const listedWallets = browsingWallets || browsingAll ? wallets : browsingContacts ? (phone ? wallets : []) : matchedWallets;
@@ -270,6 +275,20 @@ export function RecipientField({
   const checking = walletChecking || (!!check && !address && !found && !disabled && !resolved);
   const hasOptions = open && optionRows.length > 0;
   const activeRow = hasOptions ? optionRows.find((row) => row.key === active) : undefined;
+  const moreAvailable = !browsing && lookup === prefix && networkLimit < NETWORK_LIMIT_MAX && ((remote.data?.length ?? 0) >= networkLimit || networkHits?.more === true);
+  const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
+  const moreFailed = moreRequested && remote.isError && !remote.isFetching;
+  const loadingMoreBefore = useRef(false);
+  const loadMore = () => {
+    if (lookup === null) return;
+    setNetworkPage({ prefix: lookup, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
+  };
+  useEffect(() => {
+    if (loadingMoreBefore.current && moreRequested && !remote.isFetching && !moreAvailable) {
+      listbox.current?.focus({ preventScroll: true });
+    }
+    loadingMoreBefore.current = moreRequested && remote.isFetching;
+  }, [moreAvailable, moreRequested, remote.isFetching]);
   useEffect(() => {
     if (hasOptions && browsing && selectedRecipient) listbox.current?.focus({ preventScroll: true });
   }, [hasOptions, browsing, selectedRecipient]);
@@ -563,10 +582,19 @@ export function RecipientField({
                 );
               })}
             </div>}
-            {!browsingWallets && networkHits?.more && prefix !== null && (
-              <DashButton variant="tintedBlue" size="small" data-testid="contacts-network-more" onClick={() => navigate("contacts", { addContact: { walletId, query: prefix, hit: null }, contact: null, contactPrefill: null })}>
-                {t("contacts.network.more")}
-              </DashButton>
+            {!browsingWallets && (moreAvailable || (moreRequested && remote.isFetching) || (moreRequested && remote.isError)) && prefix !== null && (
+              <p role="status" data-testid={moreFailed ? "contacts-network-more-error" : undefined}>
+                {moreFailed && <>{t("pay.contact.searchFailed")} {" "}</>}
+                <DashButton
+                  variant="tintedBlue"
+                  size="small"
+                  data-testid={moreFailed ? "contacts-network-more-retry" : "contacts-network-more"}
+                  disabled={remote.isFetching}
+                  onClick={() => void (moreFailed ? remote.refetch() : loadMore())}
+                >
+                  {remote.isFetching ? t("contacts.activity.loadingMore") : moreFailed ? t("pay.contact.retry") : t("contacts.network.more")}
+                </DashButton>
+              </p>
             )}
             {showDashPayStatus && (identity === null ? (
               owner.kind === "starting" ? (
@@ -583,7 +611,7 @@ export function RecipientField({
               )
             ) : (
               <>
-                {(local.isError || (!browsing && remoteReady && remote.isError)) && (
+                {(local.isError || (!browsing && remoteReady && remote.isError && !moreRequested)) && (
                   <p role="status" data-testid={local.isError ? "pay-picker-error" : "contacts-network-error"}>
                     {t("pay.contact.searchFailed")}{" "}
                     <DashButton size="small" variant="tintedBlue" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
