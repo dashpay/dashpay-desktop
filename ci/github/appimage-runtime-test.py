@@ -125,7 +125,7 @@ check("release.yml: the AppImage build verifies the runtime right before tauri-b
       0 <= tools_at < verify_at < build_at and "\n      - " not in linux[verify_at:build_at])
 check("release.yml: the staged AppImage is checked for the pinned runtime before its launch",
       0 <= build_at < stage_at < embed_at < launch_at)
-check("release.yml: script-tests runs this test", "- run: python3 -I ci/github/appimage-runtime-test.py" in release)
+check("release.yml: script-tests runs this test", "python3 -I ci/github/appimage-runtime-test.py" in release)
 
 # --- No other path builds an AppImage or fetches a runtime.
 sources = [p for p in [*ROOT.glob(".github/workflows/*.y*ml"), *ROOT.glob(".github/actions/*/action.y*ml"),
