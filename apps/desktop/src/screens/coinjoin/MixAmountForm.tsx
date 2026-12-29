@@ -100,8 +100,6 @@ export function MixAmountForm({
   const [explaining, setExplaining] = useState(false);
   const startButton = useRef<HTMLButtonElement>(null);
   const text = flow.text.trim();
-  const mask = shown.masked();
-  const hidden = discreet && flow.text !== "" && flow.maxText === flow.text;
   const most = coreDuffs !== null && coinjoin && settings && limits && !otherMixers.isPending
     ? mixAmountMax(coreDuffs, coinjoin, settings, limits, others)
     : null;
@@ -116,6 +114,9 @@ export function MixAmountForm({
       setMaxProblem(result.text);
     }
   };
+  // Max's figure is what the mixer can take from Core: in discreet mode it shows masked until it is typed over.
+  const mask = shown.masked();
+  const hidden = discreet && flow.text !== "" && flow.maxText === flow.text;
   const parsed = useQuery({ queryKey: ["parseAmount", shown.unit, text], queryFn: () => b.parseAmount(text, shown.unit), enabled: text !== "", staleTime: Infinity });
   const typed = text === "" ? null : parsed.isPending ? undefined : typeof parsed.data === "number" && parsed.data > 0 ? parsed.data : null;
   const amount = upTo && text === "" ? (most !== null && most > 0 ? most : null) : typed;
@@ -178,11 +179,9 @@ export function MixAmountForm({
     ? MIX_AMOUNT_COPY.start
     : phone || amount == null || !plan
       ? MIX_AMOUNT_COPY.mix
-      : hidden
-        ? MIX_AMOUNT_COPY.mix
-        : text === ""
+      : text === ""
         ? MIX_AMOUNT_COPY.mixUpTo(capText(plan.maxCoreDuffs))
-      : MIX_AMOUNT_COPY.mixAmount(`${shown.brief(amount)} ${shown.name}`);
+        : MIX_AMOUNT_COPY.mixAmount(hidden ? mask : `${shown.brief(amount)} ${shown.name}`);
   const Actions = onCancel ? PlainActions : ActionBar;
   return (
     <div className="topup-form">
@@ -235,7 +234,8 @@ export function MixAmountForm({
             }}
           />
         </label>
-        {!discreet && <DashButton
+        {!discreet && (
+          <DashButton
             {...keepsKeypad}
             variant="tintedBlue"
             size="medium"
@@ -248,7 +248,8 @@ export function MixAmountForm({
             onClick={fillMax}
           >
             {T.max}
-          </DashButton>}
+          </DashButton>
+        )}
         {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={hidden} className="ph-amount-sub" testId="mix-amount-fiat" />}
       </div>
       {phone ? (

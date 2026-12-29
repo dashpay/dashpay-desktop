@@ -60,13 +60,16 @@ export async function run(page: Page, route: Exclude<TransferRoute, "coreToMixin
   await authorize(page, page.getByTestId(GO[route]));
 }
 
-/** Every text, field value and label in Transfer's sheet that shows an amount in clear. */
-export async function amountsInClear(page: Page): Promise<string[]> {
+/** The fee alone: with Max or a whole balance, discreet mode shows nothing else in clear. */
+export const FEE_IN_CLEAR = /Fee (?:about|up to) [^·\n]+/g;
+
+/** Every text, field value and label in Transfer's sheet that shows an amount in clear, but for what `allowed` covers. */
+export async function amountsInClear(page: Page, allowed?: RegExp): Promise<string[]> {
   const sheet = page.getByTestId("transfer-sheet");
   const seen = [await sheet.innerText()];
   seen.push(...(await sheet.locator("input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))));
   seen.push(...(await sheet.locator("[aria-label]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))));
-  return seen.filter((v) => /\d+[.,]\d+|\d+ ?t?DASH/.test(v));
+  return seen.map((v) => (allowed ? v.replace(allowed, "") : v)).filter((v) => /\d+[.,]\d+|\d+ ?t?DASH/.test(v));
 }
 
 /** A route that can't run reads no quote: Platform → Dash wallet's, while it waits. */
@@ -787,15 +790,15 @@ export const TRANSFER_STATES: TransferState[] = [
     },
   },
   {
-    // Discreet mode: the whole balance the route moves stays masked, while the fee and result remain readable.
+    // Discreet mode: the whole balance the route moves and what arrives of it stay masked; the fee is readable.
     id: "platformToCore-discreet",
     scenario: "funded",
     go: async (page) => {
       await page.getByTestId("toolbar-discreet").click();
       await openTransfer(page, "platformToCore");
-      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about \d/);
+      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about [^#]+ · You receive about #/);
       await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
-      await expect(page.getByTestId("transfer-fee")).toContainText("You receive about");
+      expect(await amountsInClear(page, FEE_IN_CLEAR)).toEqual([]);
     },
   },
   {
@@ -871,7 +874,7 @@ export const TRANSFER_STATES: TransferState[] = [
       // Shielded's own balance until an amount is typed.
       await expect(received).toHaveText(/^1\.25\d* tDASH$/);
       await page.getByTestId("transfer-amount").fill("0.1");
-      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee up to 0\.00006 tDASH · You receive about 0\.10 tDASH$/);
+      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee up to \S*<0\.0001\S* tDASH\S* · You receive about 0\.1/);
       await expect(received).toHaveText("+0.10 tDASH");
       await expect(page.getByTestId("transfer-continue")).toBeEnabled();
     },

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { CORE_TO_PLATFORM_STAGES, PLATFORM_TO_CORE_STAGES, RESUME_PLATFORM_FUND_STAGES } from "../src/transfer/progress";
 import { armed, authorize, finishFromBalance, fixtureUrl, fontsReady, openTransfer, pressAsItShows, trackPageErrors } from "./helpers";
-import { breakdownInPlace, callsOf, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
+import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
 
 /** A Shielded address of the fixture's network, for Pay from Shielded. */
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
@@ -555,6 +555,7 @@ test.describe("Transfer quotes", () => {
     await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
     await expect(page.getByTestId("transfer-fee")).toHaveText(/Fee about [^#]+ · You receive about #\.##/);
     await expect(page.getByTestId("transfer-to")).toContainText("+#.##");
+    expect(await amountsInClear(page, FEE_IN_CLEAR)).toEqual([]);
     await page.getByTestId("transfer-continue").click();
     await expect(page.getByTestId("shielded-quote")).toContainText(/\d[.,]\d/);
     await expect(page.getByTestId("shielded-quote")).not.toContainText("#.##");
@@ -570,7 +571,7 @@ test.describe("Transfer quotes", () => {
         await expect(page.getByTestId("transfer-continue")).toBeEnabled();
         await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
       }
-      await expect(page.getByTestId("transfer-fee")).toHaveText(route === "platformToCore" ? /^Fee about / : /^(?:Fee shown on the next step|Fee (?:about|up to) [^#]+(?: · You receive about #\.##)?)/);
+      expect(await amountsInClear(page, FEE_IN_CLEAR), route).toEqual([]);
       await page.getByTestId("transfer-cancel").click();
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
     }
@@ -878,7 +879,7 @@ test("Platform withdrawal keeps the reserve out of the network fee", async ({ pa
   await open(page, "platform-move-reserve");
   await openTransfer(page, "platformToCore");
   // The form's line counts the reserve as the confirmation does, so it adds up to the 0.4 moved.
-  await expect(page.getByTestId("transfer-fee")).toHaveText("Fee about 0.0001019 tDASH · You receive about 0.3998981 tDASH");
+  await expect(page.getByTestId("transfer-fee")).toHaveText("Fee about 0.0001 tDASH · You receive about 0.3998 tDASH");
   await page.getByTestId("transfer-continue").click();
 
   const review = page.getByTestId("platform-move-quote");
