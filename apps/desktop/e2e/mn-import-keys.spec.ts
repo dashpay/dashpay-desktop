@@ -143,12 +143,14 @@ test("a list pasted into the middle keeps the lines around it, and typing goes o
 test("deleting from an empty line into the last one takes only what is selected", async ({ page }) => {
   await open(page, "K1\n\nK2\nK3");
   await paste(page);
-  await box(page).evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(3, 7));
+  const select = () => box(page).evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(3, 7));
+  await select();
   await page.keyboard.press("Backspace");
   await expect(box(page)).toHaveValue("K1\nK3");
   await expect(count(page)).toHaveText("2 keys");
   await page.keyboard.press("ControlOrMeta+Z");
   await expect(box(page)).toHaveValue("K1\n\nK2\nK3");
+  await select();
   await page.keyboard.press("Backspace");
   await expect(box(page)).toHaveValue("K1\nK3");
   await page.keyboard.type("z");
