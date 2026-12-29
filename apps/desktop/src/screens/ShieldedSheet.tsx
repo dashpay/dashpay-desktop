@@ -143,12 +143,11 @@ export function slowText(steps: number): string {
   return secs <= 60 ? C.confirm.slow : translate("transfer.shielded.confirm.slowSteps", { count: Math.ceil(secs / 60) });
 }
 
-function ConfirmStep({ flow, walletId, status, fmt }: { flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats> }) {
+function ConfirmStep({ flow, walletId, status, fmt, network }: { flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
   const quote = useShieldedQuote(walletId, flow.request);
   const q = quote.data;
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
-  const { duffs, credits } = fmt;
   const masked = useFormats(network);
   const notes = q?.kind === "add" && coreMax ? coreMaxNotes(q.quote.max, masked.duffs) : [];
   const kind = flow.kind;
@@ -389,7 +388,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
-      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={clearFmt} />}
+      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
       {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={clearFmt} network={network} />}
       {(step === "checkActivity" || step === "balanceUnavailable") && (
         <>

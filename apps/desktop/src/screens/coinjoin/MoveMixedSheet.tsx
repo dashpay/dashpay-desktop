@@ -53,7 +53,6 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
   const discreet = useUi((s) => s.discreet);
   const exact = (duffs: number) => display.withUnit(duffs);
   const balance = (duffs: number) => (discreet ? display.masked() : exact(duffs));
-  const credits = (c: string) => exact(creditsToDuffs(c));
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
   const { step, plan, result, shieldQuote: quote, consolidation } = flow;
