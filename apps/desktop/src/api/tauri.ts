@@ -221,6 +221,7 @@ export class IpcBackend implements Backend {
   shieldPaymentQuote = cmd.shieldPaymentQuote;
   shieldPayment: Backend["shieldPayment"] = (walletId, to, duffs, grant, coins, payee, accept = []) => cmd.shieldPayment(walletId, to, duffs, grant, coins, payee, accept);
   earlierPayments = (...a: Parameters<typeof cmd.earlierPayments>) => orUnavailable(cmd.earlierPayments(...a));
+  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => orUnavailable(cmd.earlierWarned(...a));
   answerEarlierPayment = (...a: Parameters<typeof cmd.answerEarlierPayment>) => orUnavailable(cmd.answerEarlierPayment(...a));
   shieldFromCore: Backend["shieldFromCore"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.shieldFromCore(walletId, amount, grant, progressId ?? null));
   resumeShield = (...a: Parameters<typeof cmd.resumeShield>) => orUnavailable(cmd.resumeShield(...a));

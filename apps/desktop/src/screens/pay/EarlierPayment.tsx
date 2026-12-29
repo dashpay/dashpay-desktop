@@ -210,9 +210,18 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
 /** After Review, before the payment's own: the earlier payments that may still go through. */
 export function EarlierWarning({ warns, to, walletId, network, tip, amount, onGo, onClose }: { warns: readonly EarlierPayment[]; /** The address the new payment goes to. */ to: string | null; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
   const t = useT();
+  const b = useBackend();
   const finish = useFinishPayment(walletId, network);
   const name = tip ? nameIn(tipName(tip)) : null;
   const [first] = warns;
+  // Read here, whatever is chosen next: if one arrives, the engine says so before the next payment to them. The
+  // warning waits for nothing, and the next one says it again.
+  const shown = warns.map((p) => p.txid).join();
+  const identity = tip?.identity ?? null;
+  const username = tip?.username ?? null;
+  useEffect(() => {
+    if (to !== null) void b.earlierWarned(walletId, to, identity === null ? null : { identity, username }, shown.split(",")).catch(() => undefined);
+  }, [b, walletId, to, identity, username, shown]);
   // A username paid again since: finishing the first one is offered too, behind its own review. Of several it couldn't
   // say which one.
   const finishes = !!tip && warns.length === 1 && finish.reviews(first.txid, to);

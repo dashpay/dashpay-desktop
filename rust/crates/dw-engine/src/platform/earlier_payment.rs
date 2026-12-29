@@ -989,7 +989,7 @@ pub(super) async fn standing(
         })
         .collect();
     // The one that Send says it of at once: it warns of a `Warn` one only at
-    // Review. One that was never sent can't arrive.
+    // Review ([`warned`]). One that was never sent can't arrive.
     if let Some((e, state)) = states.iter().find(|(_, state)| *state != State::Warn)
         && e.sent
     {
@@ -1006,6 +1006,41 @@ pub(super) async fn standing(
             state,
         })
         .collect())
+}
+
+/// Send warned the user that the payments by locks `txids` to `person` may
+/// still go through. That is noted ([`tell_key`]), whatever they choose then,
+/// also of one that arrived since it was listed; not of one that was refused,
+/// that has an answer, or that a new payment went past or a Finish sent.
+pub(super) async fn warned(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    to: &str,
+    payee: Option<&ShieldPayee>,
+    txids: &[String],
+) -> Result<(), ShieldedError> {
+    let person = person(lib, to, payee)?;
+    // Whoever records an arrival, a refusal or an answer holds it too.
+    let held = pool::wallet_lock(session, wallet);
+    let _held = held.lock().await;
+    if !session.leases.journal_ready() {
+        return Err(pool::journal_unread(session));
+    }
+    let payments = session.leases.shield_payments(wallet);
+    let marks = marks(session, wallet).await?;
+    let rows = lib.shield_locks().await;
+    let left = remaining_of(session, wallet, LockKindId::Shielded).await?;
+    let open: Vec<Txid> = (to_person(session, &marks, &payments, &person).into_iter())
+        .map(|(p, _)| p)
+        .filter(|p| txids.contains(&p.txid.to_string()))
+        .filter(|p| !refused(p, &rows, &left, &marks))
+        .filter(|p| marks.get(&tell_key(p.txid)).is_none_or(|tell| tell != TOLD))
+        .filter(|p| read_said(marks.get(&said_key(p.txid)).map(String::as_str)).is_empty())
+        .map(|p| p.txid)
+        .collect();
+    mark_to_tell(session, wallet, &open, TELL).await?;
+    Ok(())
 }
 
 /// The unsettled payments to `person` that concern a new one, and what a look

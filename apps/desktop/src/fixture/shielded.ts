@@ -92,11 +92,13 @@ export interface ShieldedWorld {
   /** What `earlier_payments` says of an open payment, by its lock's txid; unset: by its state. */
   earlier?: Partial<Record<string, EarlierState>>;
   /** What the next look at an earlier payment comes to: its arrival, for one the user answered or was warned of or
-   * (`meanwhile`) also for one "Not confirmed", or no answer. */
+   * (`meanwhile`) for any, or no answer. */
   look?: "arrived" | "unchecked" | "meanwhile";
   /** Payments that arrived after the user had been told that it is not known, or had said that they didn't, until they
    * were shown that. */
   untold?: PendingShield[];
+  /** The open payments that Send warned the user of. */
+  warned?: string[];
   /** What a Finish comes to before it uses its approval: its Dash had been used, or later payments can't be read. */
   finish?: "arrived" | "used" | "unread";
   activity: ShieldedActivity[];
@@ -925,11 +927,12 @@ const paidThem = (p: PendingShield, to: string, payee: ShieldPayee | null) => !p
 
 /** Any look settles an answered payment whose note is there; unless the user said that it had, they are still to be told. */
 function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
-  const came = s.look === "arrived" || s.look === "meanwhile" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid) || (s.look === "meanwhile" && p.used)) && paidThem(p, to, payee)) : undefined;
+  const doubted = (p: PendingShield) => !!p.said || accepted.includes(p.txid) || !!p.used || !!s.warned?.includes(p.txid);
+  const came = s.look === "arrived" || s.look === "meanwhile" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid) || s.look === "meanwhile") && paidThem(p, to, payee)) : undefined;
   if (!came) return;
   s.look = undefined;
   s.pendingShields = s.pendingShields.filter((p) => p !== came);
-  if (!came.said?.arrived) s.untold = [...(s.untold ?? []), came];
+  if (doubted(came) && !came.said?.arrived) s.untold = [...(s.untold ?? []), came];
 }
 
 /** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
@@ -1238,6 +1241,11 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
   },
   shield_payment_quote: ({ walletId, to, amountDuffs, coins }: { walletId: string; to: string; amountDuffs: number; coins: OutPoint[] | null }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs, coins),
   earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => earlierOf(shieldedOf(ctx, walletId, "earlier_payments"), to, payee),
+  earlier_warned: ({ walletId, to, payee, txids }: { walletId: string; to: string; payee: ShieldPayee | null; txids: string[] }, ctx: Ctx): void => {
+    const s = shieldedOf(ctx, walletId, "earlier_warned");
+    const open = s.pendingShields.filter((p) => txids.includes(p.txid) && !p.said && paidThem(p, to, payee)).map((p) => p.txid);
+    s.warned = [...new Set([...(s.warned ?? []), ...open])];
+  },
   answer_earlier_payment: ({ walletId, txid, arrived }: { walletId: string; txid: string; arrived: boolean }, ctx: Ctx): PaymentArrival => {
     const s = shieldedOf(ctx, walletId, "answer_earlier_payment");
     if (s.untold?.some((x) => x.txid === txid)) {

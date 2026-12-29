@@ -662,7 +662,7 @@ fn found(lib: &FakeShielded, id: u8, to: OrchardAddress, credits: u64) {
 }
 
 /// Someone else.
-fn another() -> OrchardAddress {
+pub(super) fn another() -> OrchardAddress {
     address_of(9)
 }
 

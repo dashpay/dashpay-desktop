@@ -1021,6 +1021,26 @@ impl DashPay {
         .await
     }
 
+    /// Notes that Send warned the user of the payments by locks `txids` to the
+    /// person `to` and `payee` name (`EarlierState::Warn`), whatever they choose
+    /// then: one of them that arrives is told before the next payment to them
+    /// (`shielded.earlier_arrived`). Not of one that was refused or has an
+    /// answer; it asks no network.
+    pub async fn earlier_warned(
+        &self,
+        to: String,
+        payee: Option<ShieldPayee>,
+        txids: Vec<String>,
+    ) -> Result<(), ShieldedError> {
+        valid_payee(payee.as_ref())?;
+        let wallet = self.wallet_id;
+        on_pool(&self.session, wallet, move |session, lib| async move {
+            let payee = payee.as_ref();
+            super::earlier_payment::warned(&session, wallet, &lib, &to, payee, &txids).await
+        })
+        .await
+    }
+
     /// Keeps whether the user says that the payment by lock `txid` `arrived`,
     /// after a look that proves its Dash used and finds no sign that it did;
     /// else no answer. It signs and sends nothing, and settles nothing. A later

@@ -413,6 +413,42 @@ for (const theme of FUNCTIONAL_THEMES) {
     }
   });
 
+  for (const then of ["Back", "nothing"] as const)
+    test(`an arrival after the warning and ${then === "Back" ? "Back is said" : "one that was never shown stops nothing"} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme);
+      await fill(page, "core", address);
+      await expect(page.getByTestId("pay-continue")).toBeEnabled();
+      if (then === "Back") {
+        // The first note fails: the warning shows all the same, with no error, and the next one notes it again.
+        await page.evaluate(() => Object.defineProperty(window.__dwFixture!.world.pending.shielded!, "warned", { configurable: true, get: () => [], set: () => { throw new Error("not noted"); } }));
+        for (let i = 0; i < 2; i++) {
+          await page.getByTestId("pay-continue").click();
+          await expect(page.getByTestId("earlier-warning-text")).toBeVisible();
+          await expect(page.getByRole("alert")).toHaveCount(0);
+          await page.getByTestId("earlier-back").click();
+          await expect(page.getByTestId("earlier-warning")).toHaveCount(0);
+          if (i === 0) await page.evaluate(() => { delete window.__dwFixture!.world.pending.shielded!.warned; });
+        }
+      }
+      expect((await calls(page)).filter((c) => c === "earlier_warned")).toHaveLength(then === "Back" ? 2 : 0);
+      await page.getByTestId("sidebar-home").click();
+      await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.look = "meanwhile"; });
+      await page.getByTestId("sidebar-pay").click();
+      await page.getByRole("button", { name: "Clear recipient" }).click();
+      await fill(page, "core", address);
+      await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId("pay-route-go"));
+      if (then === "Back") {
+        await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+        await page.getByTestId("pay-route-review-again").click();
+        await expect.poll(() => untold(page)).toEqual([]);
+        await authorize(page, page.getByTestId("pay-route-go"));
+      }
+      await expect(page.getByTestId("pay-route-refused")).toHaveCount(0);
+      await expect.poll(async () => (await calls(page)).includes("shield_payment")).toBe(true);
+    });
+
   test(`a username waits for Finish, and Finish frees it · ${theme}`, async ({ page }) => {
     await opened(page, theme);
     await fill(page, "shielded", null);
