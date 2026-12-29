@@ -199,6 +199,17 @@ describe("fixture Sign/Verify", () => {
 });
 
 describe("fixture PSBT", () => {
+  it.each([
+    ["rescanning", { code: "rescan_in_progress" }],
+    ["rescanInterrupted", { code: "rescan_interrupted" }],
+    ["rescanFirst", { code: "tx_action_refused", data: { kind: "txAction", refusal: "rescanFirst" } }],
+  ] as const)("refuses signing while payment sync is %s", async (state, error) => {
+    const psbt = FIXTURE_PSBT.unsigned;
+    const grant = await cmd.authorize({ kind: "payment", maxDuffs: 150_000_226, to: { kind: "psbt", psbt } }, W, PASS);
+    fixture.world.paymentSync = state;
+    await expect(cmd.signPsbt(W, psbt, grant.id)).rejects.toMatchObject(error);
+  });
+
   it("analyzes, signs under a grant for that PSBT covering the total, and broadcasts", async () => {
     const a = await cmd.analyzePsbt(W, FIXTURE_PSBT.unsigned);
     expect(a).toMatchObject({ status: "needsSignatures", signability: "canSign", unsignedInputs: 2, fee: 226, total: 150_000_226 });
