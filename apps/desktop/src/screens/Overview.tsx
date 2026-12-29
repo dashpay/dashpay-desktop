@@ -835,7 +835,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   let card = read;
   if (checking && absence !== undefined) {
     card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
-    if (card?.action) card.action.disabled = true;
   } else if (phone && (firstPending || checking)) {
     card = firstPending && kept === "none" ? null : (read ?? lookingCard());
   }
@@ -877,7 +876,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
           leave={leave}
           onNotice={gone}
           title={row.title}
-          disabled={checking}
           onOpen={() => onAction("join")}
           onDismiss={() => {
             markRemoved(REMOVED_JOIN, walletId);
@@ -953,7 +951,7 @@ function HomeLookingRow({ title }: { title: string }) {
   );
 }
 
-function HomeJoinRow({ title, disabled, onOpen, onDismiss, leave, onNotice }: { title: string; disabled: boolean; onOpen: () => void; onDismiss: () => void; leave?: LeavingProps; onNotice?: () => void }) {
+function HomeJoinRow({ title, onOpen, onDismiss, leave, onNotice }: { title: string; onOpen: () => void; onDismiss: () => void; leave?: LeavingProps; onNotice?: () => void }) {
   const tr = useT();
   const collapsing = leave?.["data-collapsing"] === true;
   // Put away, it is gone once a notice comes into Home's tray: one hides it at once, even before a frame is drawn,
@@ -970,7 +968,7 @@ function HomeJoinRow({ title, disabled, onOpen, onDismiss, leave, onNotice }: { 
   }, [collapsing]);
   return (
     <div className="compact-only home-join-row card-l1" data-testid="home-join-row" {...leave}>
-      <button type="button" className="home-join-open" data-testid="home-join-open" disabled={disabled} onClick={onOpen}>
+      <button type="button" className="home-join-open" data-testid="home-join-open" onClick={onOpen}>
         <VectorBadge name="person" look="tint" tone="accent" size={32} />
         <span className="home-join-title">{title}</span>
         <VectorIcon name="chevronRight" size={18} className="home-join-chevron" />
