@@ -6,7 +6,7 @@
 import { biometricMethod, credentialChanged, ONBOARDING_PIN_WAIT_MS, unlockMethod, useDeviceProtected, useDeviceUnlock, useKeysAreItsBackup, usePinAvailable, usePinOfferDecided, useUnlockMethodName } from "../app/useDeviceUnlock";
 import { isPinWallet } from "../app/pin";
 import { PinChoices } from "../components/PinChoices";
-import { PinDots, PinKeys, PinStatus, useNewPin } from "../components/PinPad";
+import { PinAsked, PinDots, PinKeys, PinStatus, useNewPin } from "../components/PinPad";
 import { useBackHandler, useBackSuspended } from "../app/navigation";
 import { useCompact } from "../app/layout";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -979,11 +979,12 @@ function SetPin({ model, offerBiometric, onPassphrase }: { model: OnboardingMode
   // What was read of a wallet wiped before this one says nothing of the new PIN.
   useEffect(() => credentialChanged(client), [client]);
   const { entry, confirming, mismatch, choose } = useNewPin({ disabled: model.busy, onPin: (pin) => model.choosePin(pin, offerBiometric) });
-  // The title changes in place: focus stays on the step, and a screen reader hears the new title.
+  const asked = confirming ? t("lock.pin.confirm") : t("lock.pin.set");
   return (
     <div className="pin-step" data-testid="onboarding-pin">
       <div className="pin-step-head">
-        <Title key={confirming ? "confirm" : "set"}>{confirming ? t("lock.pin.confirm") : t("lock.pin.set")}</Title>
+        <Title key={confirming ? "confirm" : "set"}>{asked}</Title>
+        <PinAsked>{asked}</PinAsked>
         <PinDots entry={entry} testId="onboarding-pin" />
         <PinStatus testId="onboarding-pin-status" status={mismatch ? t("lock.pin.mismatch") : model.passphraseError} refusal={entry.shake} />
       </div>
