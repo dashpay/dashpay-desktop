@@ -5,9 +5,9 @@
 // missed while the app was closed is not announced again.
 
 import { useSyncExternalStore } from "react";
+import { exposedNow } from "../components/exposed";
 import type { Backend } from "../api/backend";
 import type { TxNoticeRow } from "../api/generated/types";
-import { exposedNow } from "../components/exposed";
 
 export interface ReceivedPayment {
   /** `txid:recordIndex`. */
