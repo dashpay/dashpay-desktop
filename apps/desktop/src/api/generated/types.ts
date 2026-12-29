@@ -2210,6 +2210,24 @@ export type GiftBrandSummary = { brandId: string, discountBps: number, hasFixed:
  */
 export type GiftCardField = { label: string, value: string, };
 
+/**
+ * A payment of the wallet that bought a gift card.
+ */
+export type GiftCardPayment = {
+/**
+ * The payment's Core txid; for a card paid straight from Shielded, that
+ * send's Platform transition, which no row of Activity goes by.
+ */
+txid: string, seller: GiftCardSeller, orderId: string, merchantName: string,
+/**
+ * The card's face value, in hundredths of `currency`.
+ */
+minor: number | null, currency: string,
+/**
+ * The merchant's logo as a PNG `data:` URL, when this computer has it.
+ */
+logo: string | null, };
+
 export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null, discountBps: number, instantDelivery: boolean, };
 
 export type GiftCardSecret = { name: string, code: string | null, pin: string | null, claimHost: string | null,
@@ -2222,14 +2240,12 @@ barcode: GiftBarcode | null,
  */
 extras: Array<GiftCardField>, };
 
-export type GiftInvoice = { address: string, duffs: number, };
-
 /**
- * A payment of the wallet that bought a gift card.
+ * A company gift cards are bought from.
  */
-export type GiftCardPayment = { txid: string, seller: GiftCardSeller, orderId: string, merchantName: string, minor: number | null, currency: string, logo: string | null, };
-
 export type GiftCardSeller = "piggy" | "ctx" | "bitrefill" | "cardsrelay";
+
+export type GiftInvoice = { address: string, duffs: number, };
 
 export type GiftOrder = { id: string, name: string, cents: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
 

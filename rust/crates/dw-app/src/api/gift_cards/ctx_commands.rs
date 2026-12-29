@@ -356,9 +356,10 @@ pub(super) struct CtxStoredOrder {
     /// A request payment's `Payment` CTX has not acknowledged yet.
     #[serde(default)]
     pub pending_payment: Option<request::PendingPayment>,
-    /// CTX's id of the merchant; `None` for an order an earlier version kept.
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
     #[serde(default)]
-    pub merchant_id: Option<String>,
+    pub logo: Option<String>,
 }
 
 /// The order in the row `key`, when it is one of CTX's.
@@ -369,7 +370,8 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         key: order.invoice_key(),
         order_id: order.view.id,
         merchant_name: order.view.merchant_name,
-        merchant_id: order.merchant_id,
+        merchant_id: None,
+        logo: order.logo,
         minor: order.view.cents,
         currency: "USD".to_owned(),
         txid: order.view.txid,
@@ -649,7 +651,7 @@ pub(super) async fn ctx_purchase(
         email,
         created_at,
         pending_payment: None,
-        merchant_id: Some(merchant_id.to_owned()),
+        logo: ctx_logos(state, &context.session).address(merchant_id),
     };
     context.save_ctx_order(&stored).await?;
     let key = stored.invoice_key();
@@ -1401,7 +1403,7 @@ mod tests {
                 email: EMAIL.into(),
                 created_at: 1,
                 pending_payment: None,
-                merchant_id: None,
+                logo: None,
             };
             context.save_ctx_order(&stored).await.unwrap();
             stored.invoice_key()

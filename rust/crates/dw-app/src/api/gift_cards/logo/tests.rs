@@ -387,7 +387,7 @@ fn ctx_logo_host_allows_only_https_s3_bucket() {
 }
 
 #[tokio::test]
-async fn a_bought_merchants_logo_stays_on_disk_without_a_catalog_or_the_network() {
+async fn a_logo_is_found_on_disk_by_the_address_an_order_kept_without_the_network() {
     let root = dw_testutil::private_tempdir();
     let cache_dir = root.path().join("gift-card-logos");
     let body = picture(48, 48, ImageFormat::Png);
@@ -395,16 +395,16 @@ async fn a_bought_merchants_logo_stays_on_disk_without_a_catalog_or_the_network(
     let url = Url::parse(&format!("{}/image/45.png", server.base)).unwrap();
 
     let first_run = Logos::new(server.host);
-    assert_eq!(first_run.kept("45", &cache_dir).await, None);
+    assert_eq!(first_run.address("45"), None);
     first_run.remember(HashMap::from([("45".to_owned(), url)]));
-    assert_eq!(first_run.kept("45", &cache_dir).await, None, "not downloaded yet, and never from here");
+    let kept = first_run.address("45").unwrap();
+    assert_eq!(first_run.on_disk(&kept, &cache_dir).await, None, "not downloaded yet, and never from here");
     assert_eq!(server.hits.load(Ordering::SeqCst), 0);
     let shown = first_run.logo_cached(&client(), "45", Some(&cache_dir), || true).await;
     assert!(shown.is_some());
-    assert_eq!(first_run.kept("45", &cache_dir).await, shown);
 
     let after_restart = Logos::new(server.host);
-    assert_eq!(after_restart.kept("45", &cache_dir).await, shown);
-    assert_eq!(after_restart.kept("46", &cache_dir).await, None);
+    assert_eq!(after_restart.on_disk(&kept, &cache_dir).await, shown);
+    assert_eq!(after_restart.on_disk("https://elsewhere.example/image/45.png", &cache_dir).await, None);
     assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }

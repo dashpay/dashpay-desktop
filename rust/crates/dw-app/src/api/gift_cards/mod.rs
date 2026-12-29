@@ -735,7 +735,8 @@ pub enum GiftCardSeller {
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GiftCardPayment {
-    /// The payment: a Core txid, or a Shielded send's Platform transition.
+    /// The payment's Core txid; for a card paid straight from Shielded, that
+    /// send's Platform transition, which no row of Activity goes by.
     pub txid: String,
     pub seller: GiftCardSeller,
     pub order_id: String,
@@ -1636,7 +1637,7 @@ impl<'a> Context<'a> {
             expires_at: created_at + INVOICE_WINDOW_SECS, invoice, txid: None,
             payment_unknown: false,
         };
-        let order = Order { view: view.clone(), account: account.key(), created_at, brand: Some(brand.to_owned()) };
+        let order = Order { view: view.clone(), account: account.key(), created_at, logo: self.cards.logos.address(brand) };
         self.store.write(&[Change::Order(&order)]).await?;
         state.gift_cards.start_quote(order.key());
         Ok(view)

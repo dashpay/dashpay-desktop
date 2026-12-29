@@ -61,6 +61,10 @@ struct StoredOrder {
     is_guest: bool,
     #[serde(default)]
     payment_link: Option<String>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    logo: Option<String>,
 }
 
 impl StoredOrder {
@@ -78,6 +82,7 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         order_id: order.view.id,
         merchant_name: order.view.merchant_name,
         merchant_id: Some(order.view.merchant_id),
+        logo: order.logo,
         minor: Some(order.view.face_minor),
         currency: order.view.currency,
         txid: order.view.txid,
@@ -1221,6 +1226,7 @@ pub(super) async fn bitrefill_purchase(
         access_token: buy.invoice_access_token,
         is_guest,
         payment_link: buy.payment_link,
+        logo: state.gift_cards.bitrefill_logos.address(&order.merchant_id),
     };
     let key = stored.invoice_key();
     context.write_order(&stored).await?;
@@ -1309,6 +1315,7 @@ pub(super) async fn bitrefill_orders(
                 access_token: None,
                 is_guest: false,
                 payment_link: None,
+                logo: None,
             });
         }
     }
@@ -1384,6 +1391,7 @@ pub(super) async fn bitrefill_order_details(
         access_token: None,
         is_guest: false,
         payment_link: None,
+        logo: None,
     });
 
     let network = context.session.network().core_network();
@@ -2976,6 +2984,7 @@ mod tests {
                     access_token: Some(Zeroizing::new("acct-at-1".into())),
                     is_guest: false,
                     payment_link: None,
+                    logo: None,
                 })
                 .await
                 .unwrap();

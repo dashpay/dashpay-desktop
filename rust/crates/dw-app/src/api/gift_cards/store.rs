@@ -69,10 +69,10 @@ pub(super) struct Order {
     pub account: String,
     #[serde(default)]
     pub created_at: u64,
-    /// PiggyCards' id of the card's brand; `None` for an order an earlier
-    /// version kept.
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
     #[serde(default)]
-    pub brand: Option<String>,
+    pub logo: Option<String>,
 }
 
 impl Order {
@@ -89,7 +89,8 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         key: order.key(),
         order_id: order.view.id,
         merchant_name: order.view.name,
-        merchant_id: order.brand,
+        merchant_id: None,
+        logo: order.logo,
         minor: Some(order.view.cents),
         currency: "USD".to_owned(),
         txid: order.view.txid,
@@ -369,7 +370,7 @@ mod tests {
                 },
                 account: "acct-1".into(),
                 created_at,
-                brand: None,
+                logo: None,
             };
             let first = make("ord-1", 10);
             let second = make("ord-2", 20);

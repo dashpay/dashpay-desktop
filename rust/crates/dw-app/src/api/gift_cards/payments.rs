@@ -18,6 +18,8 @@ pub(super) struct Bought {
     pub merchant_name: String,
     /// The seller's id for the merchant, when the order keeps it.
     pub merchant_id: Option<String>,
+    /// Where the merchant's logo is, when the order keeps it.
+    pub logo: Option<String>,
     pub minor: Option<u32>,
     pub currency: String,
     /// The payment the order recorded itself; else the one bound to `key`.
@@ -35,8 +37,9 @@ fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
 pub(super) async fn gift_card_payments(state: &AppState, wallet_id: &str) -> Result<Vec<GiftCardPayment>, AppError> {
     let wallet = parse_wallet_id(wallet_id)?;
     let (session, _) = state.session_and_epoch().await?;
-    if !matches!(session.vault().status().state, LockState::Unlocked | LockState::Unencrypted) {
-        return Err(fail("Unlock the wallet to use gift cards."));
+    let open = || matches!(session.vault().status().state, LockState::Unlocked | LockState::Unencrypted);
+    if !open() {
+        return Err(locked());
     }
     let rows = session.gift_card_rows(wallet).await.map_err(|_| storage_error())?;
     let store = WalletStore::new(Arc::clone(&session), wallet);
@@ -45,11 +48,8 @@ pub(super) async fn gift_card_payments(state: &AppState, wallet_id: &str) -> Res
     let recorded = session.invoice_payments(&unrecorded).await.map_err(|_| storage_error())?;
     let mut payments = Vec::new();
     for order in orders {
-        let Some(txid) = order.txid.or_else(|| recorded.get(&order.key).cloned()) else { continue };
-        let logo = match &order.merchant_id {
-            Some(id) => kept_logo(state, &session, order.seller, id).await,
-            None => None,
-        };
+        let Some(txid) = order.txid.clone().or_else(|| recorded.get(&order.key).cloned()) else { continue };
+        let logo = kept_logo(state, &session, &order).await;
         payments.push(GiftCardPayment {
             txid,
             seller: order.seller,
@@ -60,19 +60,30 @@ pub(super) async fn gift_card_payments(state: &AppState, wallet_id: &str) -> Res
             logo,
         });
     }
+    // Orders a lock closed meanwhile read as none.
+    if !open() {
+        return Err(locked());
+    }
     check_session(state, &session)?;
     Ok(payments)
 }
 
-async fn kept_logo(state: &AppState, session: &NetworkSession, seller: GiftCardSeller, merchant: &str) -> Option<String> {
+fn locked() -> AppError {
+    fail("Unlock the wallet to use gift cards.")
+}
+
+/// The order's logo, from this computer only: at the address the order keeps,
+/// or for an older one, where a catalog read since says it is.
+async fn kept_logo(state: &AppState, session: &NetworkSession, order: &Bought) -> Option<String> {
     let cards = &state.gift_cards;
-    let logos = match seller {
+    let logos = match order.seller {
         GiftCardSeller::Piggy => &cards.logos,
         GiftCardSeller::Ctx => ctx_commands::ctx_logos(state, session),
         GiftCardSeller::Bitrefill => &cards.bitrefill_logos,
         GiftCardSeller::Cardsrelay => &cards.cardsrelay_logos,
     };
-    logos.kept(merchant, &logo_cache_dir(&state.data_root)).await
+    let address = order.logo.clone().or_else(|| logos.address(order.merchant_id.as_deref()?))?;
+    logos.on_disk(&address, &logo_cache_dir(&state.data_root)).await
 }
 
 #[cfg(test)]
@@ -98,6 +109,8 @@ mod tests {
         let wallet: dw_engine::WalletId = id.parse().unwrap();
         let state = demo.state();
         assert_eq!(demo.ok("gift_card_payments", json!({ "walletId": id })), json!([]));
+        let mut png = Vec::new();
+        image::RgbaImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         tauri::async_runtime::block_on(async {
             let (session, _) = state.session_and_epoch().await.unwrap();
             keep(&session, wallet, "giftcards.piggy.order.a", "giftcards.piggy.order", json!({
@@ -116,8 +129,10 @@ mod tests {
                 "access_token": null,
                 "view": { "id": "br-1", "merchantId": "albertsons-usa", "merchantName": "Albertsons", "currency": "USD", "faceMinor": 5000, "status": "complete", "invoice": null, "txid": "bb", "country": "US", "createdAt": 7, "expiresAt": 0 },
             })).await;
+            let address = "https://assets.cardsrelay.com/brand-images/kfc.png";
+            super::super::logo::write_disk_cache(&logo_cache_dir(&state.data_root), &reqwest::Url::parse(address).unwrap(), &png);
             keep(&session, wallet, "giftcards.cardsrelay.order.e", "giftcards.cardsrelay.order", json!({
-                "email": "buyer@example.com",
+                "email": "buyer@example.com", "logo": address,
                 "view": { "id": "cr-1", "merchantId": "m-range", "merchantName": "KFC", "cents": 1000, "currency": "USD", "paymentCents": null, "discountBps": null, "status": "fulfilled", "reason": null, "network": "core", "invoice": null, "txid": "cc", "paymentUnknown": false, "refundAddress": null, "country": null, "createdAt": 8, "expiresAt": 0 },
             })).await;
             // An order row that can't be read leaves the others.
@@ -126,6 +141,8 @@ mod tests {
         });
         let mut payments = demo.ok("gift_card_payments", json!({ "walletId": id })).as_array().unwrap().clone();
         payments.sort_by_key(|p| p["txid"].as_str().unwrap().to_owned());
+        let logo = payments[2]["logo"].take();
+        assert!(logo.as_str().unwrap().starts_with("data:image/png;base64,"), "read at the address the order keeps");
         let shown = |txid: &str, seller: &str, order: &str, name: &str, minor: Option<u32>| json!({
             "txid": txid, "seller": seller, "orderId": order, "merchantName": name, "minor": minor, "currency": "USD", "logo": null,
         });

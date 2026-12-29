@@ -60,6 +60,7 @@ fn fixture_order(id: &str, account: &str, created_at: u64) -> Order {
         },
         account: account.into(),
         created_at,
+        logo: None,
     }
 }
 
@@ -609,6 +610,7 @@ fn an_order_whose_reads_omit_pay_to_reaches_a_payable_quote_with_the_stored_invo
             },
             account: account.key(),
             created_at: 1,
+            logo: None,
         };
         ctx.store.write(&[Change::Order(&order)]).await.unwrap();
         state.gift_cards.start_quote(order.key());

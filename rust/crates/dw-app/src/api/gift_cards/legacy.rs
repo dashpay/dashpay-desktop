@@ -180,7 +180,7 @@ pub(super) async fn migrate(
             view: order.view,
             account: order.account,
             created_at: index as u64 + 1,
-            brand: None,
+            logo: None,
         };
         match moved.iter_mut().find(|(w, _)| *w == id) {
             Some((_, list)) => list.push(row),

@@ -140,6 +140,10 @@ pub(super) struct StoredOrder {
     /// The most the order may cost, in hundredths of the card's currency: the price the user was shown.
     #[serde(default)]
     pub limit_cents: Option<u32>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    pub logo: Option<String>,
 }
 
 impl StoredOrder {
@@ -161,6 +165,7 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         order_id: order.view.id,
         merchant_name: order.view.merchant_name,
         merchant_id: Some(order.view.merchant_id),
+        logo: order.logo,
         minor: Some(order.view.cents),
         currency: order.view.currency,
         txid: order.view.txid,
@@ -1003,7 +1008,8 @@ pub(super) async fn cardsrelay_purchase(
         created_at,
         expires_at: created_at.saturating_add(window),
     };
-    let stored = StoredOrder { view: view.clone(), email, limit_cents: Some(limit_cents) };
+    let logo = state.gift_cards.cardsrelay_logos.address(&view.merchant_id);
+    let stored = StoredOrder { view: view.clone(), email, limit_cents: Some(limit_cents), logo };
     context.check()?;
     context.save_order(&stored).await?;
     state.gift_cards.start_quote_for(stored.invoice_key(), window);

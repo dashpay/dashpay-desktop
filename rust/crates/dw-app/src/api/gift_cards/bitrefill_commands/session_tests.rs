@@ -663,6 +663,7 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
             },
             account: book.active_account().unwrap().key(),
             created_at: 1,
+            logo: None,
         };
         store.write(&[Change::Order(&order)]).await.unwrap();
         state.gift_cards.start_quote(order.key());
