@@ -123,8 +123,7 @@ on:
     # hand-pushed one from starting one either.
     tags: ["v*", "!v*-dev.*"]
   # A pull request runs only script-tests and decide, which test the release scripts against fakes:
-  # only when it changes them, this workflow, the packaging, the app version or a release body (docs/release/*-notes.md,
-  # which release-publish-test.sh keeps under GitHub's 125,000-character limit).
+  # only when it changes them, this workflow, the packaging or the app version. notes.yml checks the release notes.
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -134,7 +133,6 @@ on:
       - .github/workflows/windows-artifact-signing-dry-run.yml
       - .github/workflows/ios-testflight*.yml
       - ci/**
-      - docs/release/*-notes.md
       - scripts/sign-stable-release*.sh
       - packaging/**
       - rust/crates/dw-app/linux/**

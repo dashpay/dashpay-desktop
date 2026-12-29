@@ -1,0 +1,29 @@
+# The release notes (docs/release/*-notes.md) that a pull request changes: their size, how a stable release shows them and
+# the layout of the page (ci/github/release-notes-test.sh). Most fixes add a line there. The release scripts' own tests take
+# minutes on a hosted runner and run in release.yml, which runs this script with them.
+name: Release notes
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/notes.yml
+      - ci/github/release-notes-test.sh
+      - docs/release/*-notes.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  notes:
+    name: Release notes
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/github/release-notes-test.sh
