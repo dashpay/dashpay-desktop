@@ -67,6 +67,15 @@ export type LockEnd = "locked" | "failed" | "unknown";
 const askedLocks = new Set<(how: LockEnd) => void>();
 const lockEndListeners = new Set<(how: LockEnd) => void>();
 
+const lockedListeners = new Set<() => void>();
+
+/** Calls `l` each time the wallet is known to have locked, whoever locked it and whether or not a lock's call has
+ * answered. Returns the undo. */
+export function subscribeLocked(l: () => void): () => void {
+  lockedListeners.add(l);
+  return () => void lockedListeners.delete(l);
+}
+
 /** Whether this page has asked for a lock and does not know yet how it ended. */
 export const lockAsked = (): boolean => askedLocks.size > 0;
 
@@ -189,7 +198,9 @@ export function closeWalletGate(client: QueryClient, since?: number, known = con
     holdWalletToasts(true);
     notify();
   }
-  if (known) for (const end of [...askedLocks]) end("locked");
+  if (!known) return;
+  for (const end of [...askedLocks]) end("locked");
+  for (const l of [...lockedListeners]) l();
 }
 
 function openWalletGate() {
@@ -400,7 +411,8 @@ export function guardWhileLocked<B extends Backend>(backend: B): B {
       const whileLocked = LOCKED_COMMANDS.has(prop);
       if (whileLocked && !LOCKS.has(prop) && !LEAVES.has(prop)) return value;
       return (...args: unknown[]) => {
-        if (closed) return whileLocked ? value.apply(target, args) : Promise.reject(LOCKED);
+        // Closed only until the status is read, the wallet may be open: a lock is asked for as ever.
+        if (closed && !(confirmation !== null && LOCKS.has(prop))) return whileLocked ? value.apply(target, args) : Promise.reject(LOCKED);
         return locksWallet(prop, args) ? askLock(prop, () => value.apply(target, args) as Promise<unknown>) : value.apply(target, args);
       };
     },

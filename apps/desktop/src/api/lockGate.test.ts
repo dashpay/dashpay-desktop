@@ -246,6 +246,27 @@ describe("the lock gate", () => {
     }
   });
 
+  it("a lock asked for while the status is only being read has its time limit too", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      confirmLockState(client, () => new Promise(() => undefined));
+      const asked: string[] = [];
+      const ask = (name: string) => () => (asked.push(name), new Promise(() => undefined));
+      const backend = guardWhileLocked({ lock: ask("lock"), autoLock: ask("autoLock"), balance: ask("balance") } as unknown as Backend);
+      const said: boolean[] = [];
+      backend.lock().catch((e) => said.push(lockUnanswered(e)));
+      backend.autoLock().catch((e) => said.push(lockUnanswered(e)));
+      await expect(backend.balance("w")).rejects.toMatchObject({ code: "vault.locked" });
+      expect([asked, lockAsked()]).toEqual([["lock", "autoLock"], true]);
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect([said, lockAsked()]).toEqual([[true, true], false]);
+    } finally {
+      disposeConfirm();
+      vi.useRealTimers();
+    }
+  });
+
   it("lets the refused open's restore and recover calls and Report a problem through a gate that never opened", async () => {
     resetWalletGate(true);
     const asked: string[] = [];
