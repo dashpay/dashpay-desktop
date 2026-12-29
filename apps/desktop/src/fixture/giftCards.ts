@@ -848,7 +848,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       if (!order) throw fail("Bitrefill order unavailable.");
       refuseBitrefill(world);
       return {
-        order,
+        order: { ...order, currency: world.bitrefillOrderCurrency ?? order.currency },
         invoiceVerifiable: order.status === "unpaid" && order.invoice !== null && !world.giftCardQuoteUnconfirmed,
         finished: order.status === "complete" || order.status === "failed",
         cards: order.paid

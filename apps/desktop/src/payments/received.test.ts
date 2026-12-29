@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TxNoticeRow } from "../api/generated/types";
-import { announceReceived, exposedNow, forgetReceived, lookupPending, LOOKUP_TIMEOUT_MS, isReceivedPayment, markReceivedRead, MAX_SEALED, onReceived, receivedKept, receivedNow, receivedOf, recordReceived, resetReceived, sealReceived, unreadReceived } from "./received";
+import { exposedNow } from "../components/exposed";
+import { announceReceived, forgetReceived, lookupPending, LOOKUP_TIMEOUT_MS, isReceivedPayment, markReceivedRead, MAX_SEALED, onReceived, receivedKept, receivedNow, receivedOf, recordReceived, resetReceived, sealReceived, unreadReceived } from "./received";
 
 const row = (over: Partial<TxNoticeRow> = {}): TxNoticeRow => ({
   txid: "aa".repeat(32),
@@ -106,12 +107,14 @@ describe("DEC1058_noticeLookup", () => {
 });
 
 describe("exposedNow (DEC-1058 r3 #3)", () => {
-  const el = (over: { isConnected?: boolean; inert?: boolean }) => ({ isConnected: over.isConnected ?? true, closest: (sel: string) => (sel === "[inert]" && over.inert ? {} : null) }) as unknown as Element;
+  const el = (over: { isConnected?: boolean; inert?: boolean }) => ({ isConnected: over.isConnected ?? true, closest: (sel: string) => (sel.includes("[inert]") && over.inert ? {} : null) }) as unknown as Element;
 
   it("is true only for a connected element with no inert ancestor, read at the moment it is asked", () => {
     expect(exposedNow(el({}))).toBe(true);
     expect(exposedNow(el({ inert: true }))).toBe(false);
     expect(exposedNow(el({ isConnected: false }))).toBe(false);
+    const covered = { isConnected: true, closest: (sel: string) => (sel.includes("[data-covered]") ? {} : null) } as unknown as Element;
+    expect(exposedNow(covered), "in a sheet under another one").toBe(false);
     expect(exposedNow(null)).toBe(false);
   });
 

@@ -7,7 +7,7 @@ const pay = (over: Partial<ReceivedPayment> = {}): ReceivedPayment => ({ id: "t:
 const el = ({ inert = false, connected = true, top = 100 } = {}) =>
   ({
     isConnected: connected,
-    closest: (sel: string) => (sel === "[inert]" && inert ? {} : null),
+    closest: (sel: string) => (sel.includes("[inert]") && inert ? {} : null),
     getBoundingClientRect: () => ({ top, bottom: top + 280, left: 50, right: 330 }),
   }) as unknown as Element;
 

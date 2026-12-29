@@ -108,6 +108,7 @@ mod registration_rows;
 mod registration_shielded;
 pub(crate) use registration_shielded::preserve_consumed_proofs;
 mod earlier_payment;
+pub(crate) use earlier_payment::forget_wallet as forget_earlier_payments;
 #[cfg(test)]
 mod own_unlock_tests;
 #[cfg(test)]

@@ -104,11 +104,11 @@
 # Tenderdash sources, the .deb files, CycloneDX, the Android SDK pieces, Gradle and its dependencies afresh, each
 # checked against its pin (pinned-sources and linux-host-deps with `cache: 'false'`, android-sdk.sh,
 # android-gradle-setup.sh). ci/github/workflow-lint.py enforces this, and that only the jobs in `release-signing`
-# see a secret, build nothing, and only `publish` may write (and `preempt`, only actions: write, to cancel scheduled runs).
+# see a secret, build nothing, and only `publish` may write (and `preempt` and `again`, only actions: write).
 #
 # Permissions: the workflow has `contents: read`. Only the `publish` job has write permissions
-# (contents, id-token, attestations), but for `preempt`'s actions: write (used only to cancel runs). `publish`
-# runs only when a read-only `decide` job says so (a push to main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
+# (contents, id-token, attestations), but for the actions: write of `preempt` (to cancel runs) and `again` (to repeat this
+# one when GitHub dropped a job). `publish` runs only when a read-only `decide` job says so (a push to main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
 # freshly fetched origin/main) and the event is a push; the script checks again. Dry-run tags
 # (v0.0.0-rel<N>) build only and never start the publish job.
 # Repository setting: "Immutable releases" can be on. The candidate feed is a file on the branch update-feed, not a
@@ -1435,3 +1435,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Run twice, it leaves a release that is complete as it is.
         run: ci/github/retry.sh 2 ci/github/release-publish.sh publish
+
+  # GitHub drops a job when it finds no machine for it within hours, mostly a macOS one, and nothing repeats it. The tag's run
+  # then starts main's ios-testflight-again.yml, which repeats the dropped jobs once this run has ended. Never after a job that
+  # ran, or once the release is out.
+  again:
+    name: Did GitHub drop a job?
+    needs: [script-tests, script-tests-macos, preempt, decide, macos-build, macos, macos-sign, dashpay-desktop-rc-feed, windows, webkitgtk, linux, sbom, flatpak, android, android-sign, ios, checksums, publish]
+    if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      # Only main's script gets the write permission.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Start it again if so
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.ref_name }}
+        run: ci/github/ios-testflight-again.sh check

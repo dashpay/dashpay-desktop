@@ -98,6 +98,7 @@
     "allow-stuck-shield-fundings",
     "allow-resume-shield",
     "allow-earlier-payments",
+    "allow-earlier-warned",
     "allow-answer-earlier-payment",
     "allow-shielded-send-quote",
     "allow-shielded-send",

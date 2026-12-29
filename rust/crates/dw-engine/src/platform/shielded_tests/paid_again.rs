@@ -14,7 +14,7 @@ use super::earlier::{AMOUNT, BOTH, By, answer, journaled, pay, standing, unanswe
 use super::*;
 
 /// The open payment by `at` as the status lists it.
-fn listed(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint) -> PendingShield {
+pub(super) fn listed(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint) -> PendingShield {
     let wallet = fx.wallet;
     let status = run(fx, lib, move |s, lib| async move {
         let status = pool::status(&*lib).await.unwrap();
@@ -662,7 +662,7 @@ fn found(lib: &FakeShielded, id: u8, to: OrchardAddress, credits: u64) {
 }
 
 /// Someone else.
-fn another() -> OrchardAddress {
+pub(super) fn another() -> OrchardAddress {
     address_of(9)
 }
 
@@ -885,6 +885,27 @@ fn remove_and_add_again(fx: &Fixture) {
     assert!(fx.engine.block_on(fx.s.leases.refresh_funding(fx.wallet)));
 }
 
+/// Replaces the vault by a new one from the wallet's phrase.
+fn replace_vault(fx: &Fixture) {
+    use zeroize::Zeroizing;
+    let none = dw_vault::Credential::None;
+    let change = dw_vault::GrantPurpose::ChangeCredential;
+    let grant = fx.s.vault.authorize(change, None, none).unwrap();
+    let forgotten = Zeroizing::new(b"forgotten passphrase".to_vec());
+    fx.engine
+        .block_on(fx.s.encrypt_vault(forgotten, grant.id))
+        .unwrap();
+    let phrase = super::super::journal_tests::ABANDON_12.to_vec();
+    fx.engine
+        .block_on(fx.s.recover_vault(
+            fx.wallet.0,
+            Zeroizing::new(phrase),
+            Zeroizing::new(Vec::new()),
+            Zeroizing::new(b"a new passphrase".to_vec()),
+        ))
+        .unwrap();
+}
+
 /// The wallet was removed and added again from its phrase: until a scan has
 /// said whom a later send paid, Finish says that it couldn't check, and
 /// nothing of there being none. After it the send is shown, or, to someone
@@ -938,7 +959,7 @@ fn a_wallet_added_again_checks_before_a_finish() {
 /// a version up to 1.0.2 kept it.
 #[test]
 fn a_wallet_added_again_knows_whom_it_paid_by_username() {
-    for as_before in [false, true] {
+    for (as_before, lost) in [(false, false), (true, false), (false, true)] {
         let fx = Fixture::new(0);
         let lib = real_rows(&fx);
         let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
@@ -966,6 +987,9 @@ fn a_wallet_added_again_knows_whom_it_paid_by_username() {
         });
         let lock = fx.engine.block_on(lib.row(at)).unwrap();
         remove_and_add_again(&fx);
+        if lost {
+            replace_vault(&fx);
+        }
         let again = unscanned(&fx);
         fx.engine.block_on(again.track(lock, true));
         (again.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
@@ -975,8 +999,72 @@ fn a_wallet_added_again_knows_whom_it_paid_by_username() {
             synced_index: Some(1),
         });
         let since = listed(&fx, &again, at).paid_since;
-        assert_eq!(said(since), (1, false), "as before: {as_before}");
+        let says = if lost { (0, true) } else { (1, false) };
+        assert_eq!(said(since), says, "as before: {as_before}, lost: {lost}");
     }
+}
+
+/// Whom a send paid by username can't be told any more. It counts as one whose
+/// details are missing for a username that receives somewhere else now, in the
+/// review before a Finish and in Send. To the same address it is still known,
+/// and for an address alone nothing changes.
+#[test]
+fn a_payment_whose_username_is_lost_counts_as_one_with_no_details() {
+    for (named, to, count, unnamed) in [
+        (true, stranger(), 1, false),
+        (true, another(), 0, true),
+        (false, stranger(), 1, false),
+        (false, another(), 0, false),
+    ] {
+        let case = format!("named: {named}, same address: {}", to == stranger());
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, named, SpentRead::Unspent);
+        journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            let _slot = pool::PayeeSlot::set(&s, wallet, alice());
+            pool::keep_payee(&s, wallet, [1; 32]).await;
+        });
+        found(&lib, 1, to, NOTE);
+        let before = listed(&fx, &lib, at).paid_since;
+        let known = u64::from(named || count == 1);
+        assert_eq!(said(before), (known, false), "{case}");
+        replace_vault(&fx);
+        assert_eq!(
+            said(listed(&fx, &lib, at).paid_since),
+            (count, unnamed),
+            "{case}"
+        );
+        let warns = [(at.txid, EarlierState::Warn)];
+        assert_eq!(standing(&fx, &lib, named), warns, "{case}");
+    }
+}
+
+/// A status with nothing but the wallet's own transfers reads no history of
+/// payments to someone.
+#[test]
+fn a_status_of_own_transfers_reads_no_payments() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    unanswered(&fx, &lib, false, SpentRead::Unspent);
+    let wallet = fx.wallet;
+    let status = |own: bool| {
+        run(&fx, &lib, move |s, lib| async move {
+            let mut status = pool::status(&*lib).await.unwrap();
+            if own {
+                status.pending_shields[0].txid = Txid::from_byte_array([9; 32]).to_string();
+            }
+            pool::marked_status(&s, wallet, &*lib, status)
+                .await
+                .unwrap()
+        })
+    };
+    lib.history_reads.store(0, Ordering::SeqCst);
+    status(true);
+    assert_eq!(lib.history_reads.load(Ordering::SeqCst), 0);
+    status(false);
+    assert_eq!(lib.history_reads.load(Ordering::SeqCst), 1);
 }
 
 /// A send with a row, a record in the journal and a mark is one payment, also

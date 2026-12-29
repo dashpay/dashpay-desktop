@@ -9,9 +9,10 @@ import { useUi } from "../../app/ui";
 import { onShellToastGone, shellToastUp, showToast } from "../../components/toast";
 import { useDisplay, type Display } from "../../format/display";
 import { detailDate, rowWhen } from "../../format/tx";
+import { exposedNow, useExposed } from "../../components/exposed";
 import { walletDisplayName } from "../../format/walletName";
 import { t, useT } from "../../i18n";
-import { exposedNow, markReceivedRead, onReceived, saidOnScreen, useReceived, type ReceivedPayment } from "../../payments/received";
+import { markReceivedRead, onReceived, saidOnScreen, useReceived, type ReceivedPayment } from "../../payments/received";
 import { isDead, isSettled, useSettled } from "../../payments/settled";
 
 /** "Confirming 0.01 DASH": a payment seen, not yet locked or confirmed; discreet mode does not say how much. */
@@ -111,24 +112,6 @@ export function ReceivedToaster({ network, walletId, wallets }: { network: Netwo
     };
   }, [locked, b]);
   return null;
-}
-
-/** Whether `el` is on screen for someone: connected, and with no `inert` ancestor (the shell is inert
- * behind a sheet, a dialog, onboarding; a lock unmounts it). It follows the attribute as it changes. */
-function useExposed(el: HTMLElement | null): boolean {
-  const [exposed, setExposed] = useState(false);
-  useEffect(() => {
-    if (!el) {
-      setExposed(false);
-      return;
-    }
-    const check = () => setExposed(exposedNow(el));
-    check();
-    const watch = new MutationObserver(check);
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ["inert"], subtree: true });
-    return () => watch.disconnect();
-  }, [el]);
-  return exposed;
 }
 
 /** The bell's "Payments": what arrived since the app opened, the ones not seen before marked new.

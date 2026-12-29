@@ -12,7 +12,7 @@ import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
 import { keys, SEND_ROUTE_WATCH_MS, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
 import { SHIELDED_CODES } from "../../api/pending";
 import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
-import { ArrivalSeen } from "./ArrivalSeen";
+import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
 import { leaveFinishedFlow } from "../../app/navigation";
@@ -340,7 +340,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
         {refused && !(syncHold !== null && isCode(flow.error?.error, "platform.sync_not_ready")) && !isCode(flow.error?.error, SHIELDED_CODES.unrecordedSpend) && (
           <p className="form-problem" role="alert" data-testid="pay-route-refused">
             {refused}
-            <ArrivalSeen walletId={walletId} error={flow.error?.error} />
+            <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error?.error)} />
           </p>
         )}
         {syncHold !== null && (

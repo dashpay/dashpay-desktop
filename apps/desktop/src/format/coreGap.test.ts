@@ -27,6 +27,12 @@ describe("coreGap", () => {
     // Home 7.91, Send 6.65, CoinJoin 3.19, 0.50 reserved: both said.
     expect(coreGap(791_000_000, 665_000_000, { balance: balance(0), coins: [coin(50_000_000, true)], coinjoin: cj(319_000_000) })).toEqual(gap({ coinjoin: 319_000_000, reserved: 50_000_000 }));
   });
+  it("counts a coin mixing holds once: in CoinJoin, not as reserved or not available too", () => {
+    const held = { ...coin(1_600_000, true), coinjoinAccount: true } as Utxo;
+    expect(coreGap(1_600_000, 0, { balance: balance(0), coins: [held], coinjoin: cj(1_600_000) })).toEqual(gap({ coinjoin: 1_600_000 }));
+    // An ordinary coin reserved beside it is still said.
+    expect(coreGap(3_600_000, 0, { balance: balance(0), coins: [held, coin(2_000_000, true)], coinjoin: cj(1_600_000) })).toEqual(gap({ coinjoin: 1_600_000, reserved: 2_000_000 }));
+  });
   it("says nothing of CoinJoin when the offer is Home's Dash but for what is confirming", () => {
     expect(coreGap(791_000_000, 790_000_000, { balance: balance(1_000_000), coins: [], coinjoin: cj(319_000_000) })).toEqual(gap({ confirming: 1_000_000 }));
   });

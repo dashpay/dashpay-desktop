@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { EARLIER as X, seedEarlier, sendAgain as fill, type EarlierWorld } from "./earlierPayment";
+import { ARM_MS } from "../src/components/arm";
 import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, openPaySection, type Theme } from "./helpers";
 
 // An earlier payment from the Dash wallet to the same person, with no result: what Send asks, what an answer frees, and
@@ -21,6 +22,65 @@ const reviewAgain = { shielded: "shielded-review-again", core: "pay-route-review
 const call = { shielded: "shielded_send", core: "shield_payment" } as const;
 const calls = (page: Page) => page.evaluate(() => window.__dwFixture!.calls);
 const text = (page: Page) => page.getByTestId("earlier-text");
+/** The payments that arrived and that the user is still to be told of. */
+const untold = (page: Page) => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold ?? []);
+
+/** The second open payment is of another amount, so its question can be told from the first one's. */
+const otherAmount = (page: Page) =>
+  page.evaluate(() => {
+    const s = window.__dwFixture!.world.pending.shielded!;
+    s.pendingShields = s.pendingShields.map((p, i) => (i === 1 ? { ...p, duffs: 20_010_000 } : p));
+  });
+/** What the user said of each open payment, in their order. */
+const answers = (page: Page) => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.map((p) => p.said?.arrived));
+
+/** Holds two things back until each is let go: what the page's reads say (`reads`), and the moment after which a new
+ * question's buttons take a press (`arm`). */
+const holdTimers = async (page: Page) => {
+  const go = await page.evaluateHandle((armMs) => {
+    const real = window.setTimeout;
+    const held: Record<"reads" | "arm", (() => void)[] | null> = { reads: [], arm: [] };
+    window.setTimeout = ((run: (...rest: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      const waits = held[ms === armMs ? "arm" : "reads"];
+      return waits && (!ms || ms === armMs) ? waits.push(() => run(...rest)) : real(run, ms, ...rest);
+    }) as typeof window.setTimeout;
+    return (what: "reads" | "arm") => {
+      const runs = held[what] ?? [];
+      held[what] = null;
+      for (const run of runs) run();
+    };
+  }, ARM_MS);
+  return (what: "reads" | "arm") => go.evaluate((go, what) => go(what), what);
+};
+/** Presses that button of the question on screen as soon as it is on again after an answer. */
+const pressesAgain = (page: Page, id: string) =>
+  page.evaluate((id) => {
+    const button = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    let off = false;
+    new MutationObserver(() => {
+      if (button.isConnected && !button.disabled && off) button.click();
+      off = button.disabled;
+    }).observe(button, { attributes: true, attributeFilter: ["disabled"] });
+  }, id);
+/** How often an answer reached the engine. */
+const answered = async (page: Page) => (await calls(page)).filter((c) => c === "answer_earlier_payment").length;
+/** The middle of a button, where a press lands also once another one took its place. */
+const middle = async (page: Page, id: string) => {
+  const box = (await page.getByTestId(id).boundingBox())!;
+  return [box.x + box.width / 2, box.y + box.height / 2] as const;
+};
+
+/** What the page is told of its window: shown, or hidden behind others. */
+const visible = (page: Page, shown: boolean) =>
+  page.evaluate((state) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, shown ? "visible" : "hidden");
+async function unlocked(page: Page) {
+  await page.getByTestId("lock-field").fill("demo");
+  await page.getByTestId("lock-submit").click();
+  await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+}
 
 for (const theme of FUNCTIONAL_THEMES) {
   for (const arrived of [true, false]) {
@@ -69,21 +129,329 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await expect(page.getByTestId("earlier-shown")).toHaveText(/^Your earlier payment of 0\.50* tDASH arrived\.$/);
     expect(await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields)).toEqual([]);
+    // Read here, it is not said once more: going on is enough.
+    expect(await untold(page)).toHaveLength(1);
+    await page.getByTestId("pay-continue").click();
+    await expect.poll(() => untold(page)).toEqual([]);
+    await authorize(page, page.getByTestId("shielded-go"));
+    await expect(page.getByTestId("shielded-done")).toBeVisible();
   });
+
+  for (const balance of ["shielded", "core"] as const)
+    test(`an arrival is said before the next payment to them, also after a lock · ${balance} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      const to = balance === "core" ? address : null;
+      await fill(page, balance, to);
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await release.evaluate((go) => go());
+      await unlocked(page);
+      await page.getByTestId("sidebar-home").click();
+      await fill(page, balance, to);
+      await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
+      expect(await untold(page)).toHaveLength(1);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId(review[balance]));
+      await expect(page.getByTestId(refusal[balance])).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+      expect(await untold(page)).toHaveLength(1);
+      await page.getByTestId(reviewAgain[balance]).click();
+      await expect.poll(() => untold(page)).toEqual([]);
+      await authorize(page, page.getByTestId(review[balance]));
+      await expect(page.getByTestId(balance === "shielded" ? "shielded-done" : "pay-route-go")).toBeVisible();
+      await expect(page.getByTestId(refusal[balance])).toHaveCount(0);
+    });
+
+  test(`an arrival after the question is said before the next payment to them · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme, { used: true });
+    await fill(page, "core", address);
+    await expect(text(page)).toBeVisible();
+    await page.getByTestId("sidebar-home").click();
+    await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.look = "meanwhile"; });
+    await page.getByTestId("sidebar-pay").click();
+    await page.getByRole("button", { name: "Clear recipient" }).click();
+    await fill(page, "core", address);
+    await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+    await page.getByTestId("pay-continue").click();
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+    await page.getByTestId("pay-route-refused").click();
+    await expect.poll(() => untold(page)).toEqual([]);
+  });
+
+  test(`an arrival is seen once Send, left meanwhile, shows it · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme, { used: true, look: "arrived" });
+    await fill(page, "core", address);
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+    await page.getByTestId("earlier-not-arrived").click();
+    await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+    await page.getByTestId("sidebar-home").click();
+    await expect(page.getByTestId("pay-address-form")).toHaveCount(0);
+    await release.evaluate((go) => go());
+    await page.waitForTimeout(300);
+    expect(await untold(page)).toHaveLength(1);
+    await page.getByTestId("sidebar-pay").click();
+    await page.getByTestId("earlier-shown").click();
+    await expect.poll(() => untold(page)).toEqual([]);
+  });
+
+  for (const then of ["a lock", "shown"] as const)
+    test(`an arrival drawn in a hidden window is ${then === "a lock" ? "said again after a lock" : "seen once the user goes on with the window shown"} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+      await visible(page, false);
+      await release.evaluate((go) => go());
+      await expect(page.getByTestId("earlier-shown")).toBeVisible();
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(300);
+      expect(await untold(page)).toHaveLength(1);
+      if (then === "shown") {
+        await visible(page, true);
+        await page.getByTestId("earlier-shown").click();
+        await expect.poll(() => untold(page)).toEqual([]);
+        await expect(page.getByTestId("earlier-shown")).toBeVisible();
+        return;
+      }
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await visible(page, true);
+      await unlocked(page);
+      expect(await untold(page)).toHaveLength(1);
+      await page.getByTestId("sidebar-home").click();
+      await fill(page, "core", address);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId("pay-route-go"));
+      await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+      await page.getByTestId("pay-route-refused").click();
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+  test(`an arrival on screen with nobody there is said again after a lock · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme, { used: true, look: "arrived" });
+    await fill(page, "core", address);
+    await page.getByTestId("earlier-not-arrived").click();
+    await expect(page.getByTestId("earlier-shown")).toBeVisible();
+    // A modifier alone is how they leave for another window.
+    for (const key of ["Meta", "Alt"]) await page.keyboard.press(key);
+    await page.waitForTimeout(300);
+    expect(await untold(page)).toHaveLength(1);
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+    await unlocked(page);
+    await page.getByTestId("sidebar-home").click();
+    await fill(page, "core", address);
+    await page.getByTestId("pay-continue").click();
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+    // A press by assistive technology is a click alone.
+    await page.getByTestId("pay-route-refused").dispatchEvent("click");
+    await expect.poll(() => untold(page)).toEqual([]);
+  });
+
+  for (const how of ["a mouse", "a key", "assistive technology"] as const)
+    test(`an arrival in view is seen as the user goes on with ${how} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-shown")).toBeVisible();
+      expect(await untold(page)).toHaveLength(1);
+      if (how === "a mouse") await page.getByTestId("pay-amount").click();
+      else if (how === "a key") await page.keyboard.press("ArrowDown");
+      else await page.getByTestId("pay-continue").dispatchEvent("click");
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+  test(`an arrival whose "seen" could not be kept is seen with the next press · ${theme}`, async ({ page }) => {
+    const address = await opened(page, theme, { used: true, look: "arrived" });
+    await fill(page, "core", address);
+    await page.getByTestId("earlier-not-arrived").click();
+    await expect(page.getByTestId("earlier-shown")).toBeVisible();
+    const keeps = (on: boolean) =>
+      page.evaluate((on) => {
+        const s = window.__dwFixture!.world.pending.shielded!;
+        const untold = s.untold;
+        Object.defineProperty(s, "untold", on ? { configurable: true, enumerable: true, writable: true, value: untold } : { configurable: true, enumerable: true, get: () => untold, set: () => { throw new Error("not kept"); } });
+      }, on);
+    await keeps(false);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(200);
+    expect(await untold(page)).toHaveLength(1);
+    await keeps(true);
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(() => untold(page)).toEqual([]);
+  });
+
+  for (const [layer, style] of [["sheet-leaving", ""], ["toast", "pointer-events:none"]] as const)
+    test(`an arrival under a layer that lets presses through is not seen while that is there · ${layer} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-shown")).toBeVisible();
+      // As a sheet that closes leaves its copy behind for its way out, or a toast comes up.
+      await page.evaluate(([layer, style]) => document.body.append(Object.assign(document.createElement("div"), { className: layer, inert: layer === "sheet-leaving", id: "leaves", style: `position:fixed;inset:0;background:#fff;${style}` })), [layer, style] as const);
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(200);
+      expect(await untold(page)).toHaveLength(1);
+      await page.evaluate(() => document.getElementById("leaves")!.remove());
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+
+  for (const then of ["a lock", "closed"] as const)
+    test(`an arrival under a dialog is ${then === "a lock" ? "said again after a lock" : "seen once the user goes on past the dialog"} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, look: "arrived" });
+      await fill(page, "core", address);
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+      await page.getByTestId("status-sync").click();
+      await page.getByTestId("sync-sheet").waitFor();
+      await release.evaluate((go) => go());
+      await expect(page.getByTestId("earlier-shown")).toBeAttached();
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(300);
+      expect(await untold(page)).toHaveLength(1);
+      if (then === "closed") {
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("sync-sheet")).toHaveCount(0);
+        // The key that closed it was not meant for the text.
+        expect(await untold(page)).toHaveLength(1);
+        await page.getByTestId("earlier-shown").click();
+        await expect.poll(() => untold(page)).toEqual([]);
+        return;
+      }
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await unlocked(page);
+      await page.getByTestId("sidebar-home").click();
+      await fill(page, "core", address);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId("pay-route-go"));
+      await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+      await page.getByTestId("pay-route-refused").click();
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
+
+  for (const balance of ["shielded", "core"] as const)
+    test(`a refusal drawn in a hidden window is seen once the user goes on with it shown · ${balance} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { used: true, said: { arrived: false, at: 1 }, look: "arrived" });
+      await fill(page, balance, address);
+      await page.getByTestId("pay-continue").click();
+      const release = await page.evaluateHandle((c) => window.__dwFixture!.hold(c), call[balance]);
+      await authorize(page, page.getByTestId(review[balance]));
+      await expect.poll(async () => (await calls(page)).includes(call[balance])).toBe(true);
+      await visible(page, false);
+      await release.evaluate((go) => go());
+      await expect(page.getByTestId(refusal[balance])).toBeVisible();
+      await page.waitForTimeout(300);
+      expect(await untold(page)).toHaveLength(1);
+      await visible(page, true);
+      await page.getByTestId(refusal[balance]).click();
+      await expect.poll(() => untold(page)).toEqual([]);
+    });
 
   test(`two used payments are asked about one after the other · ${theme}`, async ({ page }) => {
     await opened(page, theme, { used: true, more: 1 });
+    await otherAmount(page);
     await fill(page, "shielded", null);
+    await expect(text(page)).toContainText(/earlier payment of 0\.50* tDASH/);
     await page.getByTestId("earlier-arrived").click();
-    await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.filter((p) => p.said).length)).toBe(1);
     // Busy until the next question is there.
+    await expect(text(page)).toContainText(/earlier payment of 0\.20* tDASH/);
+    expect(await answers(page)).toEqual([true, undefined]);
     await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
     await expect(page.getByTestId("earlier-arrived")).toBeFocused();
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+    expect(await answers(page)).toEqual([true, true]);
     await expect(page.getByTestId("pay-continue")).toBeFocused();
   });
+
+  for (const again of ["earlier-arrived", "earlier-not-arrived"] as const)
+    test(`the buttons wait until the next question is there · ${again} · ${theme}`, async ({ page }) => {
+      await opened(page, theme, { used: true, more: 1 });
+      await otherAmount(page);
+      await fill(page, "shielded", null);
+      await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+      // The next look starts late, and ends once it is let go.
+      const go = await holdTimers(page);
+      const look = await page.evaluateHandle(() => window.__dwFixture!.hold("earlier_payments"));
+      await pressesAgain(page, again);
+      await page.getByTestId("earlier-arrived").click();
+      await expect.poll(() => answered(page)).toBe(1);
+      await page.waitForTimeout(300);
+      await page.keyboard.press("Enter");
+      expect(await answered(page)).toBe(1);
+      await expect(page.getByTestId("earlier-answer-status")).toHaveText("Checking your earlier payment…");
+      await go("reads");
+      await page.waitForTimeout(300);
+      expect(await answered(page)).toBe(1);
+      await look.evaluate((go) => go());
+      await expect(text(page)).toContainText(/earlier payment of 0\.20* tDASH/);
+      expect(await answers(page)).toEqual([true, undefined]);
+    });
+
+  test(`an answer ends the question also where the wallet changed meanwhile · ${theme}`, async ({ page }) => {
+    await opened(page, theme, { used: true, look: "arrived" });
+    await fill(page, "shielded", null);
+    await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+    const looks = async () => (await calls(page)).filter((c) => c === "earlier_payments").length;
+    const before = await looks();
+    const go = await page.evaluateHandle(() => {
+      const f = window.__dwFixture!;
+      const held = { answer: f.hold("answer_earlier_payment"), look: f.hold("earlier_payments", undefined, true) };
+      return (what: "answer" | "look") => held[what]();
+    });
+    await page.getByTestId("earlier-arrived").click();
+    await expect.poll(() => answered(page)).toBe(1);
+    // The payment left the wallet's status, and a look for that began before the answer is back.
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    await expect.poll(looks).toBe(before + 1);
+    await go.evaluate((go) => go("answer"));
+    await expect.poll(looks).toBe(before + 2);
+    await go.evaluate((go) => go("look"));
+    await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+    await expect(page.getByTestId("earlier-shown")).toHaveText(/^Your earlier payment of 0\.50* tDASH arrived\.$/);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+  for (const by of ["mouse", "key", "assistive technology"] as const)
+    test(`a new question has the focus, and takes its answer after a moment · ${by} · ${theme}`, async ({ page }) => {
+      await opened(page, theme, { used: true, more: 1 });
+      await otherAmount(page);
+      await fill(page, "shielded", null);
+      await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+      const go = await holdTimers(page);
+      await go("reads");
+      const at = await middle(page, "earlier-arrived");
+      const press = () => (by === "mouse" ? page.mouse.click(...at) : by === "key" ? page.keyboard.press("Enter") : page.getByTestId("earlier-arrived").evaluate((b: HTMLElement) => b.click()));
+      await page.getByTestId("earlier-arrived").click();
+      await expect(text(page)).toContainText(/earlier payment of 0\.20* tDASH/);
+      const button = page.getByTestId("earlier-arrived");
+      await expect(button).toBeFocused();
+      await press();
+      await expect(text(page)).toContainText(/earlier payment of 0\.20* tDASH/);
+      await expect(page.getByTestId("earlier-answer-status")).toBeEmpty();
+      expect(await answered(page)).toBe(1);
+      await go("arm");
+      await expect(button).toBeEnabled();
+      // The same press counts now, without a new focus.
+      await expect(button).toBeFocused();
+      await press();
+      await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      expect(await answers(page)).toEqual([true, true]);
+      expect(await answered(page)).toBe(2);
+    });
 
   for (const [ending, more] of [["the next question", 1], ["no further question", 0], ["a look that fails", 1]] as const) {
     test(`an answered question takes no second answer while the next one is looked for: ${ending} · ${theme}`, async ({ page }) => {
@@ -223,6 +591,42 @@ for (const theme of FUNCTIONAL_THEMES) {
       await page.getByTestId(balance === "shielded" ? "shielded-done" : "pay-route-go").click();
     }
   });
+
+  for (const then of ["Back", "nothing"] as const)
+    test(`an arrival after the warning and ${then === "Back" ? "Back is said" : "one that was never shown stops nothing"} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme);
+      await fill(page, "core", address);
+      await expect(page.getByTestId("pay-continue")).toBeEnabled();
+      if (then === "Back") {
+        // The first note fails: the warning shows all the same, with no error, and the next one notes it again.
+        await page.evaluate(() => Object.defineProperty(window.__dwFixture!.world.pending.shielded!, "warned", { configurable: true, get: () => [], set: () => { throw new Error("not noted"); } }));
+        for (let i = 0; i < 2; i++) {
+          await page.getByTestId("pay-continue").click();
+          await expect(page.getByTestId("earlier-warning-text")).toBeVisible();
+          await expect(page.getByRole("alert")).toHaveCount(0);
+          await page.getByTestId("earlier-back").click();
+          await expect(page.getByTestId("earlier-warning")).toHaveCount(0);
+          if (i === 0) await page.evaluate(() => { delete window.__dwFixture!.world.pending.shielded!.warned; });
+        }
+      }
+      expect((await calls(page)).filter((c) => c === "earlier_warned")).toHaveLength(then === "Back" ? 2 : 0);
+      await page.getByTestId("sidebar-home").click();
+      await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.look = "meanwhile"; });
+      await page.getByTestId("sidebar-pay").click();
+      await page.getByRole("button", { name: "Clear recipient" }).click();
+      await fill(page, "core", address);
+      await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      await page.getByTestId("pay-continue").click();
+      await authorize(page, page.getByTestId("pay-route-go"));
+      if (then === "Back") {
+        await expect(page.getByTestId("pay-route-refused")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+        await page.getByTestId("pay-route-review-again").click();
+        await expect.poll(() => untold(page)).toEqual([]);
+        await authorize(page, page.getByTestId("pay-route-go"));
+      }
+      await expect(page.getByTestId("pay-route-refused")).toHaveCount(0);
+      await expect.poll(async () => (await calls(page)).includes("shield_payment")).toBe(true);
+    });
 
   test(`a username waits for Finish, and Finish frees it · ${theme}`, async ({ page }) => {
     await opened(page, theme);
@@ -408,9 +812,9 @@ for (const theme of FUNCTIONAL_THEMES) {
       await page.getByTestId("pay-continue").click();
       await authorize(page, page.getByTestId(review[balance]));
       await expect(page.getByTestId(refusal[balance])).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
-      await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
       // What was typed stays, and the same payment goes now.
       await page.getByTestId(reviewAgain[balance]).click();
+      await expect.poll(() => untold(page)).toEqual([]);
       await authorize(page, page.getByTestId(review[balance]));
       await expect(page.getByTestId(balance === "shielded" ? "shielded-done" : "pay-route-go")).toBeVisible();
       await expect(page.getByTestId(refusal[balance])).toHaveCount(0);
@@ -418,6 +822,23 @@ for (const theme of FUNCTIONAL_THEMES) {
 }
 
 test.describe("a payment that isn't confirmed, in its details and the transfers", () => {
+  for (const again of ["earlier-arrived", "earlier-not-arrived"] as const)
+    test(`in its details the buttons wait until the answer is there · ${again}`, async ({ page }) => {
+      await page.goto(fixtureUrl("shielded-payment-unconfirmed", "light"));
+      await page.locator(`[data-txid="${X}"]`).first().click();
+      await expect(page.getByTestId("earlier-arrived")).toBeEnabled();
+      const go = await holdTimers(page);
+      await pressesAgain(page, again);
+      await page.getByTestId("earlier-arrived").click();
+      await expect.poll(() => answered(page)).toBe(1);
+      await page.waitForTimeout(300);
+      expect(await answered(page)).toBe(1);
+      await go("reads");
+      await go("arm");
+      await expect(page.getByTestId("tx-detail-said")).toContainText("You said it arrived.");
+      await expect(page.getByTestId("earlier-change")).toBeFocused();
+    });
+
   test("asks in its details, keeps the answer there, and lets the user change it", async ({ page }) => {
     await page.goto(fixtureUrl("shielded-payment-unconfirmed", "light"));
     const lines = page.getByTestId("pending-unconfirmed");

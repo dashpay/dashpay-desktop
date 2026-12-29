@@ -43,7 +43,7 @@ vi.mock("../../onboarding/model", async (original) => ({ ...(await original<obje
 vi.mock("../../fiat/rates", async (original) => ({ ...(await original<object>()), useFiat: () => null, FiatLine: () => null }));
 vi.mock("../../payments/coreGap", () => ({ useCoreGapText: () => null }));
 // Rendering to a string cannot make this read.
-vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => null }));
+vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => null, useShieldToFinish: () => ({ duffs: null, finish: () => undefined }) }));
 vi.mock("../../dashpay/queries", async (original) => {
   const read = () => ({ data: mock.quote, dataUpdatedAt: Date.now(), isError: mock.quoteError !== null, isSuccess: mock.quote !== undefined && mock.quoteError === null, error: mock.quoteError, refetch: () => undefined });
   return {
@@ -129,6 +129,17 @@ describe.each([{ layout: "window", compact: false }, { layout: "phone", compact:
     mock.quote = quote;
     const html = confirm(mode, source);
     expect(html.indexOf(`>${lost}<`) < html.indexOf(`>${total}<`)).toBe(compact);
+  });
+
+  it("a Shielded quote nothing can pay: why, with no total and nothing to approve", () => {
+    mock.quote = { ...QUOTE, lockDuffs: 0, feeDuffs: 0, totalDuffs: 0, availableDuffs: 0, readiness: { denomination: null, checks: [{ check: "denomination", ready: false }], readyAt: null, poolNotes: null, poolRequired: 250, change: null } };
+    for (const identityOnly of [false, true]) {
+      const html = confirm({ kind: "core", identityOnly }, "shielded");
+      expect(html).toMatch(/data-testid="registration-shielded-block"[^>]*>Not available on this network yet\.</);
+      for (const gone of [">0 tDASH<", "for 0 tDASH", ">Total<", "registration-fee-amount", "registration-cost-details"]) expect(html, gone).not.toContain(gone);
+      expect(html).toContain(">Shielded<");
+      expect(html).toMatch(/data-testid="registration-pay"[^>]*disabled/);
+    }
   });
 
   it.each(["shielded", "platform"] as const)("an identity without a username from %s has Details before the quote", (source) => {
