@@ -124,25 +124,27 @@ export function DateField({
   const { locale } = useBackend();
   const valueId = useId();
   const [open, setOpen] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!compact && input.current && input.current.value !== value) input.current.value = value;
-  }, [compact, value]);
   if (!compact)
     return (
       <input
         type="date"
-        ref={input}
         data-testid={testId}
         min={min}
         max={max}
-        defaultValue={value}
+        value={value}
         disabled={disabled}
         aria-labelledby={labelledBy}
         aria-label={labelledBy ? undefined : label}
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={(e) => {
+          const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(e.currentTarget.value);
+          if (!match) return;
+          const year = Number(match[1]);
+          if (year < 1 || year > 99) return;
+          onChange(`20${String(year).padStart(2, "0")}-${match[2]}-${match[3]}`);
+        }}
       />
     );
   const chosen = parseDay(value);

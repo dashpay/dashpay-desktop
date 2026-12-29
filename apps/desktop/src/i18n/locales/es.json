@@ -5396,7 +5396,7 @@
   "onboarding.loading": "Cargando…",
   "onboarding.options.bip39Hint": "Solo si la billetera se creó con una. No es la contraseña de tu billetera.",
   "onboarding.options.bip39Hint@mobile": "Solo si la billetera se creó con una.",
-  "onboarding.options.birthDateBeforeGenesis": "La fecha de creación de la cartera no puede ser anterior al primer bloque de Dash.",
+  "onboarding.options.birthDateBeforeGenesis": "La fecha de creación de la billetera no puede ser anterior al primer bloque de Dash.",
   "onboarding.options.birthDateInFuture": "La fecha de creación de la billetera no puede ser futura.",
   "onboarding.options.birthDateMissing": "Introduce una fecha de creación de la billetera válida o elige “Desde el principio”.",
   "onboarding.options.birthDateMissing@mobile": "Elige la fecha de la billetera o busca desde el principio.",

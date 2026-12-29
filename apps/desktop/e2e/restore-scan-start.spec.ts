@@ -129,13 +129,25 @@ test("a restore from the first block warns that it is slow, and a missing date i
   expect(errors).toEqual([]);
 });
 
-test("typing a year into the date field keeps all four digits", async ({ page }) => {
+test("normalizes short years when the date field is left", async ({ page }) => {
   await restoreOptions(page);
   await page.getByTestId("restore-scan-date").check();
   const date = page.getByTestId("restore-date");
-  await date.fill("2000-01-01");
-  const box = await date.boundingBox();
-  if (box) await page.mouse.click(box.x + 60, box.y + box.height / 2);
-  await page.keyboard.type("2018", { delay: 200 });
-  expect((await date.inputValue()).slice(0, 4)).toBe("2018");
+  await date.fill("0018-03-03");
+  await date.blur();
+  await expect(date).toHaveValue("2018-03-03");
+  await expect(page.getByTestId("restore-scan-start")).toHaveText("The scan starts at the first block.");
+  await expect(page.getByTestId("restore-finish")).toBeEnabled();
+
+  await date.fill("2013-01-01");
+  await date.blur();
+  await expect(date).toHaveValue("2013-01-01");
+  await expect(page.getByRole("alert")).toHaveText("The wallet creation date cannot be before Dash's first block.");
+  await expect(page.getByTestId("restore-finish")).toBeDisabled();
+
+  await date.fill("0027-01-01");
+  await date.blur();
+  await expect(date).toHaveValue("2027-01-01");
+  await expect(page.getByRole("alert")).toHaveText("The wallet creation date cannot be in the future.");
+  await expect(page.getByTestId("restore-finish")).toBeDisabled();
 });
