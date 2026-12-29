@@ -205,7 +205,7 @@ jobs:
         run: python3 ci/github/funds-gate-test.py
       - name: Which jobs main and a pull request run, how a red main is reported, the fee test check and the build pool's room (docs/ci.md, "Main", "Runners")
         working-directory: .
-        run: ci/github/main-suite-test.sh && ci/github/main-result-test.sh && ci/github/nightly-result-test.sh && ci/github/build-pool-test.sh && ci/github/pr-jobs-test.sh && ci/github/playwright-files-test.sh
+        run: ci/github/main-suite-test.sh && ci/github/main-result-test.sh && ci/github/nightly-result-test.sh && ci/github/build-pool-test.sh && ci/github/pr-jobs-test.sh && ci/github/playwright-files-test.sh && ci/github/side-by-side-test.sh
       - name: The list of stored wallet formats is complete (ci/release/stored-formats.txt)
         working-directory: .
         run: ci/release/stored-formats.sh check
@@ -550,12 +550,11 @@ jobs:
       - run: pnpm test --testTimeout=${{ runner.environment == 'self-hosted' && '30000' || '5000' }}
       # Each Playwright spec's imports, loaded as a fresh worker loads that spec first: a spec that
       # throws there lists no tests and runs none (issue 2370).
-      - run: pnpm e2e:load-order
       # Each build ends with scripts/check-bundle.mjs: dist/ must hold neither fixture marker and
       # none of the fixture sentinels (literals of src/fixture), and dist-fixture/ must hold them
-      # all (the positive control).
-      - run: pnpm build
-      - run: pnpm build:fixture
+      # all (the positive control). The three read the sources and write only their own output, so they run at once.
+      - name: pnpm e2e:load-order, pnpm build and pnpm build:fixture
+        run: ../../ci/github/side-by-side.sh 'pnpm e2e:load-order' 'pnpm build' 'pnpm build:fixture'
       # The negative controls: an unmarked copy of a fixture module outside src/fixture (wallet.ts,
       # a new .mts module, errors.ts) or of its test data (vectors/accept.json as ?raw, ?url,
       # ?inline, ?url&inline and JSON) must fail the production build at check-bundle. Runs when

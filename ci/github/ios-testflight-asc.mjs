@@ -6,7 +6,6 @@
 //               it, the id of a build that Apple refused under this number
 //   post        brings that build to the internal group and to the external group behind PUBLIC_LINK; it waits while
 //               REFUSED_BUILD_ID is all there is
-//   latest      the same for the newest build App Store Connect has
 //
 // Every step looks at Apple's state first, so a run can be repeated.
 import { createPrivateKey, sign } from 'node:crypto';
@@ -19,8 +18,8 @@ const required = (name, fallback) => {
   return value;
 };
 const mode = process.argv[2];
-if (!['preflight', 'uploaded', 'post', 'latest'].includes(mode)) {
-  console.error('usage: ios-testflight-asc.mjs preflight|uploaded|post|latest');
+if (!['preflight', 'uploaded', 'post'].includes(mode)) {
+  console.error('usage: ios-testflight-asc.mjs preflight|uploaded|post');
   process.exit(2);
 }
 
@@ -311,27 +310,23 @@ async function settle(build, done) {
 }
 
 // Apple reviews one build of a version at a time, and only expiring a build takes it out of review. Expiring would take
-// it from the internal testers too, so a newer build waits instead: ios-testflight-testers.yml comes back every hour and
-// submits the newest one as soon as Apple is done with the older one.
+// it from the internal testers too, so this fails instead and says what to do.
 async function submitForReview(app, build, version) {
   const older = async () => (await builds(app.id, ofVersion(version) + IN_REVIEW)).find((item) => item.id !== build.id);
-  const waitFor = (other) => {
-    field('Public testers', `waiting for Apple's review of build ${other?.attributes.version ?? 'before this one'}; the newest build is submitted next, by itself`);
-    return false;
-  };
+  const blocked = (other) => new Error(`Apple is still reviewing build ${other?.attributes.version ?? 'before this one'} of ${version} and takes one at a time. ` +
+    'The internal group has this build. The public testers get the next release, or this one with a run of "iOS TestFlight testers" after that review');
   const other = await older();
-  if (other) return waitFor(other);
+  if (other) throw blocked(other);
   try {
     await api('POST', '/v1/betaAppReviewSubmissions', {
       data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: build.id } } } },
     });
   } catch (error) {
     if (![409, 422].includes(error.status)) throw error;
-    if (error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) return waitFor(await older());
+    if (error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) throw blocked(await older());
     const state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
     if (![...WAITING, ...APPROVED].includes(state)) throw error;
   }
-  return true;
 }
 
 async function publicTesters(app, build, version) {
@@ -352,7 +347,7 @@ async function publicTesters(app, build, version) {
   }
   let state = await settle(build, (now) => now !== 'PROCESSING');
   if (state === 'READY_FOR_BETA_SUBMISSION') {
-    if (!(await submitForReview(app, build, version))) return;
+    await submitForReview(app, build, version);
     state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
   }
   if (![...WAITING, ...APPROVED].includes(state)) {
@@ -361,8 +356,7 @@ async function publicTesters(app, build, version) {
   await addToGroup(app.id, group, build);
   if (APPROVED.includes(state)) {
     state = await settle(build, (now) => now === 'IN_BETA_TESTING');
-    // Approved, but not started: nobody has the build yet, and Apple starts the test on this request. The hourly run asks
-    // again as long as that lasts, since an earlier request can have been lost.
+    // Approved, but not started: nobody has the build yet, and Apple starts the test on this request.
     if (state !== 'IN_BETA_TESTING') {
       try {
         await api('POST', '/v1/buildBetaNotifications', {
@@ -403,21 +397,10 @@ async function post() {
   const app = await findApp();
   await finish(app, await waitForBuild(app.id, version, buildNumber), version);
 }
-async function latest() {
-  const app = await findApp();
-  const newest = (await builds(app.id, '&filter[expired]=false')).filter(usable).sort(newestFirst)[0];
-  if (!newest) {
-    output('- App Store Connect has no build.');
-  } else if (newest.attributes.processingState === 'PROCESSING') {
-    output(`- Apple is still processing build ${newest.attributes.version}; the next run takes it.`);
-  } else {
-    await finish(app, newest, newest.marketing);
-  }
-}
 
 try {
   if (mode === 'uploaded') output(await uploaded());
-  else await { preflight, post, latest }[mode]();
+  else await { preflight, post }[mode]();
 } catch (error) {
   fail(error.message);
   // Its caller keeps stdout, so the reason has to reach the log another way.
