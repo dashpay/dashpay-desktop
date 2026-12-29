@@ -2537,6 +2537,41 @@ fn the_platform_shield_gate_is_active_then_bound() {
     assert_eq!(gate(FakeShielded::at(11, 12)), Ok(12));
 }
 
+/// The fundraising count is the account's notes from the note store, spent
+/// ones too, each once, whatever the history holds; with no ledger yet it
+/// is unknown, and no note is read.
+#[test]
+fn the_fundraising_count_is_the_note_stores_notes_once_the_ledger_is_established() {
+    let fx = Fixture::new(0);
+    let count = |lib: FakeShielded| {
+        let lib = Arc::new(lib);
+        let count = run(&fx, &lib, |_, lib| async move {
+            super::shielded_fundraising::received_notes(&*lib)
+                .await
+                .unwrap()
+        });
+        (count, lib.notes_reads.load(Ordering::SeqCst))
+    };
+    let spent = ShieldedNote {
+        is_spent: true,
+        ..note(3, 11)
+    };
+    let all = vec![note(1, NOTE), note(2, NOTE), spent.clone(), spent];
+    let lib = |ledger: Option<Ledger>| FakeShielded {
+        ledger,
+        all_notes: Mutex::new(Some(all.clone())),
+        activity: vec![ShieldedActivityEntry {
+            direction: Direction::In,
+            ..entry(Kind::Received, NOTE, Status::Confirmed)
+        }],
+        ..FakeShielded::default()
+    };
+    let established = FakeShielded::default().ledger;
+    assert!(established.is_some());
+    assert_eq!(count(lib(established)), (Some(3), 1));
+    assert_eq!(count(lib(None)), (None, 0), "unknown, not 0");
+}
+
 /// The status shows each held spend and the credits of the unspent notes
 /// they hold, each note once; nothing held reads 0, and holds that cannot
 /// be read show none. The balance stays the ledger's.
