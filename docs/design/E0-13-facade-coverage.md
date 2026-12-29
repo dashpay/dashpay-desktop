@@ -100,6 +100,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::resume_registration` | dw-engine/src/platform/registration.rs | `resume_registration` |
 | `DashPay::resume_shield` | dw-engine/src/platform/shielded.rs | `resume_shield` |
 | `DashPay::resume_top_up` | dw-engine/src/platform/credits.rs | `credits_resume_top_up` |
+| `DashPay::reveal_shielded_viewing_key` | dw-engine/src/platform/shielded.rs | `reveal_shielded_viewing_key` |
 | `DashPay::search_marketplace_names` | dw-engine/src/platform/marketplace.rs | `search_marketplace_names` |
 | `DashPay::search_users` | dw-engine/src/platform/names.rs | `search_users` |
 | `DashPay::send_request` | dw-engine/src/platform/contacts.rs | `dashpay_send_request` |
@@ -113,6 +114,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::shield_payment` | dw-engine/src/platform/shielded.rs | `shield_payment` |
 | `DashPay::shield_payment_quote` | dw-engine/src/platform/shielded.rs | `shield_payment_quote` |
 | `DashPay::shield_quote` | dw-engine/src/platform/shielded.rs | `shield_quote` |
+| `DashPay::shielded_fundraising` | dw-engine/src/platform/shielded.rs | `shielded_fundraising` |
 | `DashPay::shielded_history` | dw-engine/src/platform/shielded.rs | `shielded_history` |
 | `DashPay::shielded_most` | dw-engine/src/platform/shielded.rs | `gift_card_create_order`, `gift_card_details`, `shielded_most` |
 | `DashPay::shielded_move` | dw-engine/src/platform/shielded.rs | `shielded_move` |
@@ -601,6 +603,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::return_window_charge` | dw-vault/src/vault.rs | excluded (vault): internal: a Shielded move gives back to the signing window what it did not send |
 | `Vault::reveal_mnemonic` | dw-vault/src/vault.rs | `reveal_mnemonic` |
 | `Vault::reveal_open_mnemonic` | dw-vault/src/vault.rs | `reveal_lost_phrase` |
+| `Vault::reveal_shielded_viewing_key` | dw-vault/src/shielded.rs | `reveal_shielded_viewing_key` |
 | `Vault::revoke_grant` | dw-vault/src/vault.rs | `revoke_grant` |
 | `Vault::scan_key` | dw-vault/src/platform.rs | excluded (vault): internal: the identity scan holds the master key inside the engine |
 | `Vault::scan_key_held` | dw-vault/src/platform.rs | excluded (vault): internal: the identity scan holds the master key inside the engine |
