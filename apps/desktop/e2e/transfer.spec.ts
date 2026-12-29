@@ -35,7 +35,7 @@ test("both menus list each balance with its amount", async ({ page }) => {
 
   await page.getByTestId("transfer-to").click();
   await expect(picker).toBeVisible();
-  for (const pool of ["shielded", "platform", "mixing"]) {
+  for (const pool of ["shielded", "platform"]) {
     await expect(picker.getByTestId(`transfer-picker-${pool}`).locator(".transfer-end-balance")).toContainText(/\d.*tDASH/);
   }
   // #2266: a move to Platform never reads as an identity top-up: its option is its name and balance only.
@@ -796,12 +796,13 @@ test("Transfer lists CoinJoin as a separate source and reviews its move to Core"
   await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
 });
 
-test("Transfer cannot start mixing until CoinJoin is enabled", async ({ page }) => {
+test("Transfer does not offer Mixing while CoinJoin is disabled", async ({ page }) => {
   await open(page, "funded");
-  await openTransfer(page, "coreToMixing");
-  await page.getByTestId("mix-amount-amount").fill("1.5");
-  await expect(page.getByTestId("mix-amount-line")).toHaveText("CoinJoin is turned off in Settings ▸ CoinJoin.");
-  await expect(page.getByTestId("mix-amount-start")).toBeDisabled();
+  await page.getByTestId("shortcut-transfer").click();
+  await page.getByTestId("transfer-body").waitFor();
+  await page.getByTestId("transfer-to").click();
+  await expect(page.getByTestId("transfer-picker-mixing")).toHaveCount(0);
+  await expect(page.getByTestId("transfer-picker-shielded").or(page.getByTestId("transfer-picker-platform")).first()).toBeVisible();
   expect(await callsOf(page, "start_mixing")).toBe(0);
 });
 

@@ -127,6 +127,13 @@ describe("Transfer endpoints", () => {
     expect(from).not.toContain('disabled=""');
   });
 
+  it("does not list Mixing when CoinJoin is disabled", () => {
+    const transfer = model();
+    transfer.togglePicker("to");
+    const html = renderToStaticMarkup(createElement(TransferEndpoints, { t: transfer, pools: { ...pools, toMixing: false }, fmt, receive: null }));
+    expect(html).not.toContain('data-testid="transfer-picker-mixing"');
+  });
+
   it("does not offer an empty balance as the source", () => {
     const transfer = model();
     transfer.togglePicker("from");
