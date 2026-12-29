@@ -26,6 +26,7 @@ import { catchUpArrival, keepsSettled } from "../components/emptyStates";
 import { resetUnderway } from "../tools/repair";
 import { useServiceAgreed } from "../services/agreed";
 import { device } from "../app/device";
+import { historyFilterCannotMatch } from "../history/filter";
 
 /** A history query without its paging fields. */
 export type HistoryFilter = Omit<HistoryRequest, "cursor" | "limit">;
@@ -74,6 +75,7 @@ export const keys = {
   shieldedHistoryAll: ["dashpay", "shielded", "history"] as const,
   shieldedHistory: (walletId: string) => ["dashpay", "shielded", "history", walletId] as const,
   shieldedAddress: (walletId: string) => ["dashpay", "shielded", "address", walletId] as const,
+  shieldedFundraising: (walletId: string) => ["dashpay", "shielded", "fundraising", walletId] as const,
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
   // Not under "dashpay": a look may ask the network, which not every signal must repeat.
@@ -1034,7 +1036,7 @@ export function useHistory(walletId: string, filter: HistoryFilter, limit: numbe
     queryFn: ({ pageParam }) => b.historyPage(walletId, { ...filter, cursor: pageParam, limit }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled,
+    enabled: enabled && !historyFilterCannotMatch(filter),
   });
 }
 

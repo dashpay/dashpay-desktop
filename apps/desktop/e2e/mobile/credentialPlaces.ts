@@ -34,6 +34,7 @@ export const CREDENTIAL_PLACES = {
     handles: { uses: 5, reached: ["changePinOpen", "usePassphraseOpen", "deviceToPinOpen"] },
   },
   "screens/masternodes/KeysSheet.tsx": { asks: { "mn-key-${k.index}-passphrase": ["masternodeKey"] } },
+  "screens/FundraisingSheet.tsx": { asks: { "fundraising-passphrase": ["fundraiser"] } },
   // Every masternode, vote and proposal sheet draws this one field.
   "screens/masternodes/credential.tsx": {
     asks: { "${testId}-pin": ["proposalVote", "voteStepOpen", "voteFindsOut", "usernameVote", "masternodeChange"] },

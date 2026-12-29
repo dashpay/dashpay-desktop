@@ -1063,9 +1063,9 @@ export function TxTechnical({ d, network, walletId }: { d: TxDetails; network: N
                   {(o.isChange || o.isMine) && <span className="io-own">{o.isChange ? t("activity.detail.changeChip") : t("activity.detail.ownChip")}</span>}
                 </span>
               ) : (
-                <span>
+                <span className="io-address">
                   {o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
-                  {o.isChange ? ` ${t("activity.detail.changeAddress")}` : o.isMine ? ` ${t("activity.detail.ownAddress")}` : ""}
+                  {(o.isChange || o.isMine) && <span className="io-marker">{o.isChange ? t("activity.detail.changeAddress") : t("activity.detail.ownAddress")}</span>}
                 </span>
               )}
               <AmountText text={discreet ? display.masked() : display.exact(o.amount)} unitName={unit} glyph={display.phone} />
