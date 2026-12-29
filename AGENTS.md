@@ -40,6 +40,21 @@ an English typo whose meaning did not change. Longer languages (German, Russian,
 wrap or grow, never cut. `docs/design/LOCALIZATION.md`,
 "In your pull request", has the steps and what a reviewer checks.
 
+## Decide and land
+
+Agents run this project from the idea to the merge. The repository owner does not answer questions from work threads.
+This section says who decides; it lowers no check, review or release rule.
+
+- Decide it yourself. Take the option you would recommend and say so in the pull request or your report.
+- A pull request lands by default. When its checks are green and its reviews are in, hand it to the product owner
+  thread, which runs the merge gate and merges. Never ask whether you may merge, and never post the gate's status
+  yourself.
+- When you cannot decide, ask the product owner thread. What it cannot decide goes to the product manager. Only the
+  product manager may take a question to the owner, and only when every agent before it agrees that it needs them.
+- Do not end with a question or a list of open points for the owner. Send them to the product owner thread, and go on
+  with the work that does not depend on the answer.
+- Agents never approve the signing of a stable release and never spend money. Those requests go up the same way.
+
 ## Product scope
 
 This app is the DashPay wallet on the desktop: the iOS and Android wallets, adapted to macOS, Windows and Linux. It is not a full replacement for Dash Core. Dash Core (dash-qt) stays the power-user tool. The authoritative scope is `docs/design/DASHPAY.md` (DEC-01, §5a); the task plan is `docs/design/ROADMAP.md`.
