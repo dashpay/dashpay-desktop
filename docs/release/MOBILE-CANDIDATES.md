@@ -28,7 +28,7 @@ it. The reasons:
   secrets are set, or the key's certificate is not the pinned one (see below).
 - **No IPA because the `ios` job failed.**
 
-A stable tag `vX.Y.Z` builds no phone app, and neither does a candidate signed through `DW_SIGN_RC=1`. Their assets
+A stable tag `vX.Y.Z` puts no phone app on the release page (TestFlight gets one, see below), and neither does a candidate signed through `DW_SIGN_RC=1`. Their assets
 are unchanged. The nightly schedule (on `main`), `workflow_dispatch`, dry-run tags (`v0.0.0-rel<N>`) and
 `-signcheck.N` rehearsals build both apps, so a breakage shows before a tag, and publish nothing. The unsigned APK and
 its SBOM are then the run's `android-unsigned-apk` artifact, and the IPA is in `release-v<version>`. Pull requests
@@ -191,27 +191,79 @@ with its recovery phrase.
 
 ## TestFlight
 
-`.github/workflows/ios-testflight.yml` runs on manual dispatch only, and `dry_run` is on by default. It has two jobs:
+Every release tag, candidate or stable, reaches the TestFlight testers by itself. The
+[public link](https://testflight.apple.com/join/paJDbEfq) lets anyone join. A desktop release doesn't wait for TestFlight,
+and a failed upload doesn't stop it.
 
-1. `build` has no environment and no secret. It builds the unsigned archive with `ci/github/ios-release-build.sh`, as
-   `release.yml` does.
-2. `sign` builds nothing and is the only job in the `testflight` environment. From a temporary keychain it signs that
-   archive (`ci/github/ios-sign-archive.sh`), exports the `.ipa`, runs the gates (`ci/github/ios-signing-gate.sh`) and
-   reads the App Store Connect records. With `dry_run` off it then uploads, waits for processing, and puts the build in
-   the internal group `DashPay Desktop Internal`, which it creates if missing.
+`.github/workflows/ios-testflight.yml` starts together with `release.yml`'s run of a tag and doesn't wait for its result.
+It always runs from `main`, so it also works for a tag that doesn't contain it. A manual run, on `main`, is a dry run
+unless `dry_run` is switched off. Its jobs:
+
+1. `check` decides on `main` whether there is anything to do (`ci/github/ios-testflight-tag.sh`): a push started the
+   Release run, its ref is a tag `vX.Y.Z` or `vX.Y.Z-rc.N` that points to the run's commit, and `main` contains that commit.
+   Every other Release run (pull requests, the schedule, rehearsal tags) ends here without a failure.
+2. `build` has no environment and no secret. It builds the unsigned archive of the tag's commit with that commit's
+   `ci/github/ios-release-build.sh`, as `release.yml` does.
+3. `sign` builds nothing and is the only job with the signing secrets. It uses `main`'s scripts and takes only the archive
+   from `build`. From a temporary keychain it signs that archive
+   (`ci/github/ios-sign-archive.sh`), exports the `.ipa`, runs the gates (`ci/github/ios-signing-gate.sh`) and reads the
+   App Store Connect records. Unless it is a dry run, it then uploads, waits for processing, sets "What to Test" and brings
+   the build to the testers (`ci/github/ios-testflight-asc.mjs`).
+4. `report` opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails. The next tag that
+   goes through closes it.
 
 The gates check the organization, team, bundle id, version, build number, App Store profile, entitlements and the
 `Apple Distribution` authority. A failed gate stops the run before the upload. The release's unsigned IPA is unaffected.
 
-**Which ref.** An upload runs from a release tag, `vX.Y.Z` or `vX.Y.Z-rc.N`: `mobile-version.sh` makes the tag's number
-the build number, and App Store Connect refuses a number twice. Every build from `main` has the same number, so `main`
-takes dry runs only. The tag must contain the workflow.
+**What is uploaded.** Only a release tag: `mobile-version.sh` makes the tag's number the build number, and App Store Connect
+refuses a number twice. Every build of `main` has the same number, so `main` takes dry runs only. By hand:
+
+```sh
+gh workflow run ios-testflight.yml -R dashpay/dashpay-desktop                                     # dry run of main
+gh workflow run ios-testflight.yml -R dashpay/dashpay-desktop -f tag=v1.0.3-rc.1 -f dry_run=false  # upload a tag
+```
+
+**The testers.** The build goes to two groups:
+
+- The internal group `DashPay Desktop Internal`, which the script creates if it is missing. Its testers must be users of the
+  App Store Connect team, and they have the build at once.
+- The external group behind the public link. The script finds it by the link (`PUBLIC_LINK` in the workflows), not by its
+  name, and never creates it or changes its link, limit or testers. Without that group, or with the link switched off, the
+  run fails after the internal group has the build. When Apple requires a Beta App Review, the script submits the build. The
+  testers are told once Apple approves it.
+
+The run's summary ends with one line for the public testers. "testers have it" and "waiting for Apple's review" are both a
+success. Everything that keeps the build from them, for example a rejected review, is a failure with the reason.
+
+**Two builds of one version.** Apple reviews only one build of a version at a time, and the API can take a build out of
+review only by expiring it, which would take it from the internal testers too. So nothing is expired. While an older build
+of its version is in review, a newer one stays with the internal testers, and
+`.github/workflows/ios-testflight-testers.yml` submits it afterwards: every hour it takes the newest build that App Store
+Connect has and does the steps above that are still missing. It builds and uploads nothing, and has the App Store Connect
+key but no signing secret. When it fails, it opens the issue "Nightly failure: TestFlight public testers", and closes it
+when it works again. An older build is never submitted once a newer one of its version is uploaded, and
+the hourly run looks only at the newest build of all: a build that still waits when the next version arrives is skipped.
+
+**What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
+name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
+
+**When a run failed,** run it again ("Re-run failed jobs"): an upload that App Store Connect already has is skipped, and
+the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". The hourly run also finishes what
+an upload left open, but the tag's issue stays open until the next tag or a repeated run goes through. A repeated run uses
+the same scripts of `main` as before. After a fix on `main`, start a new run with the tag, as above, and close the issue.
+
+A build that was uploaded before this worked, or any other that App Store Connect already has, gets to the testers with a
+manual run of `ios-testflight-testers.yml` on `main`:
+
+```sh
+gh workflow run ios-testflight-testers.yml -R dashpay/dashpay-desktop -f version=1.0.2 -f build_number=10002003
+```
 
 **Export compliance.** The app declares `ITSAppUsesNonExemptEncryption = NO`: standard algorithms, no documentation
 needed, with France left out of the App Store territories. Declaring YES without a documentation code is refused at
 upload (ITMS-90592). Before adding France, file the French encryption declaration and configure its code.
 
-An upload starts as soon as it is dispatched: no reviewer approves it. The secrets of the `testflight` environment:
+The secrets of the `testflight` environment:
 
 | Secret | Value |
 | --- | --- |
@@ -225,11 +277,7 @@ An upload starts as soon as it is dispatched: no reviewer approves it. The secre
 
 Creating the environment changes the repository settings, so record it in `ci/github/settings-baseline.json` as well.
 
-If the upload succeeded and a later step failed, do not run it again: Apple refuses the same build number. In App Store
-Connect, TestFlight, open the build, answer compliance if asked, and add it to `DashPay Desktop Internal`.
-
-Internal testers must be users of the App Store Connect team. Anyone else needs an external group, whose first build
-goes through Beta App Review.
+`ci/github/ios-testflight-test.py` tests all of this against a stand-in for App Store Connect, without credentials.
 
 ## Cost
 

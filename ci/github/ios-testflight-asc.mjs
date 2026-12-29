@@ -1,5 +1,14 @@
 #!/usr/bin/env node
-// App Store Connect checks and post-upload bookkeeping for the manual iOS TestFlight workflow.
+// App Store Connect for the TestFlight workflows (docs/release/MOBILE-CANDIDATES.md, "TestFlight").
+//
+//   preflight   reads the app, the certificate and the public testers' state; changes nothing
+//   uploaded    prints true when App Store Connect has the build APP_VERSION (BUILD_NUMBER), else false and, right after
+//               it, the id of a build that Apple refused under this number
+//   post        brings that build to the internal group and to the external group behind PUBLIC_LINK; it waits while
+//               REFUSED_BUILD_ID is all there is
+//   latest      the same for the newest build App Store Connect has
+//
+// Every step looks at Apple's state first, so a run can be repeated.
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,12 +19,16 @@ const required = (name, fallback) => {
   return value;
 };
 const mode = process.argv[2];
-if (!['preflight', 'post'].includes(mode)) {
-  console.error('usage: ios-testflight-asc.mjs preflight|post');
+if (!['preflight', 'uploaded', 'post', 'latest'].includes(mode)) {
+  console.error('usage: ios-testflight-asc.mjs preflight|uploaded|post|latest');
   process.exit(2);
 }
 
-const API = 'https://api.appstoreconnect.apple.com';
+// The tests' stand-in; the token never goes to any other host.
+const API = process.env.ASC_TEST_PORT
+  ? `http://127.0.0.1:${Number(process.env.ASC_TEST_PORT)}`
+  : 'https://api.appstoreconnect.apple.com';
+const pollMs = Number(process.env.ASC_POLL_SECONDS ?? 30) * 1000;
 const key = createPrivateKey(readFileSync(required('ASC_KEY_PATH')));
 const keyId = required('ASC_KEY_ID');
 const issuer = required('ASC_ISSUER_ID');
@@ -46,12 +59,13 @@ const token = () => {
 };
 
 class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, codes) {
     super(message);
     this.status = status;
+    this.codes = codes;
   }
 }
-async function api(method, path, body) {
+async function request(method, path, body) {
   const response = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
@@ -60,15 +74,30 @@ async function api(method, path, body) {
   });
   const text = await response.text();
   if (!response.ok) {
-    let detail = '';
+    let errors = [];
     try {
-      detail = JSON.parse(text).errors?.map((error) => `${error.title}: ${error.detail}`).join('; ') ?? '';
+      errors = JSON.parse(text).errors ?? [];
     } catch {
       // Apple can return a non-JSON error body.
     }
-    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status);
+    const detail = errors.map((error) => `${error.title}: ${error.detail}`).join('; ');
+    const codes = errors.flatMap((error) => [error.code, ...Object.values(error.meta?.associatedErrors ?? {}).flat().map((e) => e.code)]);
+    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes);
   }
   return text ? JSON.parse(text) : {};
+}
+// `once`: a request that must not run twice is repeated only when Apple says it did not take it (429).
+async function api(method, path, body, { once = false } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await request(method, path, body);
+    } catch (error) {
+      const unclear = [500, 502, 503, 504].includes(error.status) || ['TimeoutError', 'AbortError', 'TypeError'].includes(error.name);
+      if (attempt === 5 || !(error.status === 429 || (unclear && !once))) throw error;
+      console.error(`${method} ${path.split('?')[0]}: ${error.status ?? error.name}, trying again`);
+      await sleep(pollMs * 2 ** (attempt - 1));
+    }
+  }
 }
 
 async function findApp() {
@@ -102,28 +131,66 @@ async function preflight() {
       field('Certificate', 'not readable with this key');
     }
   }
+  output('### Public testers (read-only)');
+  try {
+    const group = await publicGroup(app.id);
+    field('Group behind the public link', group ? `found, link ${group.attributes.publicLinkEnabled ? 'on' : 'off'}` : 'not found');
+    if (group) await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`);
+    await listBuilds('In review', app.id, IN_REVIEW);
+  } catch (error) {
+    field('State', `not readable (${error.status ?? error.name})`);
+  }
 }
 
+const IN_REVIEW = '&filter[betaAppReviewSubmission.betaReviewState]=WAITING_FOR_REVIEW,IN_REVIEW&filter[expired]=false';
+const ofVersion = (version) => `&filter[preReleaseVersion.version]=${encodeURIComponent(version)}`;
+// Newest upload first; each build carries its version.
+async function builds(appId, filters, limit = 200) {
+  const result = await api('GET', `/v1/builds?filter[app]=${appId}&filter[preReleaseVersion.platform]=IOS${filters}` +
+    `&include=preReleaseVersion,buildBetaDetail&sort=-uploadedDate&limit=${limit}`);
+  const related = (build, name) => {
+    const id = build.relationships?.[name]?.data?.id;
+    return result.included?.find((item) => item.id === id && item.type === build.relationships[name].data.type)?.attributes;
+  };
+  return (result.data ?? []).map((build) => ({
+    ...build,
+    marketing: related(build, 'preReleaseVersion')?.version,
+    external: related(build, 'buildBetaDetail')?.externalBuildState,
+  }));
+}
+const accepted = (build) => ['PROCESSING', 'VALID'].includes(build.attributes.processingState);
+const usable = (build) => accepted(build) && !build.attributes.expired;
+const newestFirst = (a, b) => Number(b.attributes.version) - Number(a.attributes.version);
+async function listBuilds(label, appId, filters) {
+  const found = (await builds(appId, filters, 5)).map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`);
+  field(label, found.join(', ') || 'no build');
+}
+
+const findBuild = async (appId, version, buildNumber) =>
+  (await builds(appId, `${ofVersion(version)}&filter[version]=${encodeURIComponent(buildNumber)}`, 1))[0];
+
 async function waitForBuild(appId, version, buildNumber) {
-  const query = `/v1/builds?filter[app]=${appId}&filter[version]=${encodeURIComponent(buildNumber)}` +
-    `&filter[preReleaseVersion.version]=${encodeURIComponent(version)}&filter[preReleaseVersion.platform]=IOS&limit=1`;
-  const timeout = Number(required('PROCESSING_TIMEOUT_MINUTES', '45')) * 60_000;
-  const deadline = Date.now() + timeout;
+  const deadline = Date.now() + Number(process.env.PROCESSING_TIMEOUT_MINUTES || 45) * 60_000;
   for (;;) {
-    let build;
-    try {
-      build = (await api('GET', query)).data?.[0];
-    } catch (error) {
-      const transient = [429, 500, 502, 503, 504].includes(error.status) || ['TimeoutError', 'AbortError', 'TypeError'].includes(error.name);
-      if (!transient || Date.now() > deadline) throw error;
-      await sleep(30_000);
-      continue;
-    }
+    const found = await findBuild(appId, version, buildNumber);
+    const build = found?.id === process.env.REFUSED_BUILD_ID ? undefined : found;
     const state = build?.attributes.processingState;
     console.error(`build ${version} (${buildNumber}): ${state ?? 'not visible yet'}`);
     if (build && state !== 'PROCESSING') return build;
     if (Date.now() > deadline) throw new Error(`Build ${version} (${buildNumber}) still ${state ?? 'missing'} after the timeout`);
-    await sleep(30_000);
+    await sleep(pollMs);
+  }
+}
+
+// A build Apple refused (INVALID, FAILED) does not count: its number can be uploaded again. An expired one does.
+async function uploaded() {
+  const app = await findApp();
+  const deadline = Date.now() + Number(process.env.WAIT_MINUTES || 0) * 60_000;
+  for (;;) {
+    const build = await findBuild(app.id, required('APP_VERSION'), required('BUILD_NUMBER'));
+    if (build && accepted(build)) return 'true';
+    if (Date.now() >= deadline) return `false${build?.id ?? ''}`;
+    await sleep(pollMs);
   }
 }
 
@@ -133,7 +200,7 @@ const complianceSteps = [
   'Answer No to proprietary or non-standard algorithms because the app uses standard third-party algorithms.',
   'Choose whether the app is available on the French App Store according to the owner\'s export-compliance decision.',
 ];
-async function exportCompliance(appId, build) {
+async function exportCompliance(build) {
   output('### Export compliance');
   if (build.attributes.usesNonExemptEncryption === false) {
     field('Info.plist', 'ITSAppUsesNonExemptEncryption = NO');
@@ -152,44 +219,58 @@ async function exportCompliance(appId, build) {
   output('- The build needs an App Store Connect export-compliance answer.');
   for (const step of complianceSteps) output(`  1. ${step}`);
   // Do not create or attach a declaration automatically. The French-store answer belongs to the Apple Admin.
-  void appId;
 }
 
-async function post() {
-  const app = await findApp();
-  const version = required('APP_VERSION');
-  const buildNumber = required('BUILD_NUMBER');
-  const build = await waitForBuild(app.id, version, buildNumber);
-  output('### App Store Connect after upload');
-  field('App', app.attributes.name);
-  field('Build id', build.id);
-  field('Version', version);
-  field('Build number', build.attributes.version);
-  field('Processing state', build.attributes.processingState);
-  if (build.attributes.processingState !== 'VALID') {
-    fail(`the build finished processing as ${build.attributes.processingState}`);
+// What testers read: the release notes' highlights, without the ones about desktop systems and installers.
+function releaseNotes(version) {
+  let text = '';
+  try {
+    text = readFileSync(new URL(`../../docs/release/${version}-notes.md`, import.meta.url), 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const highlights = text.replace(/<!--[\s\S]*?-->/g, '').split(/^## /m).find((part) => /^Highlights\s*$/m.test(part.split('\n')[0])) ?? '';
+  const items = highlights.split('\n')
+    .filter((line) => line.startsWith('- ') && !/\b(?:Windows|macOS|Mac|Linux|Flatpak|AppImage|installer|desktop)\b/i.test(line))
+    .map((line) => `• ${line.slice(2).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s*\(#\d+\)/g, '').replace(/\*\*|`/g, '').trim()}`);
+  while (items.join('\n').length > 3000) items.pop();
+  return items.length > 0
+    ? `New in ${version}:\n${items.join('\n')}`
+    : `Version ${version} has fixes and improvements. Use the app as you normally would, and tell us in TestFlight if something looks wrong.`;
+}
+async function setNotes(build, version) {
+  const given = process.env.WHAT_TO_TEST;
+  const existing = await api('GET', `/v1/builds/${build.id}/betaBuildLocalizations`);
+  const localization = existing.data?.find((item) => item.attributes.locale === 'en-US');
+  if (!given && process.env.KEEP_NOTES === 'true' && localization?.attributes.whatsNew) {
+    field('What to Test', 'already set (en-US)');
     return;
   }
-  await exportCompliance(app.id, build);
-  const text = process.env.WHAT_TO_TEST;
-  if (text) {
-    const existing = await api('GET', `/v1/builds/${build.id}/betaBuildLocalizations`);
-    const localization = existing.data?.find((item) => item.attributes.locale === 'en-US');
-    if (localization) {
-      await api('PATCH', `/v1/betaBuildLocalizations/${localization.id}`, {
-        data: { type: 'betaBuildLocalizations', id: localization.id, attributes: { whatsNew: text } },
-      });
-    } else {
-      await api('POST', '/v1/betaBuildLocalizations', {
-        data: {
-          type: 'betaBuildLocalizations',
-          attributes: { locale: 'en-US', whatsNew: text },
-          relationships: { build: { data: { type: 'builds', id: build.id } } },
-        },
-      });
-    }
-    field('What to Test', 'set (en-US)');
+  const whatsNew = given || releaseNotes(version);
+  if (denied(whatsNew)) throw new Error('What to Test contains a denylisted name (value withheld)');
+  if (localization) {
+    await api('PATCH', `/v1/betaBuildLocalizations/${localization.id}`, {
+      data: { type: 'betaBuildLocalizations', id: localization.id, attributes: { whatsNew } },
+    });
+  } else {
+    await api('POST', '/v1/betaBuildLocalizations', {
+      data: {
+        type: 'betaBuildLocalizations',
+        attributes: { locale: 'en-US', whatsNew },
+        relationships: { build: { data: { type: 'builds', id: build.id } } },
+      },
+    }, { once: true });
   }
+  field('What to Test', 'set (en-US)');
+}
+
+const betaDetail = async (build) => (await api('GET', `/v1/builds/${build.id}/buildBetaDetail`)).data;
+async function addToGroup(appId, group, build) {
+  if ((await builds(appId, `&filter[betaGroups]=${group.id}&filter[id]=${build.id}`, 1)).length > 0) return;
+  await api('POST', `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: build.id }] });
+}
+
+async function internalTesters(app, build) {
   const groupName = required('BETA_GROUP', 'DashPay Desktop Internal');
   const groups = await api('GET', `/v1/apps/${app.id}/betaGroups?limit=200`);
   let group = groups.data?.find((item) => item.attributes.name === groupName);
@@ -201,27 +282,147 @@ async function post() {
         attributes: { name: groupName, isInternalGroup: true, hasAccessToAllBuilds: false },
         relationships: { app: { data: { type: 'apps', id: app.id } } },
       },
-    })).data;
+    }, { once: true })).data;
   }
-  const detail = (await api('GET', `/v1/builds/${build.id}/buildBetaDetail`)).data?.attributes ?? {};
-  if (['MISSING_EXPORT_COMPLIANCE', 'IN_EXPORT_COMPLIANCE_REVIEW'].includes(detail.internalBuildState)) {
-    fail(`the build is uploaded but ${groupName} cannot test it yet: ${detail.internalBuildState}. Finish it in App Store Connect; do not upload it again`);
+  const state = (await betaDetail(build))?.attributes.internalBuildState;
+  if (['MISSING_EXPORT_COMPLIANCE', 'IN_EXPORT_COMPLIANCE_REVIEW'].includes(state)) {
+    throw new Error(`the build is uploaded but nobody can test it yet: ${state}. Finish it in App Store Connect; do not upload it again`);
+  }
+  if (!group.attributes.hasAccessToAllBuilds) await addToGroup(app.id, group, build);
+  field('Internal group', `${groupName}: has the build`);
+}
+
+// Read only: this script never creates an external group and never changes its link, limit or testers.
+async function publicGroup(appId) {
+  const code = new URL(required('PUBLIC_LINK')).pathname.split('/').pop();
+  const groups = await api('GET', `/v1/betaGroups?filter[app]=${appId}&filter[isInternalGroup]=false&limit=200`);
+  return groups.data?.find((item) => !item.attributes.isInternalGroup && item.attributes.publicLink?.split('/').pop() === code);
+}
+
+const WAITING = ['WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW'];
+const APPROVED = ['BETA_APPROVED', 'READY_FOR_BETA_TESTING', 'IN_BETA_TESTING'];
+// Apple moves a build on by itself a moment after a change; gives the last state after a few looks.
+async function settle(build, done) {
+  for (let look = 1; ; look += 1) {
+    const state = (await betaDetail(build))?.attributes.externalBuildState;
+    if (done(state) || look === 6) return state;
+    await sleep(pollMs);
+  }
+}
+
+// Apple reviews one build of a version at a time, and only expiring a build takes it out of review. Expiring would take
+// it from the internal testers too, so a newer build waits instead: ios-testflight-testers.yml comes back every hour and
+// submits the newest one as soon as Apple is done with the older one.
+async function submitForReview(app, build, version) {
+  const older = async () => (await builds(app.id, ofVersion(version) + IN_REVIEW)).find((item) => item.id !== build.id);
+  const waitFor = (other) => {
+    field('Public testers', `waiting for Apple's review of build ${other?.attributes.version ?? 'before this one'}; the newest build is submitted next, by itself`);
+    return false;
+  };
+  const other = await older();
+  if (other) return waitFor(other);
+  try {
+    await api('POST', '/v1/betaAppReviewSubmissions', {
+      data: { type: 'betaAppReviewSubmissions', relationships: { build: { data: { type: 'builds', id: build.id } } } },
+    });
+  } catch (error) {
+    if (![409, 422].includes(error.status)) throw error;
+    if (error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) return waitFor(await older());
+    const state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
+    if (![...WAITING, ...APPROVED].includes(state)) throw error;
+  }
+  return true;
+}
+
+async function publicTesters(app, build, version) {
+  const group = await publicGroup(app.id);
+  if (!group) throw new Error('no external group has the public link; the internal group has the build');
+  if (!group.attributes.publicLinkEnabled) throw new Error('the public link is switched off; the internal group has the build');
+  const newer = (await builds(app.id, ofVersion(version)))
+    .filter((item) => usable(item) && Number(item.attributes.version) > Number(build.attributes.version)).sort(newestFirst)[0];
+  if (newer) {
+    field('Public testers', `get the newer build ${newer.attributes.version} of this version instead`);
     return;
   }
-  if (group.attributes.hasAccessToAllBuilds) {
-    field('Internal group', `${groupName} (gets every build)`);
-    return;
+  const detail = await betaDetail(build);
+  if (detail.attributes.autoNotifyEnabled !== true) {
+    await api('PATCH', `/v1/buildBetaDetails/${detail.id}`, {
+      data: { type: 'buildBetaDetails', id: detail.id, attributes: { autoNotifyEnabled: true } },
+    });
   }
-  await api('POST', `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: 'builds', id: build.id }] });
-  field('Internal group', groupName);
-  field('Build in group', 'yes');
+  let state = await settle(build, (now) => now !== 'PROCESSING');
+  if (state === 'READY_FOR_BETA_SUBMISSION') {
+    if (!(await submitForReview(app, build, version))) return;
+    state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
+  }
+  if (![...WAITING, ...APPROVED].includes(state)) {
+    throw new Error(`the public testers cannot get this build: Apple says ${state}. See the build in App Store Connect, TestFlight`);
+  }
+  await addToGroup(app.id, group, build);
+  if (APPROVED.includes(state)) {
+    state = await settle(build, (now) => now === 'IN_BETA_TESTING');
+    // Approved, but not started: nobody has the build yet, and Apple starts the test on this request. The hourly run asks
+    // again as long as that lasts, since an earlier request can have been lost.
+    if (state !== 'IN_BETA_TESTING') {
+      try {
+        await api('POST', '/v1/buildBetaNotifications', {
+          data: { type: 'buildBetaNotifications', relationships: { build: { data: { type: 'builds', id: build.id } } } },
+        }, { once: true });
+      } catch (error) {
+        if (![409, 422].includes(error.status)) throw error;
+      }
+      state = await settle(build, (now) => now === 'IN_BETA_TESTING');
+    }
+  }
+  if (state === 'IN_BETA_TESTING') field('Public testers', 'testers have it');
+  else if (WAITING.includes(state)) field('Public testers', "waiting for Apple's review; testers get it once Apple approves it");
+  else throw new Error(`Apple approved the build but did not start the test (${state}). In App Store Connect, TestFlight, open the build and click Notify Testers`);
+}
+
+async function finish(app, build, version) {
+  output('### TestFlight');
+  field('App', app.attributes.name);
+  field('Version', version);
+  field('Build number', build.attributes.version);
+  field('Processing state', build.attributes.processingState);
+  if (build.attributes.processingState !== 'VALID') throw new Error(`the build finished processing as ${build.attributes.processingState}`);
+  if (build.attributes.expired) throw new Error('the build has expired, and Apple takes its number only once: testers need the build of a new release tag');
+  await exportCompliance(build);
+  try {
+    await setNotes(build, version);
+  } catch (error) {
+    fail(`What to Test: ${error.message}`);
+  }
+  await internalTesters(app, build);
+  await publicTesters(app, build, version);
+}
+async function post() {
+  const version = required('APP_VERSION');
+  const buildNumber = required('BUILD_NUMBER');
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !/^\d+$/.test(buildNumber)) throw new Error('the version must be X.Y.Z and the build number digits');
+  const app = await findApp();
+  await finish(app, await waitForBuild(app.id, version, buildNumber), version);
+}
+async function latest() {
+  const app = await findApp();
+  const newest = (await builds(app.id, '&filter[expired]=false')).filter(usable).sort(newestFirst)[0];
+  if (!newest) {
+    output('- App Store Connect has no build.');
+  } else if (newest.attributes.processingState === 'PROCESSING') {
+    output(`- Apple is still processing build ${newest.attributes.version}; the next run takes it.`);
+  } else {
+    await finish(app, newest, newest.marketing);
+  }
 }
 
 try {
-  await (mode === 'preflight' ? preflight : post)();
+  if (mode === 'uploaded') output(await uploaded());
+  else await { preflight, post, latest }[mode]();
 } catch (error) {
-  fail(denied(error.message) ? 'an App Store Connect error mentioned a denylisted name (value withheld)' : error.message);
+  fail(error.message);
+  // Its caller keeps stdout, so the reason has to reach the log another way.
+  if (mode === 'uploaded') console.error(`::error::${lines.at(-1)}`);
 }
-output(`- Denylist: ${denylist.length} names checked`);
+if (mode !== 'uploaded') output(`- Denylist: ${denylist.length} names checked`);
 console.log(lines.join('\n'));
 process.exitCode = failed ? 1 : 0;

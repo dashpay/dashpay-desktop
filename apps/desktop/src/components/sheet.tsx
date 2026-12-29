@@ -29,6 +29,7 @@ import { DashButton } from "./basics";
 import { splitLastWords } from "./sheetTitle";
 import { lastSheetOpened, sheetCovered, sheetOpened, watchSheets } from "./sheetOrder";
 import { appAway, giveWay, leaveBehind } from "./sheetExit";
+import { holdPinKeys } from "./sheetArrival";
 import { leavePlace, morphInto, stepTravels, takePlace } from "./sheetMorph";
 import { markAt, markSays, type StepSummary } from "./stepSummary";
 
@@ -697,8 +698,10 @@ export function Sheet({
     took.current ??= compact && takesPlaceOf ? takePlace(takesPlaceOf) : null;
     giveWay();
     const endTravel = el && took.current !== null ? morphInto(el, took.current) : undefined;
+    const endHold = el && compact ? holdPinKeys(el) : undefined;
     return () => {
       endTravel?.();
+      endHold?.();
       if (el) dropSelectionIn(el, el.ownerDocument.getSelection());
       if (el && leaves.current && !appAway()) leavePlace(testId, el);
       // On a phone a copy slides it back down, if it opted in (sheetExit.ts).

@@ -151,6 +151,11 @@
   direction: ltr;
 }
 
+/* Its sheet still slides in (components/sheetArrival.ts): no key is where a finger expects it. */
+.sheet[data-arriving] .pin-key {
+  pointer-events: none;
+}
+
 .pin-key {
   position: relative;
   display: grid;

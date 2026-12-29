@@ -6,7 +6,7 @@
 1. Every `uses:` in .github/ (steps of workflows and composite actions, and job-level reusable
    workflows) names a local action or workflow (`./…`), or a third-party one at a full 40-hex commit
    SHA. A `docker://` image needs an `@sha256:` digest.
-2. The release workflows, and every local action or reusable workflow they reach, restore no Actions
+2. The release workflows (the TestFlight ones too), and every local action or reusable workflow they reach, restore no Actions
    cache: no Swatinem/rust-cache, no setup-node `cache:` input, no sccache GitHub Actions cache, no
    actions/cache. Runs on main write the caches a tag's run reads, and restoring one extracts a tar
    archive that can write any path on the runner, so an entry would be built into a release that is
@@ -59,7 +59,9 @@ except ImportError:  # pragma: no cover
 
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}$")
 DOCKER = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
-RELEASE_WORKFLOWS = ("release.yml", "release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml")
+TESTFLIGHT_WORKFLOWS = ("ios-testflight.yml", "ios-testflight-testers.yml")
+RELEASE_WORKFLOWS = ("release.yml", "release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml",
+                     *TESTFLIGHT_WORKFLOWS)
 CACHE_ACTIONS = ("actions/cache", "actions/cache/restore", "actions/cache/save")
 GUARD = re.compile(r"^inputs\.cache\s*==\s*'true'$")
 COMPILER_CACHE = re.compile(r"RUSTC_WORKSPACE_WRAPPER|RUSTC_WRAPPER|SCCACHE|CARGO_BUILD_RUSTC_WRAPPER", re.I)
@@ -105,7 +107,7 @@ ANY_SECRET = re.compile(r"\$\{\{(?:(?!\}\}).)*\bsecrets\b", re.I | re.S)
 # The run's own token, by name or in the whole context.
 RUN_TOKEN = re.compile(r"\$\{\{(?:(?!\}\}).)*\bgithub(?:\.token\b|\[|(?![\w.-]))", re.I | re.S)
 STAND_IN = re.compile(r"\bupdate-test/")
-SIGNING_WORKFLOWS = ("release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml")
+SIGNING_WORKFLOWS = ("release-sign.yml", "release-sign-stable.yml", "release-publish-signed.yml", *TESTFLIGHT_WORKFLOWS)
 BREW_PACKAGE_INSTALL = re.compile(
     r"(?:^|[;&|])[ \t]*(?:[A-Za-z_]\w*=[^\s;&|]*[ \t]+)*"
     r"brew[ \t]+(?:install|reinstall|upgrade)[ \t]+[^\n;&|]+",
