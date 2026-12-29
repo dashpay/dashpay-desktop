@@ -688,6 +688,8 @@ pub(crate) struct FakeShielded {
     spent_hangs: AtomicBool,
     /// A scan holds the wallet's own history.
     history_hangs: AtomicBool,
+    /// How long the wallet's own history takes to read.
+    history_takes: Mutex<Duration>,
     /// The notes the wallet sent can't be read.
     sent_unread: AtomicBool,
     /// What the library's rows of the shield locks read as: none, or this.
@@ -979,6 +981,7 @@ impl Default for FakeShielded {
             drops_artifact: AtomicBool::new(false),
             spent_hangs: AtomicBool::new(false),
             history_hangs: AtomicBool::new(false),
+            history_takes: Mutex::default(),
             sent_unread: AtomicBool::new(false),
             rows_read: Mutex::default(),
             pool_fee: Mutex::default(),
@@ -1935,6 +1938,8 @@ impl ShieldedLib for FakeShielded {
         if self.history_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
+        let takes = *self.history_takes.lock().unwrap();
+        tokio::time::sleep(takes).await;
         let spends = self.spends.lock().unwrap().clone();
         Ok((self.activity(0, u32::MAX).await?, spends))
     }

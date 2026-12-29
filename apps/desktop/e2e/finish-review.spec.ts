@@ -123,6 +123,36 @@ for (const [finish, says] of [
     await expect(page.getByTestId("transfer-sheet")).toContainText(says);
   });
 
+test("a payment that listed nothing paid since is refused with the review it needs", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await seedFinish(page, { alone: true });
+  await expect(page.getByTestId("pending-checking-action").first()).toBeVisible();
+  await page.evaluate(() => {
+    const s = window.__dwFixture!.world.pending.shielded!;
+    const since = { madeAt: 1, count: 1, last: null, unnamed: false };
+    s.pendingShields = s.pendingShields.map((p) => ({ ...p, paidSince: since, paymentPlan: `${p.paymentPlan}:since` }));
+  });
+  await authorize(page, page.getByTestId("pending-checking-action").first());
+  await expect(lead(page)).toHaveText("You paid @mallory again after this payment. If you finish it, they can get both.");
+  await expect(page.getByTestId("finish-changed")).toHaveCount(0);
+  expect(await resumed(page)).toBe(1);
+  await authorize(page, page.getByTestId("finish-go"));
+  await expect(page.getByTestId("shielded-done")).toBeVisible();
+});
+
+test("one to an address shows it whole, above what was paid to it since", async ({ page }) => {
+  await reviewed(page, { user: false });
+  const address = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields[0].recipient!);
+  const shown = page.getByTestId("finish-address");
+  await expect(shown).toHaveText(address);
+  expect(await shown.evaluate((e) => !!(e.compareDocumentPosition(document.querySelector('[data-testid="finish-lead"]')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await page.keyboard.press("Escape");
+  await seedFinish(page);
+  await openReview(page);
+  await expect(shown).toHaveCount(0);
+});
+
 test("later payments that can't be read refuse it", async ({ page }) => {
   await reviewed(page);
   await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.finish = "unread"; });

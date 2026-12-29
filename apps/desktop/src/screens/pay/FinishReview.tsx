@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
+import { AddressLine } from "../../components/AddressLine";
 import { DashButton } from "../../components/basics";
 import { DetailRow } from "../../components/detail";
 import { useUi } from "../../app/ui";
@@ -9,7 +10,7 @@ import { formatLocale, useT } from "../../i18n";
 import type { ShieldedFlow } from "../../shielded/flow";
 
 /** Before a payment is finished whose recipient was paid again since, or may have been: both payments, and that
- * finishing the first can pay them twice. */
+ * finishing the first can pay them twice. One to an address alone says which. */
 export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: NetworkInfo }) {
   const t = useT();
   const shown = useDisplay(network);
@@ -37,6 +38,11 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
       {changed && (
         <p className="form-problem" role="alert" data-testid="finish-changed">
           {t("pay.finish.changed")}
+        </p>
+      )}
+      {!name && request.recipient && (
+        <p className="sheet-text finish-address">
+          <AddressLine address={request.recipient} testId="finish-address" mono whole />
         </p>
       )}
       <p className="sheet-text" data-testid="finish-lead">

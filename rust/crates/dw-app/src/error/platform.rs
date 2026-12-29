@@ -257,7 +257,10 @@ impl From<ShieldedError> for AppError {
             S::EarlierArrived { txid } => {
                 (ShieldedCode::EarlierArrived, Some(ErrorData::Txid { txid }))
             }
-            S::PaidSince { txid } => (ShieldedCode::PaidSince, Some(ErrorData::Txid { txid })),
+            S::PaidSince(review) => (
+                ShieldedCode::PaidSince,
+                Some(ErrorData::FinishReview(Box::new((*review).into()))),
+            ),
             S::PaidSinceUnread { txid } => (
                 ShieldedCode::PaidSinceUnread,
                 Some(ErrorData::Txid { txid }),

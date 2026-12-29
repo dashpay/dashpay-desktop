@@ -182,6 +182,7 @@ const SAMPLES: Samples = {
   keysNetwork: { code: "compat.network_mismatch", data: { kind: "keysNetwork", mainnet: true } },
   feeRate: { code: "psbt.fee_rate_too_high", data: { kind: "feeRate", duffsPerKb: 1_000_000 } },
   protocol: { code: "shielded.not_active", data: { kind: "protocol", protocolVersion: 11, activationVersion: 12 } },
+  finishReview: { code: "shielded.paid_since", data: { kind: "finishReview", txid: TXID, delivers: 50_000_000, paidSince: { madeAt: 1_766_000_000, count: 1, last: { duffs: 20_000_000, at: 1_766_100_000 }, unnamed: false }, paymentPlan: "plan" } },
   poolNotes: { code: "shielded.pool_too_small", data: { kind: "poolNotes", notes: 12, required: 250 } },
   stuckFunding: {
     code: "stuck_funding",

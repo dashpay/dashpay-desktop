@@ -1076,8 +1076,8 @@ fn shielded_params(e: &ShieldedError) -> Value {
         | ShieldedError::EarlierUnconfirmed { txid }
         | ShieldedError::EarlierArrived { txid }
         | ShieldedError::EarlierUnchecked { txid }
-        | ShieldedError::PaidSince { txid }
         | ShieldedError::PaidSinceUnread { txid } => json!({"txid": txid}),
+        ShieldedError::PaidSince(review) => json!({"txid": review.txid}),
         ShieldedError::PoolTooSmall { notes, required } => {
             json!({"notes": notes, "required": required})
         }

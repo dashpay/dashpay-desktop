@@ -1303,7 +1303,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
       else s.pendingShields = s.pendingShields.map((p) => (p === pending ? { ...p, used: true } : p));
       return { txid, usedBefore: true, state: finish === "arrived" ? { kind: "applied", balance: s.balance } : { kind: "consumptionUnknown" } };
     }
-    if (pending.paidSince && purpose?.kind === "shieldPayment" && purpose.plan !== pending.paymentPlan) return raise(SHIELDED_CODES.paidSince, "paid again since the review", { kind: "txid", txid });
+    if (pending.paidSince && purpose?.kind === "shieldPayment" && purpose.plan !== pending.paymentPlan) return raise(SHIELDED_CODES.paidSince, "paid again since the review", { kind: "finishReview", txid, delivers: delivers(s, pending) ?? null, paidSince: pending.paidSince, paymentPlan: pending.paymentPlan! });
     if (pending.recipientUnavailable || (pending.recipient ? purpose?.kind !== "shieldPayment" || purpose.plan !== pending.paymentPlan || purpose.maxDuffs !== 1 : purpose?.kind !== "platformOp" || purpose.maxDuffs < 1)) return raise("platform.grant_invalid", "grant invalid");
     useGrant(ctx.world, grant);
     s.shield = s.resumeNotApplied ? "notApplied" : (s.resumeStays ?? "applied");

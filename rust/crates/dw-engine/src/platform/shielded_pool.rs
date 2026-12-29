@@ -176,12 +176,12 @@ use super::restore_hold::JournalHolds;
 use super::runtime::guard;
 use super::shield_drain::DrainCoin;
 use super::shielded::{
-    HeldSpend, PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome, ShieldPayee, ShieldQuote,
-    ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus,
-    ShieldedAddress, ShieldedDirection, ShieldedPendingReason, ShieldedRefusal,
-    ShieldedScanProgress, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState,
-    ShieldedStatus, ShieldedSyncInfo, UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
-    move_progress,
+    FinishReview, HeldSpend, PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome,
+    ShieldPayee, ShieldQuote, ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind,
+    ShieldedActivityStatus, ShieldedAddress, ShieldedDirection, ShieldedPendingReason,
+    ShieldedRefusal, ShieldedScanProgress, ShieldedSpendOutcome, ShieldedSpendQuote,
+    ShieldedSpendState, ShieldedStatus, ShieldedSyncInfo, UnrecordedSpend, UnresolvedSpend,
+    UnshieldToPlatformOutcome, move_progress,
 };
 use super::shielded_bound as bound;
 use super::shielded_restored::{
@@ -1047,8 +1047,7 @@ pub(crate) async fn marked_status(
             Ok(Some(address)) => {
                 let to = address.to_bech32m_string(session.vault.network());
                 let since = paid.as_ref().and_then(|paid| paid.since(txid)?);
-                let after = since.as_ref().map_or(&[][..], |s| &s.ids);
-                let plan = resume_plan(session, wallet, txid, pending.duffs, &to, after);
+                let plan = resume_plan(session, wallet, txid, pending.duffs, &to, since.as_ref());
                 pending.payment_plan = Some(plan);
                 pending.paid_since = since.map(|s| s.shown);
                 pending.recipient = Some(to);
@@ -2175,8 +2174,10 @@ impl Drop for PayeeSlot<'_> {
 
 const PAYEE_PREFIX: &str = "shielded_payee/";
 
-/// Keeps who the send of `activity` pays, sealed as its recipient is. Display
-/// only, so a failure never refuses the send.
+/// Keeps who the send of `activity` pays, sealed as its recipient is, beside
+/// the wallet's dispatch marks: like the journal's record of the send it is
+/// there again when a removed wallet is added back. A failure never refuses the
+/// send.
 pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activity: [u8; 32]) {
     let Some(payee) = guard(&session.platform.shielded_payees)
         .get(&wallet)
@@ -2190,7 +2191,7 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
         .appdb_op(move |db| {
             let key = format!("{PAYEE_PREFIX}{}", hex::encode(activity));
             let value = super::shielded_metadata::seal(&vault, &id, &key, &payee)?;
-            db.set_setting_durable(&dw_appdb::local_scope(&id), &key, Some(&value))
+            db.set_setting_durable(&format!("shield-dispatch:{id}"), &key, Some(&value))
         })
         .await;
     if let Err(e) = kept {
@@ -2212,7 +2213,9 @@ pub(super) async fn kept_payees(
     let id = wallet.to_string();
     session
         .appdb_op(move |db| {
-            let kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
+            // Up to 1.0.2 they were kept in the wallet's own settings.
+            let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
+            kept.extend(db.settings_with_prefix(&format!("shield-dispatch:{id}"), PAYEE_PREFIX)?);
             let mut all_opened = true;
             let payees = (kept.into_iter())
                 .filter_map(|(key, value)| {
@@ -3469,21 +3472,21 @@ pub(super) async fn payment_payee(
     }
 }
 
-/// What an approval to finish a payment covers: the payment, and those made
-/// to its recipient after it (`after`), which its review names.
+/// What an approval to finish a payment covers: the payment, and all its review
+/// says of what was paid to its recipient after it (`since`).
 fn resume_plan(
     session: &NetworkSession,
     wallet: WalletId,
     txid: Txid,
     duffs: u64,
     to: &str,
-    after: &[String],
+    since: Option<&super::earlier_payment::Since>,
 ) -> [u8; 32] {
     let network = session.vault.network();
     let mut plan = format!("resume-shield:{network}:{wallet}:{txid}:{duffs}:{to}");
-    for id in after {
-        plan.push_str(":after:");
-        plan.push_str(id);
+    if let Some(since) = since {
+        plan.push_str(":since:");
+        plan.push_str(&since.review);
     }
     dashcore::hashes::sha256::Hash::hash(plan.as_bytes()).to_byte_array()
 }
@@ -4158,16 +4161,19 @@ pub(crate) async fn resume(
                 let txid = txid.to_string();
                 ShieldedError::PaidSinceUnread { txid }
             })?;
-            let after = since.as_ref().map_or(&[][..], |s| &s.ids);
-            let plan = resume_plan(session, wallet, txid, pending.amount, &to, after);
+            let plan = resume_plan(session, wallet, txid, pending.amount, &to, since.as_ref());
             use dw_vault::{GrantKind, GrantPurpose};
             let given =
                 (session.vault).grant_purpose(grant, GrantKind::ShieldPayment, Some(&wallet.0));
             if let Ok(GrantPurpose::ShieldPayment { plan: given, .. }) = given
                 && given != plan
             {
-                let txid = txid.to_string();
-                return Err(ShieldedError::PaidSince { txid });
+                return Err(ShieldedError::PaidSince(Box::new(FinishReview {
+                    txid: txid.to_string(),
+                    delivers: super::shield_used::delivers(lib, pending.amount),
+                    paid_since: since.map(|s| s.shown),
+                    payment_plan: plan,
+                })));
             }
             if since.is_some() {
                 session.require_asked(grant).map_err(PlatformError::from)?;

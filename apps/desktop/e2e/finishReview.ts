@@ -7,23 +7,23 @@ import { authorize } from "./helpers";
 // (mobile/finish-review.spec.ts) and every language's fit open.
 
 export const FIRST = "c0ffee05".repeat(8);
-export type FinishWorld = { count?: number; last?: PaidSince["last"]; unnamed?: boolean; user?: boolean; duffs?: number; /** They receive somewhere else now. */ moved?: boolean };
+export type FinishWorld = { count?: number; last?: PaidSince["last"]; unnamed?: boolean; user?: boolean; duffs?: number; /** They receive somewhere else now. */ moved?: boolean; /** Nothing was paid since. */ alone?: boolean };
 
 const DAY = 86_400;
 
 /** Gives the open `dashpay-registered` wallet that payment, to mallory (`user`) or her address alone. */
-export async function seedFinish(page: Page, { count = 1, last, unnamed = false, user = true, duffs = 50_010_000, moved = false }: FinishWorld = {}) {
+export async function seedFinish(page: Page, { count = 1, last, unnamed = false, user = true, duffs = 50_010_000, moved = false, alone = false }: FinishWorld = {}) {
   const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
   const since: PaidSince = { madeAt: now - 3 * DAY, count, last: last === undefined ? (count > 0 ? { duffs: 20_000_000, at: now - DAY } : null) : last, unnamed };
   await page.evaluate(
-    ({ identity, txid, since, user, duffs, moved }) => {
+    ({ identity, txid, since, user, duffs, moved, alone }) => {
       const f = window.__dwFixture!;
       const s = f.world.pending.shielded!;
       const recipient = moved ? "tdash1z" + "r".repeat(76) : f.world.dashpay.tips![identity].shielded!;
-      s.pendingShields = [{ txid, duffs, proved: true, consumptionUnknown: true, recipient, paymentPlan: `resume:${txid}`, paidSince: since, ...(user && { recipientUser: { identity, username: "mallory", displayName: null, avatarUrl: null } }) }];
+      s.pendingShields = [{ txid, duffs, proved: true, consumptionUnknown: true, recipient, paymentPlan: `resume:${txid}`, ...(!alone && { paidSince: since }), ...(user && { recipientUser: { identity, username: "mallory", displayName: null, avatarUrl: null } }) }];
       f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
     },
-    { identity: IDENTITY.mallory, txid: FIRST, since, user, duffs, moved },
+    { identity: IDENTITY.mallory, txid: FIRST, since, user, duffs, moved, alone },
   );
 }
 

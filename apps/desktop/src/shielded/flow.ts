@@ -391,6 +391,10 @@ function errorLike(e: unknown): { code: string; data: Record<string, unknown> | 
 /** Whether `e` is the app error `code`. */
 export const isCode = (e: unknown, code: string): boolean => errorLike(e)?.code === code;
 
+/** The review that `e` refused a Finish for (`shielded.paid_since`), read with the refusal: a status may not come to it
+ * in time. */
+const refusedFor = (e: unknown) => (isAppError(e) && e.data?.kind === "finishReview" ? e.data : null);
+
 /** The engine refused a payment for an earlier one to the same person: nothing was sent. Its review is to be shown
  * again, with what the user has yet to answer for, or to be warned of, in it. */
 export const refusedForEarlier = (e: unknown): boolean =>
@@ -838,19 +842,15 @@ export class ShieldedFlow extends Model {
       await this.run({ maxDuffs: 1, maxCredits: "0" });
       const step = (): ShieldedStep => this.step;
       if (!payment || step() !== "refused" || !isCode(this.error, SHIELDED_CODES.paidSince)) return;
-      // What came after the payment has changed: it is reviewed again. Until that is read nothing is said of it.
-      const [asked, refusal] = [this.request, this.error as object];
-      this.step = "running";
-      this.error = null;
-      this.changed();
-      const now = (await this.api.shieldedStatus?.(this.walletId).catch(() => null))?.pendingShields.find((p) => p.txid === txid);
-      if (this.request !== asked || step() !== "running") return;
-      if (!this.open || !now?.paidSince || !now.paymentPlan || now.paymentPlan === plan) {
+      // What came after the payment has changed: it is reviewed again.
+      const now = refusedFor(this.error);
+      if (!this.open || !now?.paidSince || now.paymentPlan === plan) {
         this.step = this.open ? "refused" : "form";
-        if (this.open) this.error = { ...refusal, code: SHIELDED_CODES.paidSinceUnread };
+        this.error = this.open ? { ...(this.error as object), code: SHIELDED_CODES.paidSinceUnread } : null;
         return this.changed();
       }
-      seen = reviewed(now.delivers ?? null, now.paidSince, !!seen && now.paidSince.count > seen.since.count);
+      // One whose details were missing may be the one that is known now: then nothing was paid since the review.
+      seen = reviewed(now.delivers, now.paidSince, !!seen && !seen.since.unnamed && now.paidSince.count > seen.since.count);
       plan = now.paymentPlan;
     }
   }

@@ -783,6 +783,31 @@ pub struct LaterPayment {
     pub at: u64,
 }
 
+/// What the user is to approve before a payment is finished, as the refused
+/// Finish read it: its status may not have come to it in time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishReviewData {
+    pub txid: String,
+    /// [`PendingShield::delivers`].
+    pub delivers: Option<u64>,
+    /// `null`: `recipient` was not paid again, as far as the wallet knows now.
+    pub paid_since: Option<PaidSince>,
+    /// What the next approval has to be of.
+    pub payment_plan: String,
+}
+
+impl From<engine::FinishReview> for FinishReviewData {
+    fn from(r: engine::FinishReview) -> Self {
+        FinishReviewData {
+            txid: r.txid,
+            delivers: r.delivers,
+            paid_since: r.paid_since.map(Into::into),
+            payment_plan: hex::encode(r.payment_plan),
+        }
+    }
+}
+
 impl From<engine::PaidSince> for PaidSince {
     fn from(p: engine::PaidSince) -> Self {
         let engine::PaidSince {

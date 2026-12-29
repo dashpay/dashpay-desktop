@@ -354,6 +354,26 @@ pub struct PaidSince {
     pub unnamed: bool,
 }
 
+/// What the user is to approve before the payment by lock `txid` is finished,
+/// as a refused Finish read it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FinishReview {
+    pub txid: String,
+    /// What its recipient gets; `None` where that is not known.
+    pub delivers: Option<u64>,
+    /// `None`: they were not paid again, as far as the wallet knows now.
+    pub paid_since: Option<PaidSince>,
+    /// What the approval has to be of.
+    pub payment_plan: [u8; 32],
+}
+
+/// The payment alone: an error's text may reach a log.
+impl std::fmt::Debug for FinishReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FinishReview({})", self.txid)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaterPayment {
     /// `None` where the wallet has no record of its amount.

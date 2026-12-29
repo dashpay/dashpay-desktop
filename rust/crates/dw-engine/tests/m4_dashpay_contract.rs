@@ -1349,7 +1349,12 @@ fn error_codes_match_the_contract() {
             ShieldedError::EarlierUnconfirmed { txid: s() },
             ShieldedError::EarlierArrived { txid: s() },
             ShieldedError::EarlierUnchecked { txid: s() },
-            ShieldedError::PaidSince { txid: s() },
+            ShieldedError::PaidSince(Box::new(FinishReview {
+                txid: s(),
+                delivers: None,
+                paid_since: None,
+                payment_plan: [0; 32],
+            })),
             ShieldedError::PaidSinceUnread { txid: s() },
             ShieldedError::SpendPending,
             ShieldedError::SpendRefused,

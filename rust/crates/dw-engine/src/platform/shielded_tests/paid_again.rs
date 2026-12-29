@@ -4,9 +4,11 @@
 
 use dw_appdb::dispatch::ArtifactStatus;
 
-use super::super::earlier_payment::LOOK;
+use super::super::earlier_payment::{GLANCE, LOOK};
+use super::super::errors::ShieldedError;
 use super::super::shielded::{
-    EarlierState, PaidSince, PaymentArrival, PendingShield, ShieldOutcome, ShieldPayee,
+    EarlierState, FinishReview, PaidSince, PaymentArrival, PendingShield, ShieldOutcome,
+    ShieldPayee,
 };
 use super::earlier::{AMOUNT, BOTH, By, answer, journaled, pay, standing, unanswered};
 use super::*;
@@ -45,6 +47,36 @@ fn finish(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint, grant: &str) -> F
     done.map_err(|e| e.code())
 }
 
+/// The review a Finish under `grant` is refused with, which is what the status
+/// says; the approval is not used.
+fn refused(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint, grant: &str) -> FinishReview {
+    let (wallet, given) = (fx.wallet, grant.to_owned());
+    let done = run(fx, lib, move |s, lib| async move {
+        pool::resume(&s, wallet, &*lib, &at.txid.to_string(), &given).await
+    });
+    assert!(fx.s.vault.grant_was_asked(grant).is_ok());
+    let error = done.unwrap_err();
+    let told = format!("{error} {error:?}");
+    let ShieldedError::PaidSince(review) = error else {
+        panic!("{told}");
+    };
+    assert_eq!(review.txid, at.txid.to_string());
+    let left = told.replace(&review.txid, "");
+    assert!(!left.contains(char::is_numeric), "for a log: {left}");
+    *review
+}
+
+/// A refusal for a changed review brings the new one, exactly as the status
+/// has it; approved unchanged, it goes.
+fn finish_anew(fx: &Fixture, lib: &Arc<FakeShielded>, at: OutPoint, old: &str) -> Finished {
+    let review = refused(fx, lib, at, old);
+    let open = listed(fx, lib, at);
+    assert_eq!(open.paid_since, review.paid_since);
+    assert_eq!(open.payment_plan, Some(review.payment_plan));
+    assert_eq!(open.delivers, review.delivers);
+    finish(fx, lib, at, &approval(fx, Some(review.payment_plan)))
+}
+
 /// The recipient is paid again from either balance, by the address or the
 /// username: the first payment then says so, and only an approval of that
 /// review finishes it.
@@ -81,6 +113,185 @@ fn an_approval_covers_the_payments_made_since() {
         assert_eq!(both.paid_since.unwrap().count, 2);
         let done = finish(&fx, &lib, at, &approval(&fx, both.payment_plan)).unwrap();
         assert!(matches!(done.state, ShieldState::Applied { .. }));
+    }
+}
+
+/// The approval was of a review that said a later payment may have gone to
+/// them. Once it is known that it did, or how much it was, the review says
+/// more: it is shown again.
+#[test]
+fn an_approval_ends_when_its_review_says_more() {
+    let send = |fx: &Fixture, lib: &FakeShielded| {
+        journaled(fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
+        assert!(lib.rows.lock().unwrap().is_empty());
+    };
+    for named in [false, true] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, named, SpentRead::Unspent);
+        send(&fx, &lib);
+        let maybe = listed(&fx, &lib, at);
+        assert_eq!(said(maybe.paid_since), (0, true));
+        let approved = approval(&fx, maybe.payment_plan);
+        found(&lib, 1, stranger(), NOTE);
+        assert_eq!(said(listed(&fx, &lib, at).paid_since), (1, false));
+        finish_anew(&fx, &lib, at, &approved).unwrap();
+    }
+
+    // Its amount alone.
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+    send(&fx, &lib);
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, _| async move {
+        let _slot = pool::PayeeSlot::set(&s, wallet, alice());
+        pool::keep_payee(&s, wallet, [1; 32]).await;
+    });
+    let open = listed(&fx, &lib, at);
+    assert_eq!(open.paid_since.unwrap().last.unwrap().duffs, None);
+    let approved = approval(&fx, open.payment_plan);
+    found(&lib, 1, another(), NOTE);
+    finish_anew(&fx, &lib, at, &approved).unwrap();
+}
+
+/// What says nothing new to the user ends no approval: a later payment that
+/// went through meanwhile, by its row, its journal and its note.
+#[test]
+fn an_approval_stands_while_its_review_says_the_same() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+        pay(&fx, &lib, by, false, &[at]).unwrap();
+        let open = listed(&fx, &lib, at);
+        let approved = approval(&fx, open.payment_plan);
+        for row in lib.rows.lock().unwrap().iter_mut() {
+            row.status = Status::Confirmed;
+        }
+        if by == By::Shielded {
+            let settled = fx.engine.block_on(fx.s.leases.settle_shielded_artifact(
+                fx.wallet,
+                FakeShielded::st_hash(0),
+                ArtifactStatus::Executed,
+                None,
+                true,
+            ));
+            settled.unwrap();
+            found(&lib, 0, stranger(), NOTE);
+        } else {
+            let later = lib.funded.lock().unwrap().last().unwrap().outpoint.txid;
+            assert_ne!(later, at.txid);
+            run(&fx, &lib, move |_, lib| async move {
+                ShieldedLib::settle(&*lib, later).await.unwrap();
+            });
+        }
+        assert_eq!(listed(&fx, &lib, at).paid_since, open.paid_since);
+        finish(&fx, &lib, at, &approved).unwrap();
+    }
+}
+
+/// The history takes longer than a status waits: the status says nothing of
+/// what was paid since, and the refusal brings the review.
+#[test]
+fn a_slow_history_brings_its_review_with_the_refusal() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+    pay(&fx, &lib, By::Shielded, false, &[at]).unwrap();
+    *lib.history_takes.lock().unwrap() = GLANCE + Duration::from_millis(100);
+    let open = listed(&fx, &lib, at);
+    assert_eq!(open.paid_since, None);
+    let review = refused(&fx, &lib, at, &approval(&fx, open.payment_plan));
+    assert_eq!(said(review.paid_since), (1, false));
+    assert_eq!(review.delivers, Some(AMOUNT));
+    assert_eq!(listed(&fx, &lib, at).paid_since, None, "still");
+    let approved = approval(&fx, Some(review.payment_plan));
+    finish(&fx, &lib, at, &approved).unwrap();
+}
+
+/// A later payment from the Dash wallet that Platform refused delivered
+/// nothing: where its proof of that was kept, it is no payment since, for the
+/// Finish as for the next payment, also once what was left is recovered.
+#[test]
+fn a_refused_later_payment_is_none() {
+    use crate::platform::unfinished_locks::{LockKindId, record_remaining};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Rest {
+        Unproved,
+        Proved,
+        Recovered,
+        Unread,
+    }
+    for last in [true, false] {
+        for rest in [Rest::Unproved, Rest::Proved, Rest::Recovered, Rest::Unread] {
+            let case = format!("last: {last}, {rest:?}");
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let mut at = Vec::new();
+            for n in 0..if last { 3 } else { 4 } {
+                // By her username first, which would hold up another.
+                at.push(unanswered(&fx, &lib, n == 0, SpentRead::Unspent));
+            }
+            let (first, wallet, left) = (at[0], fx.wallet, at[2]);
+            run(&fx, &lib, move |s, lib| async move {
+                if rest != Rest::Unproved {
+                    record_remaining(&s, wallet, LockKindId::Shielded, left, 5_000_000).await;
+                }
+                if rest == Rest::Recovered {
+                    ShieldedLib::settle(&*lib, left.txid).await.unwrap();
+                }
+            });
+            let is_none = matches!(rest, Rest::Proved | Rest::Recovered);
+            if rest != Rest::Unread {
+                // In Send: the last that may have arrived can be finished.
+                let state = |n: usize| match n + 1 == at.len() || (last && is_none && n == 1) {
+                    true => EarlierState::Finish,
+                    false => EarlierState::Warn,
+                };
+                let open = (0..at.len()).filter(|n| !is_none || *n != 2);
+                let expected: Vec<_> = open.map(|n| (at[n].txid, state(n))).collect();
+                assert_eq!(standing(&fx, &lib, true), expected, "{case}");
+            }
+            let paid = run(&fx, &lib, move |s, lib| async move {
+                if rest == Rest::Unread {
+                    let key = format!("recovery.shield.remaining.{left}");
+                    let scope = dw_appdb::local_scope(&wallet.to_string());
+                    s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some("?")))
+                        .await
+                        .unwrap();
+                }
+                super::super::earlier_payment::payments(&s, wallet, &*lib, LOOK).await
+            });
+            let since = paid.unwrap().since(first.txid).unwrap().unwrap().shown;
+            let count = at.len() as u64 - 1 - u64::from(is_none);
+            assert_eq!((since.count, since.unnamed), (count, false), "{case}");
+        }
+    }
+}
+
+/// A send without a place in the journal is compared by its time, with a small
+/// margin.
+#[test]
+fn a_send_is_compared_by_its_time() {
+    for (before, counts) in [(8, true), (30, false)] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
+        lib.rows.lock().unwrap().push(ShieldedActivityEntry {
+            id: [1; 32],
+            created_at_ms: (crate::events::unix_now() - before) * 1_000,
+            counterparty: Some(stranger().to_raw_bytes().to_vec()),
+            ..entry(Kind::Sent, NOTE, Status::Confirmed)
+        });
+        let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+        let since = listed(&fx, &lib, at).paid_since;
+        assert_eq!(said(since), (u64::from(counts), false), "{before}");
+        let state = match counts {
+            true => EarlierState::Warn,
+            false => EarlierState::Finish,
+        };
+        assert_eq!(standing(&fx, &lib, true), [(at.txid, state)], "{before}");
     }
 }
 
@@ -629,7 +840,11 @@ fn an_unknown_send_holds_up_only_a_finish_before_it() {
     let fx = Fixture::new(0);
     let lib = unscanned(&fx);
     journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
-    std::thread::sleep(Duration::from_millis(1_100));
+    lib.rows.lock().unwrap().push(ShieldedActivityEntry {
+        id: [1; 32],
+        created_at_ms: (crate::events::unix_now() - 30) * 1_000,
+        ..entry(Kind::Sent, NOTE, Status::Confirmed)
+    });
     let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
     let plan = listed(&fx, &lib, at).payment_plan;
     finish(&fx, &lib, at, &approval(&fx, plan)).unwrap();
@@ -716,6 +931,33 @@ fn a_wallet_added_again_checks_before_a_finish() {
             _ => assert_eq!(finished, Err("shielded.paid_since")),
         }
     }
+}
+
+/// Whom a send paid by username is still known once the wallet was removed and
+/// added again, also where they receive somewhere else by then.
+#[test]
+fn a_wallet_added_again_knows_whom_it_paid_by_username() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+    journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, _| async move {
+        let _slot = pool::PayeeSlot::set(&s, wallet, alice());
+        pool::keep_payee(&s, wallet, [1; 32]).await;
+    });
+    let lock = fx.engine.block_on(lib.row(at)).unwrap();
+    remove_and_add_again(&fx);
+    let again = unscanned(&fx);
+    fx.engine.block_on(again.track(lock, true));
+    (again.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
+    found(&again, 1, another(), NOTE);
+    *again.scan_ledger.lock().unwrap() = Some(Ledger {
+        spendable: 0,
+        synced_index: Some(1),
+    });
+    let since = listed(&fx, &again, at).paid_since;
+    assert_eq!(said(since), (1, false));
 }
 
 /// A send with a row, a record in the journal and a mark is one payment, also
