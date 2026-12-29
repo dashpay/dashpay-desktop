@@ -210,7 +210,10 @@ async function visibleFinish(pressed: PendingTransfer, { shielded, fund, finishe
     if (now !== "same") receives = now;
   }
   // As it is listed now: another payment to them may have been made meanwhile.
-  const p = finisher.transfers.find((x) => x.kind === kind && x.txid === txid) ?? pressed;
+  const listed = finisher.transfers.find((x) => x.kind === kind && x.txid === txid);
+  // Gone, for good or for a moment: nothing to ask about it, and nothing is sent unasked.
+  if (!listed && receives) return null;
+  const p = listed ?? pressed;
   // Whom it pays can't be read any more: its row says so.
   if (p.recipient !== pressed.recipient) return null;
   opens?.();

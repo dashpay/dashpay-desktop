@@ -1,0 +1,74 @@
+name: iOS TestFlight again
+
+# Repeats a run of ios-testflight.yml when GitHub had no free machine for one of its jobs (ci/github/ios-testflight-again.sh).
+# That run starts this one, as a run can only be repeated once it has ended. Nothing runs on a timer.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Id of the iOS TestFlight run
+        type: string
+        required: true
+      attempt:
+        description: The attempt whose job was dropped
+        type: string
+        required: true
+      subject:
+        description: What it uploads, for the issue when this fails
+        type: string
+        required: true
+      event:
+        description: What started that run; only a release tag's run (workflow_run) gets an issue
+        type: string
+        required: true
+
+run-name: iOS TestFlight again ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight-again-${{ inputs.run }}
+  cancel-in-progress: false
+
+jobs:
+  again:
+    name: Repeat the dropped job
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for the run's end and repeat it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: ci/github/ios-testflight-again.sh rerun "$RUN_ID" "$ATTEMPT"
+
+  report:
+    name: Report a tag that could not be repeated
+    needs: again
+    if: ${{ always() && github.ref == 'refs/heads/main' && inputs.event == 'workflow_run' && needs.again.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SUBJECT: ${{ inputs.subject }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run }}
+        run: ci/github/ios-testflight-issue.sh dropped "TestFlight upload of a release tag" "$SUBJECT" "$RUN"

@@ -1342,6 +1342,21 @@ commands! {
         Ok(found.into_iter().map(Into::into).collect())
     }
 
+    /// Notes that the user was warned that the payments by locks `txids` to
+    /// that person may still go through (`EarlierState` `warn`), whatever they
+    /// choose then. Not of one refused or answered; it asks no network.
+    #[facade("DashPay::earlier_warned")]
+    fn earlier_warned(
+        state,
+        wallet_id: String,
+        to: String,
+        payee: Option<ShieldPayee>,
+        txids: Vec<String>,
+    ) -> () {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.earlier_warned(to, payee.map(Into::into), txids).await?)
+    }
+
     /// Keeps whether the user says that the payment by lock `txid` arrived,
     /// once it is proved used with no sign of its arrival. Sends and settles
     /// nothing; a later answer corrects it.

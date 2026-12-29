@@ -209,7 +209,11 @@ unless `dry_run` is switched off. Its jobs:
    (`ci/github/ios-sign-archive.sh`), exports the `.ipa`, runs the gates (`ci/github/ios-signing-gate.sh`) and reads the
    App Store Connect records. Unless it is a dry run, it then uploads, waits for processing, sets "What to Test" and brings
    the build to the testers (`ci/github/ios-testflight-asc.mjs`).
-4. `report` opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails. The next tag that
+4. `again` runs when there was no success. When GitHub had no free machine for a job and dropped it, this starts
+   `.github/workflows/ios-testflight-again.yml`, which waits for the run's end and repeats the dropped job, up to five
+   attempts in all (`ci/github/ios-testflight-again.sh`). A job that ran and failed, ran out of time or was cancelled is
+   never repeated.
+5. `report` opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails. The next tag that
    goes through closes it.
 
 The gates check the organization, team, bundle id, version, build number, App Store profile, entitlements and the
@@ -243,6 +247,10 @@ never submitted once a newer one of its version is uploaded.
 
 **What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
 name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
+
+**When GitHub is short of arm64 Macs,** a manual run can sign on an Intel one, which has the same Xcode: `-f mac=intel`. That
+run builds the archive again first, and the build still needs an arm64 Mac. Cancel the tag's waiting run before: two runs of
+one tag sign one after the other. A cancelled run isn't repeated, but it opens the issue; close that by hand.
 
 **When a run failed,** run it again ("Re-run failed jobs"): an upload that App Store Connect already has is skipped, and
 the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". A repeated run uses

@@ -8,7 +8,7 @@ import { errorMessage } from "../api/errorText";
 import type { TxRow, WalletSummary } from "../api/generated/types";
 import { useLaunch } from "./launch";
 import { askNotificationsOnce } from "./notifyPermission";
-import { closeWalletGate, forgetWalletContent, lockGeneration, lockUnconfirmed, useWalletGateClosed, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, forgetWalletContent, lockCount, lockGeneration, lockUnconfirmed, useWalletGateClosed, walletGateClosed } from "../api/lockGate";
 import { useTrezorPrompt } from "../api/trezorPrompt";
 import { isFirstRun, networkOpenAllowed, useBackend, useDashPayShell, useHistoryGapReads, useLockStatus, useNetworkChoice, useOpenNetwork, useRestoreStatus, useSyncStatus, useWalletDashPayInfoMap, useWallets } from "../api/queries";
 import { showSyncForWallet } from "../api/syncDisplay";
@@ -619,9 +619,10 @@ function Shell() {
     }
     // Fallback when Shell renders without the root guard (for example in isolated tests).
     const since = lockGeneration();
+    const before = lockCount();
     backend.lock().then(
       () => closeWalletGate(client, since),
-      (e) => showShellToast(t("app.lockFailed", { error: errorMessage(e) })),
+      (e) => lockCount() === before && showShellToast(t("app.lockFailed", { error: errorMessage(e) })),
     );
   };
   useShellBridge(backend, network.dirName, launch.selftestLinkTrace, lockGuard ? null : lockNow);

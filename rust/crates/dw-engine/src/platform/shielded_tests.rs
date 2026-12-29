@@ -686,6 +686,14 @@ pub(crate) struct FakeShielded {
     consumed: AtomicBool,
     /// Platform never answers whether a lock is used.
     spent_hangs: AtomicBool,
+    /// How often the history of sends was read.
+    pub(super) history_reads: AtomicU32,
+    /// Whether an address is the wallet's own can't be told.
+    owner_unread: AtomicBool,
+    /// A scan with a limit takes all of it, and goes on after it.
+    scan_hangs: AtomicBool,
+    /// A scan keeps what the wallet knows of its notes to itself.
+    scan_holds: AtomicBool,
     /// A scan holds the wallet's own history.
     history_hangs: AtomicBool,
     /// How long the wallet's own history takes to read.
@@ -980,6 +988,10 @@ impl Default for FakeShielded {
             hooks: AtomicBool::new(false),
             drops_artifact: AtomicBool::new(false),
             spent_hangs: AtomicBool::new(false),
+            history_reads: AtomicU32::new(0),
+            owner_unread: AtomicBool::new(false),
+            scan_hangs: AtomicBool::new(false),
+            scan_holds: AtomicBool::new(false),
             history_hangs: AtomicBool::new(false),
             history_takes: Mutex::default(),
             sent_unread: AtomicBool::new(false),
@@ -1494,7 +1506,7 @@ impl ShieldedLib for FakeShielded {
         let ivk = keys.viewing_keys().incoming_viewing_key;
         let own = OrchardAddress::from_raw_bytes(&address)
             .is_ok_and(|a| ivk.diversifier_index(a.inner()).is_some());
-        self.bound.then_some(own)
+        (self.bound && !self.owner_unread.load(Ordering::SeqCst)).then_some(own)
     }
 
     async fn kept_rows(&self) -> (Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>) {
@@ -1502,6 +1514,9 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn ledger(&self) -> Result<Option<Ledger>, PlatformError> {
+        if self.scan_holds.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.ledger_missing_after_scan.load(Ordering::SeqCst)
             && self.syncs.load(Ordering::SeqCst) > 0
         {
@@ -1559,6 +1574,11 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn sync_within(&self, limit: std::time::Duration) -> pool::PassOutcome {
+        if self.scan_hangs.load(Ordering::SeqCst) {
+            self.scan_holds.store(true, Ordering::SeqCst);
+            tokio::time::sleep(limit).await;
+            return pool::PassOutcome::Stopped;
+        }
         (tokio::time::timeout(limit, self.sync_now()).await).unwrap_or(pool::PassOutcome::Stopped)
     }
 
@@ -1935,6 +1955,7 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn known_history(&self) -> Result<pool::KnownHistory, PlatformError> {
+        self.history_reads.fetch_add(1, Ordering::SeqCst);
         if self.history_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
@@ -5036,7 +5057,7 @@ impl Again {
 }
 
 /// A payment to someone of 1,000,000 duffs whose apply went unanswered and
-/// whose lock Platform then proves used.
+/// whose lock Platform then proves used, with no doubt noted about it.
 fn used_payment(fx: &Fixture, lib: &Arc<FakeShielded>) -> OutPoint {
     used_payment_to(fx, lib, stranger())
 }
@@ -5073,6 +5094,7 @@ fn used_payment_to(fx: &Fixture, lib: &Arc<FakeShielded>, to: OrchardAddress) ->
     });
     again.done(lib);
     (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+    earlier::untell(fx, at);
     at
 }
 

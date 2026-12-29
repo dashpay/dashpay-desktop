@@ -469,14 +469,15 @@ class Workflow(Case):
     def test_only_a_tag_or_a_failed_check_is_reported(self):
         doc, _ = steps("ios-testflight.yml", "report")
         self.assertEqual(" ".join(doc["jobs"]["report"]["if"].split()), "${{ always() && github.event_name == 'workflow_run' "
-                         "&& (needs.check.result == 'failure' || needs.check.outputs.go == 'true') }}")
+                         "&& needs.again.outputs.again != 'true' && (needs.check.outputs.go == 'true' || (needs.check.result != 'success' "
+                         "&& needs.check.result != 'skipped')) }}")
 
     def test_nothing_runs_on_a_timer(self):
-        for workflow, job in (("ios-testflight.yml", "sign"), ("ios-testflight-testers.yml", "testers")):
+        for workflow, job in (("ios-testflight.yml", "sign"), ("ios-testflight-testers.yml", "testers"), ("ios-testflight-again.yml", "again")):
             self.assertNotIn("schedule", steps(workflow, job)[0]["on"])
 
     def test_names_never_go_straight_into_a_script(self):
-        for workflow, job in (("ios-testflight.yml", "report"), ("ios-testflight-testers.yml", "testers")):
+        for workflow, job in (("ios-testflight.yml", "report"), ("ios-testflight-testers.yml", "testers"), ("ios-testflight-again.yml", "again")):
             doc, _ = steps(workflow, job)
             for job in doc["jobs"].values():
                 for step in job["steps"]:
@@ -555,20 +556,145 @@ class Workflow(Case):
         self.assertIn("-> 503", out)
 
 
+class Again(unittest.TestCase):
+    """ci/github/ios-testflight-again.sh, with a stand-in for GitHub."""
+
+    DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+    def job(self, ident, conclusion="success", runner=5, steps=9, status="completed"):
+        return {"id": ident, "status": status, "conclusion": conclusion, "runner_id": runner, "steps": [{}] * steps}
+
+    def dropped_job(self, ident=2):
+        return self.job(ident, "cancelled", 0, 0)
+
+    def run_script(self, *args, jobs=None, notes=None, ok=True, runs=(".github/workflows/ios-testflight.yml 1 completed",),
+                   broken="", attempt="1", now="1"):
+        jobs = [self.job(1), self.dropped_job(), self.job(3, None, status="in_progress", steps=1)] if jobs is None else jobs
+        notes = {2: [self.DROPPED, "capacity constraints"], **(notes or {})}
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp / "jobs").write_text(json.dumps({"jobs": jobs}))
+            (temp / "runs").write_text("\n".join(runs) + "\n")
+            for ident, messages in notes.items():
+                (temp / f"notes{ident}").write_text(json.dumps([{"message": m} for m in messages]))
+            (temp / "gh").write_text(f"""#!/bin/sh
+case "$*" in
+  *"${{BROKEN:-nothing}}"*) echo '{{"message":"busy"}}'; exit 1 ;;
+  *rerun-failed-jobs*) head -1 {temp}/runs | grep -q completed || exit 1; echo "rerun $*" >> {temp}/log ;;
+  "workflow run"*) echo "$*" >> {temp}/log ;;
+  */attempts/*/jobs*) cat {temp}/jobs ;;
+  */annotations*) id=${{2#*check-runs/}}; cat {temp}/notes${{id%/annotations}} ;;
+  *actions/runs/77*run_attempt) echo "${{NOW:-1}}" ;;
+  *actions/runs/77*) head -1 {temp}/runs; [ $(wc -l < {temp}/runs) -gt 1 ] && sed -i.bak 1d {temp}/runs; exit 0 ;;
+esac
+""")
+            (temp / "gh").chmod(0o755)
+            env = {"PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "77", "SUBJECT": "v1.0.3",
+                   "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(temp / "out"), "GITHUB_STEP_SUMMARY": str(temp / "summary"),
+                   "GITHUB_EVENT_NAME": "workflow_run", "NOW": now, "RETRY_SECONDS": "0", "POLL_SECONDS": "0"}
+            if broken:
+                env["BROKEN"] = broken
+            done = subprocess.run([str(ROOT / "ci/github/ios-testflight-again.sh"), *args], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+            read = lambda name: (temp / name).read_text().splitlines() if (temp / name).exists() else []
+            return read("out"), read("log")
+
+    def test_a_dropped_job_starts_the_repeat(self):
+        out, log = self.run_script("check")
+        self.assertEqual(out, ["dropped=true", "again=true"])
+        self.assertEqual(log, ["workflow run ios-testflight-again.yml -R o/r --ref main -f run=77 -f attempt=1 -f subject=v1.0.3 "
+                         "-f event=workflow_run"])
+
+    def test_the_tries_are_limited(self):
+        self.assertEqual(self.run_script("check", attempt="4")[0], ["dropped=true", "again=true"])
+        self.assertEqual(self.run_script("check", attempt="5"), (["dropped=true", "again=false"], []))
+        self.assertEqual(self.run_script("rerun", "77", "5", ok=False, runs=[".github/workflows/ios-testflight.yml 5 completed"])[1], [])
+
+    FAILED = {"id": 2, "status": "completed", "conclusion": "failure", "runner_id": 5, "steps": [{}]}
+    OTHER_ENDS = {
+        "a failure inside the job": {"jobs": [FAILED]},
+        "a failure beside a dropped job": {"jobs": [FAILED, {**FAILED, "id": 3, "conclusion": "cancelled", "runner_id": 0, "steps": []}],
+                                           "notes": {3: [DROPPED]}},
+        "a job that ran out of time": {"jobs": [{**FAILED, "conclusion": "cancelled"}]},
+        "a machine that got lost after a step": {"jobs": [{**FAILED, "conclusion": "cancelled", "runner_id": 0}]},
+        "a waiting job that a person cancelled": {"jobs": [{**FAILED, "conclusion": "cancelled", "runner_id": 0, "steps": []}],
+                                                  "notes": {2: ["The run was canceled by @someone."]}},
+        "a machine without a step yet": {"jobs": [{**FAILED, "conclusion": "cancelled", "steps": []}]},
+        "a failure without a machine": {"jobs": [{**FAILED, "runner_id": 0, "steps": []}]},
+        "no unsuccessful job": {"jobs": [{**FAILED, "conclusion": "success"}]},
+    }
+
+    def test_nothing_else_is_repeated(self):
+        for name, case in self.OTHER_ENDS.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_script("check", **case), (["dropped=false", "again=false"], []))
+                self.assertEqual(self.run_script("rerun", "77", "1", ok=False, **case)[1], [])
+
+    def test_the_repeat_waits_for_the_end(self):
+        path = ".github/workflows/ios-testflight.yml"
+        done = [self.job(1), self.dropped_job(), self.job(3), self.job(4, "skipped", 0, 0)]
+        log = self.run_script("rerun", "77", "1", jobs=done, runs=[f"{path} 1 in_progress", f"{path} 1 queued", f"{path} 1 completed"])[1]
+        self.assertEqual(log, ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"])
+
+    def test_a_run_that_somebody_repeated_already_is_left_alone(self):
+        self.assertEqual(self.run_script("rerun", "77", "1", runs=[".github/workflows/ios-testflight.yml 2 queued"])[1], [])
+        jobs = [self.dropped_job()]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", now="2")[1], [])
+        self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", ok=False)
+
+    def test_only_this_workflow_can_be_repeated(self):
+        self.assertEqual(self.run_script("rerun", "77", "1", ok=False, runs=[".github/workflows/release.yml 1 completed"])[1], [])
+        self.assertEqual(self.run_script("rerun", "77/x", "1", ok=False)[1], [])
+
+    def test_no_answer_from_github_is_a_failure(self):
+        for broken in ("attempts/1/jobs", "annotations"):
+            with self.subTest(broken):
+                self.assertEqual(self.run_script("check", ok=False, broken=broken), ([], []))
+
+    def test_a_repeat_that_cannot_start_still_reports_the_drop(self):
+        self.assertEqual(self.run_script("check", broken="workflow run"), (["dropped=true", "again=false"], []))
+        doc, named = steps("ios-testflight-again.yml", "report")
+        self.assertIn("ios-testflight-issue.sh dropped", named["Open the issue"]["run"])
+        self.assertIn("actions/runs/${{ inputs.run }}", named["Open the issue"]["env"]["RUN"])
+
+    def test_the_workflows_use_it(self):
+        doc, _ = steps("ios-testflight.yml", "again")
+        again, report = doc["jobs"]["again"], doc["jobs"]["report"]
+        # GitHub calls a dropped job "abandoned" here, so the conditions ask for anything but a success.
+        self.assertEqual(" ".join(again["if"].split()), "${{ always() && github.ref == 'refs/heads/main' && "
+                         "needs.sign.result != 'success' && (needs.check.outputs.go "
+                         "== 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}")
+        self.assertEqual(set(again["needs"]), {"check", "build", "sign"})
+        self.assertIn("again", report["needs"])
+        self.assertIn("needs.again.outputs.again != 'true'", report["if"])
+        self.assertIn("needs.again.outputs.dropped == 'true' && 'dropped' || needs.sign.result", json.dumps(report["steps"]))
+        self.assertEqual(doc["jobs"]["sign"]["runs-on"], "${{ inputs.mac == 'intel' && 'macos-26-intel' || 'macos-26' }}")
+        self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["mac"]["default"], "arm64")
+        other, _ = steps("ios-testflight-again.yml", "again")
+        self.assertEqual(list(other["on"]), ["workflow_dispatch"])
+        self.assertNotIn("secrets.", json.dumps(other))
+        self.assertNotIn("environment", other["jobs"]["again"])
+        self.assertEqual(other["jobs"]["report"]["if"], "${{ always() && github.ref == 'refs/heads/main' && inputs.event == "
+                         "'workflow_run' && needs.again.result != 'success' }}")
+
+
 class Issue(unittest.TestCase):
     def run_script(self, result, open_titles):
         with tempfile.TemporaryDirectory() as temp:
             gh = Path(temp) / "gh"
             listed = json.dumps([{"number": 7, "title": t} for t in open_titles])
-            gh.write_text(f"#!/bin/sh\necho \"$1 $2\" >> {temp}/log\n[ \"$2\" = list ] && echo '{listed}'\nexit 0\n")
+            gh.write_text(f"#!/bin/sh\necho \"$1 $2\" >> {temp}/log; echo \"$*\" >> {temp}/all\n[ \"$2\" = list ] && echo '{listed}'\nexit 0\n")
             gh.chmod(0o755)
             subprocess.run([str(ROOT / "ci/github/ios-testflight-issue.sh"), result, "S", "The build", "https://x"], check=True,
                            capture_output=True, env={"PATH": f"{temp}:{os.environ['PATH']}", "GH_REPO": "o/r"})
+            self.said = (Path(temp) / "all").read_text()
             return [line for line in (Path(temp) / "log").read_text().split("\n") if line and line != "issue list"]
 
     def test_one_issue_while_it_fails(self):
         self.assertEqual(self.run_script("failure", []), ["issue create"])
         self.assertEqual(self.run_script("skipped", ["Nightly failure: other"]), ["issue create"])
+        self.assertEqual(self.run_script("dropped", []), ["issue create"])
+        self.assertIn("GitHub had no free machine", self.said)
         self.assertEqual(self.run_script("failure", ["Nightly failure: S"]), [])
         self.assertEqual(self.run_script("success", ["Nightly failure: S"]), ["issue close"])
         self.assertEqual(self.run_script("success", []), [])

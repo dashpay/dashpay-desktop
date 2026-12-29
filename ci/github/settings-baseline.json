@@ -168,6 +168,10 @@
               {
                 "context": "What this pull request changes",
                 "integration_id": 15368
+              },
+              {
+                "context": "Funds review gate",
+                "integration_id": 15368
               }
             ],
             "strict_required_status_checks_policy": false
