@@ -24,7 +24,7 @@ public func touchDerive(_ label: UnsafePointer<UInt8>, _ blob: UnsafeMutablePoin
             if length == 0 {
                 guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil) else { return 0 }
                 key = try SecureEnclave.P256.KeyAgreement.PrivateKey(compactRepresentable: false, accessControl: acl, authenticationContext: context)
-                peer = P256.KeyAgreement.PrivateKey().publicKey
+                peer = P256.KeyAgreement.PrivateKey(compactRepresentable: true).publicKey
             } else {
                 guard length > 65, length <= capacity else { return 0 }
                 peer = try P256.KeyAgreement.PublicKey(x963Representation: Data(bytes: blob, count: 65))

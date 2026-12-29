@@ -14,7 +14,7 @@ fn main() {
         "x86_64" => "x86_64",
         other => panic!("unsupported Mac architecture: {other}"),
     };
-    let target = format!("{arch}-apple-macosx14.0");
+    let target = format!("{arch}-apple-macosx11.0");
     let swift = Command::new("xcrun")
         .args(["--find", "swiftc"])
         .output()

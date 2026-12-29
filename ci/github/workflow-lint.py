@@ -25,7 +25,7 @@
    environment and, like a job in one, use no action but checkout and the artifact actions and run no build or package tool.
    `again` checks out `main`, so that only main's script gets the permission.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. It is the only form for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. These are the only forms for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -423,11 +423,11 @@ def runner_breaks(rel: pathlib.PurePath, doc, release: bool) -> list[str]:
             if not (HOSTED.match(runner) or hosted_choice(runner)):
                 errors.append(f"{where}: {runner}: a release job, or one with an environment, a secret or a release write "
                               "permission, names its GitHub-hosted runner literally")
-        elif not (HOSTED.match(runner) or hosted_matrix(runner) or build_runner(runner, doc)
+        elif not (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)
                   or (FORK_SAFE_RUNNER if forks else POOL_RUNNER).match(runner)):
             errors.append(f"{where}: {runner}: name a GitHub-hosted runner, or use `vars.X || 'ubuntu-24.04'`"
                           + (", and the hosted runner for a fork's pull request" if forks else ""))
-        elif (HOSTED.match(runner) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
+        elif (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
             errors.append(f"{where}: {runner}: this job runs in a cancelled run too, so it takes the light pool through "
                           "a variable with a hosted default")
     return errors

@@ -1,7 +1,7 @@
 [env]
-# The Swift package targets macOS 14; build the Rust static library for the
-# same floor so the linker does not warn about newer object files.
-MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = false }
+# The macOS floor of the app: minimumSystemVersion in dw-app/tauri.conf.json,
+# which `tauri build` sets here, and the target of dw-desktop's Swift files.
+MACOSX_DEPLOYMENT_TARGET = { value = "11.0", force = false }
 # The iOS floor of the Xcode project (gen/apple/project.yml). Without it the
 # cc-built C objects (blst, ring, secp256k1, sqlite) target the SDK's version
 # while rustc links for iOS 10, and blst's ___chkstk_darwin goes unresolved.
