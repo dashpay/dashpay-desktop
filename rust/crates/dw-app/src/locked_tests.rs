@@ -22,11 +22,16 @@ use crate::state::{AppState, SessionSlot};
 /// A wallet with a passphrase, open.
 fn unlocked() -> (Demo, String) {
     let demo = Demo::new();
+    let id = with_wallet(&demo);
+    (demo, id)
+}
+
+/// Opens `demo` with a new wallet that has a passphrase: its id.
+fn with_wallet(demo: &Demo) -> String {
     demo.open();
     demo.ok("create_vault", json!({ "passphrase": "typed" }));
     let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }));
-    let id = wallet["walletId"].as_str().expect("an id").to_owned();
-    (demo, id)
+    wallet["walletId"].as_str().expect("an id").to_owned()
 }
 
 fn refused(answer: &Result<Value, Value>) -> bool {
@@ -251,7 +256,16 @@ fn every_device_function_is_answered() {
 
 #[test]
 fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
-    let (demo, _) = unlocked();
+    let demo = Demo::new();
+    let (sent, seen) = std::sync::mpsc::channel::<Value>();
+    let listener = demo.handle().listen(EVENT, move |event| {
+        sent.send(serde_json::from_str(event.payload()).unwrap())
+            .unwrap();
+    });
+    let id = with_wallet(&demo);
+    // The demo session tells of its new wallet on its own queue: once that is here, none of the batches below can hold it.
+    let created = json!({ "kind": "walletCreated", "network": "regtest", "walletId": id });
+    while seen.recv_timeout(Duration::from_secs(10)).unwrap() != created {}
     let state = demo.handle().state::<AppState>();
     let session = state.session_for_lock().unwrap();
     let wallet = session.wallet_infos().unwrap()[0].wallet_id;
@@ -308,11 +322,6 @@ fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
             detail: txid.to_string(),
         },
     ];
-    let (sent, seen) = std::sync::mpsc::channel::<Value>();
-    let listener = demo.handle().listen(EVENT, move |event| {
-        sent.send(serde_json::from_str(event.payload()).unwrap())
-            .unwrap();
-    });
     let sink = TauriSink::new(demo.handle().clone(), Arc::clone(&state.memory)).unwrap();
     // The demo session can also send these network-only events on its own queue.
     let session_notifications = [

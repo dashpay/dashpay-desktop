@@ -1117,7 +1117,7 @@ fn parse_inputs(value: &str) -> BTreeMap<OutPoint, (u64, String)> {
 /// What a sent mark holds: the wallet's coins the app signed, and the
 /// signed transaction ([`SENT_TX_PREFIX`]), which a mark an earlier build
 /// wrote lacks. `kept`: a transaction is stored for it, read or not.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SentMark {
     pub coins: BTreeSet<OutPoint>,
     pub tx: Option<Transaction>,
@@ -1971,6 +1971,8 @@ struct Facts {
     chain_locked: bool,
     instant_locked: bool,
     uncertain_fork: bool,
+    /// [`crate::history::WalletHistory::claims_are_over`].
+    claims_over: bool,
     /// Listed out of a block for a fork's mark, in a block of the stored
     /// chain ([`NetworkSession::in_a_stored_block`]).
     in_a_stored_block: bool,
@@ -3132,6 +3134,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         chain_locked: status.chain_locked,
         instant_locked,
         uncertain_fork: false,
+        claims_over: false,
         in_a_stored_block: false,
         awaits_its_scan: false,
         chainlock_beaten: instant_locked
@@ -3164,6 +3167,15 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     }
 }
 
+/// Whether Abandon is offered: also where its claims are over, as its refusal says that a
+/// restart comes first.
+fn offers_abandon(f: &Facts) -> bool {
+    match f.abandon_refusal() {
+        Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
+        refusal => refusal.is_none(),
+    }
+}
+
 impl Facts {
     /// dash-qt Abandon enablement. "In a mempool" cannot be known on SPV
     /// and does not refuse, except for an asset unlock its block may still
@@ -3176,7 +3188,7 @@ impl Facts {
             Some(TxActionRefusal::Confirmed)
         } else if self.instant_locked && !self.chainlock_beaten {
             Some(TxActionRefusal::InstantLocked)
-        } else if self.uncertain_fork {
+        } else if self.uncertain_fork || self.claims_over {
             Some(TxActionRefusal::RescanFirst)
         } else if self.settled_descendant {
             Some(TxActionRefusal::SettledDescendant)
@@ -3305,10 +3317,10 @@ impl NetworkSession {
             })
             .await?
             .ok_or_else(|| EngineError::TxNotFound(txid.to_string()))?;
-        f.uncertain_fork = self
-            .hub
-            .history
-            .read_wallet(&wallet, |h| h.uncertain_fork_spends.contains_key(&txid));
+        (f.uncertain_fork, f.claims_over) = self.hub.history.read_wallet(&wallet, |h| {
+            let uncertain = h.uncertain_fork_spends.contains_key(&txid);
+            (uncertain, h.claims_are_over(&txid))
+        });
         f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
         f.awaits_its_scan = self.awaiting_their_scan(wallet).await?.contains(&txid);
         if offer {
@@ -3585,7 +3597,7 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: f.abandon_refusal().is_none() && !f.awaits_its_scan,
+                can_abandon: offers_abandon(&f) && !f.awaits_its_scan,
                 can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,
@@ -6029,7 +6041,7 @@ impl NetworkSession {
         let uncertain = self.hub.history.read_wallet(&wallet, |h| {
             std::iter::once(&root)
                 .chain(&planned)
-                .any(|t| h.uncertain_fork_spends.contains_key(t))
+                .any(|t| h.uncertain_fork_spends.contains_key(t) || h.claims_are_over(t))
         });
         if uncertain {
             return Err(EngineError::TxActionRefused(TxActionRefusal::RescanFirst));
@@ -7963,6 +7975,7 @@ mod tests {
             chain_locked: false,
             instant_locked: false,
             uncertain_fork: false,
+            claims_over: false,
             in_a_stored_block: false,
             awaits_its_scan: false,
             chainlock_beaten: false,

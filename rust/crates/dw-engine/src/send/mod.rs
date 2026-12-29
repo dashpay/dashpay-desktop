@@ -591,12 +591,21 @@ impl PendingSpends {
     /// The coins an owner other than `owner` holds (a ProTx resend's
     /// check, MG-04 D7).
     pub(crate) fn held_by_others(&self, wallet: &WalletId, owner: SpendOwner) -> HashSet<OutPoint> {
+        self.held_besides(wallet, &[owner])
+    }
+
+    /// The coins an owner that is none of `owners` holds.
+    pub(crate) fn held_besides(
+        &self,
+        wallet: &WalletId,
+        owners: &[SpendOwner],
+    ) -> HashSet<OutPoint> {
         self.map()
             .get(wallet)
             .map(|claims| {
                 claims
                     .iter()
-                    .filter(|(_, owners)| owners.keys().any(|o| *o != owner))
+                    .filter(|(_, held)| held.keys().any(|o| !owners.contains(o)))
                     .map(|(o, _)| *o)
                     .collect()
             })
@@ -2972,14 +2981,26 @@ impl TxDraft {
                 }
                 .into());
             }
+            if first && let Some(tx) = tx {
+                let state = crate::wallet_read::info_of(&wallet).await?;
+                let hub = &self.session.hub;
+                if let Some(coin) = hub.input_gone(self.wallet_id, &state.core_wallet, tx) {
+                    tracing::warn!(wallet = %self.wallet_id, %coin, "not sent: a coin of the payment is not there any more");
+                    return Err(SendFailure::PreparedTxSpent.into());
+                }
+            }
+            #[cfg(test)]
+            crate::coins::pause_at(&self.session.hub.pause_hand_off).await;
             if self.check_dispatch_exclusions
                 && let Some(tx) = tx
             {
                 let state = crate::wallet_read::info_of(&wallet).await?;
-                let excluded = self
-                    .session
-                    .hub
-                    .recovery_exclusions(self.wallet_id, &state.core_wallet);
+                let (hub, core) = (&self.session.hub, &state.core_wallet);
+                let again = crate::withhold::SentAgain { tx, origins: true };
+                let excluded = match first {
+                    true => hub.recovery_exclusions(self.wallet_id, core),
+                    false => hub.recovery_exclusions_again(self.wallet_id, core, again),
+                };
                 if let Some(input) = tx
                     .input
                     .iter()

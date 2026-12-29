@@ -16,10 +16,14 @@ use dw_psbt::PartiallySignedTransaction;
 use dw_vault::{Credential, GrantPurpose};
 use platform_wallet::broadcaster::BroadcastError;
 
+use super::own_spend_balance_tests::funded_wallet_and_funding;
 use super::own_spend_disk_tests::{
-    COIN, assert_holds, eventually, spendable, wallet_funded_unmined,
+    COIN, FUNDED_AT, TIP, abandon, assert_holds, change_of, eventually, foreign, own_scripts, send,
+    spendable, wait_stored, wallet_funded_unmined,
 };
-use super::{elsewhere, reopen, rows};
+use super::{balances, elsewhere, mempool, mined, reopen, rows, spend_of};
+use crate::history::TxStatusKind;
+use crate::send::SpendOwner;
 use crate::send::psbt::PsbtBroadcaster;
 use crate::session::NetworkSession;
 use crate::{Engine, EngineError, PsbtFailure, WalletId};
@@ -395,4 +399,336 @@ fn psbt_broadcast_unknown_keeps_sent_mark_across_restart_and_retry_no_peers() {
         !spendable(&engine, &session, id, a),
         "input must remain held after BroadcastUnknown restart"
     );
+}
+
+/// A PSBT of the first coins of `paid`, one for each of `wallets`, signed by each, and its
+/// transaction; its one output is worth `value`.
+fn signed_by(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    wallets: &[(WalletId, &Transaction, u32)],
+    value: u64,
+) -> (PartiallySignedTransaction, Transaction) {
+    let mut unsigned = spend_of(OutPoint::null(), vec![(elsewhere(), value)]);
+    unsigned.input = (wallets.iter())
+        .map(|(_, paid, vout)| TxIn {
+            previous_output: OutPoint::new(paid.txid(), *vout),
+            ..Default::default()
+        })
+        .collect();
+    let mut psbt = PartiallySignedTransaction::from_unsigned_tx(unsigned).unwrap();
+    for (input, (_, paid, _)) in psbt.inputs.iter_mut().zip(wallets) {
+        input.non_witness_utxo = Some((*paid).clone());
+    }
+    let ids: BTreeSet<WalletId> = wallets.iter().map(|w| w.0).collect();
+    for id in ids {
+        let spend = GrantPurpose::Spend {
+            max_duffs: 9 * COIN,
+        };
+        let grant = (session.vault()).authorize(spend, Some(&id.0), Credential::None);
+        psbt = engine
+            .block_on(session.sign_psbt(id, psbt, grant.unwrap().id))
+            .unwrap();
+    }
+    let mut whole = psbt.clone();
+    assert!(dw_psbt::finalize(&mut whole));
+    (psbt, dw_psbt::extract(&whole).unwrap())
+}
+
+/// The block at `TIP + 1` with `txs` is gone again for the wallets `ids`.
+fn out_of_their_block(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    ids: &[WalletId],
+    txs: &[Transaction],
+) {
+    for id in ids {
+        mined(engine, session, *id, TIP + 1, txs.to_vec());
+        let txids: Vec<Txid> = txs.iter().map(|tx| tx.txid()).collect();
+        wait_stored(session, *id, &txids);
+    }
+    super::deliver(engine, session, ids[0], move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.truncate_above(TIP).unwrap();
+        })
+    });
+}
+
+fn listed(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    tx: &Transaction,
+) -> Vec<TxStatusKind> {
+    session.hub.settle_rereads();
+    let txid = tx.txid().to_string();
+    let rows = rows(engine, session, id).into_iter();
+    rows.filter(|r| r.0 == txid).map(|r| r.1).collect()
+}
+
+/// Whether the PSBT goes out.
+fn goes(engine: &Engine, session: &Arc<NetworkSession>, psbt: &PartiallySignedTransaction) -> bool {
+    let live = session.live().unwrap();
+    let id = live.manager.list_wallet_ids_blocking()[0];
+    drop(live);
+    install_broadcaster(session, WalletId(id), Ok(()));
+    engine
+        .block_on(session.broadcast_psbt(psbt.clone()))
+        .is_ok()
+}
+
+/// A payment out of its block can be sent again from the same PSBT: it stays one payment,
+/// with its coin held. Another PSBT of that coin is refused, and so is this one while
+/// another payment or a mixing session holds the coin.
+#[test]
+fn a_payment_out_of_its_block_goes_out_again_from_the_same_psbt() {
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let coin = OutPoint::new(paid.txid(), 0);
+    let (psbt, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+    let (other, other_tx) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
+    out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+    let as_before = |when: &str| {
+        assert_eq!(
+            listed(&engine, &session, id, &p),
+            [TxStatusKind::Unconfirmed],
+            "{when}"
+        );
+        assert_eq!(balances(&session, id).total, 11 * COIN, "{when}");
+        assert!(!spendable(&engine, &session, id, coin), "{when}");
+    };
+    as_before("out of its block");
+    assert!(
+        !goes(&engine, &session, &other),
+        "another payment of its coin"
+    );
+    for owner in [
+        SpendOwner::Tx(other_tx.txid()),
+        SpendOwner::mixing_session(),
+        SpendOwner::LegacyRepair,
+    ] {
+        session.spends.reserve(id, owner, [coin]);
+        assert!(!goes(&engine, &session, &psbt), "held by {owner:?}");
+        session.spends.release(&id, owner);
+    }
+    let sweep = crate::coinjoin::SweepOut {
+        tx: other_tx.clone(),
+    };
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let holds: [(&str, &dyn Fn(bool)); 3] = [
+        ("a pending sweep", &|on| {
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            let value = sweep.value();
+            (appdb.set_setting(&scope, &sweep.key(), on.then_some(&value))).unwrap();
+        }),
+        ("a restore", &|on| {
+            (session.hub.history).with_wallet(id, |h| match on {
+                true => h.restore_holds.insert(other_tx.txid(), [coin].into()),
+                false => h.restore_holds.remove(&other_tx.txid()),
+            });
+        }),
+        ("a record that did not read", &|on| {
+            (session.hub.history).with_wallet(id, |h| match on {
+                true => h.unread_holds.insert(coin),
+                false => h.unread_holds.remove(&coin),
+            });
+        }),
+    ];
+    for (what, hold) in holds {
+        hold(true);
+        assert!(!goes(&engine, &session, &psbt), "held by {what}");
+        hold(false);
+    }
+    session.spends.reserve(id, SpendOwner::Tx(p.txid()), [coin]);
+    assert!(goes(&engine, &session, &psbt));
+    as_before("sent again");
+    mempool(&engine, &session, id, &p);
+    as_before("heard again");
+}
+
+/// Nor once the network locked another payment of its coin.
+#[test]
+fn a_payment_out_of_its_block_does_not_go_out_again_beside_a_locked_one() {
+    use dash_spv::EventHandler;
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let (psbt, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+    let (_, other) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
+    out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+    session.hub.settle_rereads();
+    (session.hub).on_sync_event(&dash_spv::SyncEvent::InstantLockReceived {
+        instant_lock: dashcore::InstantLock {
+            txid: other.txid(),
+            inputs: vec![OutPoint::new(paid.txid(), 0)],
+            ..Default::default()
+        },
+        validated: true,
+    });
+    assert!(!goes(&engine, &session, &psbt));
+}
+
+/// The payment goes out again, another one of its coin does not, after a restart too, until
+/// the payment is abandoned and a scan gave the coin back.
+#[test]
+fn another_psbt_of_a_coin_of_a_payment_out_of_its_block_is_refused() {
+    for (change, restarted) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (_dir, engine, mut session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let (other, _) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
+        let (same, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+        let (same, p) = match change {
+            false => (Some(same), p),
+            true => {
+                let source = crate::send::CoinSource::Outpoints(vec![coin]);
+                let p = send(&engine, &session, id, source, COIN / 2, false);
+                mempool(&engine, &session, id, &p);
+                (None, p)
+            }
+        };
+        out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+        if restarted {
+            session = reopen(&engine, session);
+        }
+        session.hub.settle_rereads();
+        let refused = |session: &Arc<NetworkSession>, when: &str| {
+            install_broadcaster(session, id, Ok(()));
+            let sent = engine.block_on(session.broadcast_psbt(other.clone()));
+            assert!(
+                matches!(
+                    sent,
+                    Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(o))) if o == coin
+                ),
+                "change {change}, restarted {restarted}, {when}: {sent:?}"
+            );
+            assert_eq!(
+                listed(&engine, session, id, &p),
+                [TxStatusKind::Unconfirmed]
+            );
+        };
+        refused(&session, "out of its block");
+        if let Some(same) = same {
+            assert!(goes(&engine, &session, &same), "the same payment");
+            refused(&session, "sent again");
+        }
+        abandon(&engine, &session, id, p.txid());
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        for height in [TIP, TIP + 1] {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        eventually("the coin is back", || {
+            spendable(&engine, &session, id, coin)
+        });
+        assert!(goes(&engine, &session, &other), "abandoned");
+    }
+}
+
+/// Not when another such payment holds one of its coins, nor when one of its coins comes
+/// from a payment out of its block.
+#[test]
+fn a_payment_out_of_its_block_does_not_go_out_again_with_a_coin_not_its_own() {
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let two = [(id, &paid, 0), (id, &paid, 1)];
+    let (psbt, p) = signed_by(&engine, &session, &two, 2 * COIN - 1_000);
+    let beside = spend_of(OutPoint::new(paid.txid(), 1), vec![(elsewhere(), COIN / 2)]);
+    out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+    session.hub.settle_rereads();
+    let hold = |on: bool| {
+        (session.hub.history).with_wallet(id, |h| {
+            let (mut entry, mark) = (h.txs[&p.txid()].clone(), h.fork_replaced[&p.txid()]);
+            entry.tx = beside.clone();
+            entry.own_inputs.retain(|n, _| *n == 0);
+            if on {
+                h.txs.insert(beside.txid(), entry);
+                h.fork_replaced.insert(beside.txid(), mark);
+            } else {
+                h.txs.remove(&beside.txid());
+                h.fork_replaced.remove(&beside.txid());
+            }
+        });
+    };
+    hold(true);
+    assert!(!goes(&engine, &session, &psbt), "another holds a coin");
+    hold(false);
+    assert!(goes(&engine, &session, &psbt), "none does");
+
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let source = crate::send::CoinSource::Outpoints(vec![OutPoint::new(paid.txid(), 0)]);
+    let first = send(&engine, &session, id, source, COIN / 2, false);
+    mempool(&engine, &session, id, &first);
+    let change = change_of(&first, &own_scripts(&engine, &session, id)).vout;
+    let value = first.output[change as usize].value - 1_000;
+    let (psbt, second) = signed_by(&engine, &session, &[(id, &first, change)], value);
+    out_of_their_block(&engine, &session, &[id], &[first, second]);
+    session.hub.settle_rereads();
+    assert!(!goes(&engine, &session, &psbt), "its coin is not there");
+}
+
+/// Of two wallets that pay together only one lists the payment.
+#[test]
+fn a_payment_of_two_wallets_goes_out_again_where_one_lists_it() {
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let (second, theirs) = super::scanned_block_tests::second_wallet(&engine, &session);
+    let both = [(id, &paid, 0), (second, &theirs, 0)];
+    let (psbt, p) = signed_by(&engine, &session, &both, 2 * COIN - 1_000);
+    out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+    assert_eq!(
+        listed(&engine, &session, id, &p),
+        [TxStatusKind::Unconfirmed]
+    );
+    assert_eq!(listed(&engine, &session, second, &p), []);
+    assert!(goes(&engine, &session, &psbt));
+}
+
+/// Once the payment is abandoned its coin waits for the rescan, for the same PSBT too.
+#[test]
+fn an_abandoned_payment_out_of_its_block_does_not_go_out_again() {
+    for restarted in [false, true] {
+        let (_dir, engine, mut session, id, paid) = funded_wallet_and_funding();
+        let (psbt, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+        out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+        if restarted {
+            session = reopen(&engine, session);
+        }
+        session.hub.settle_rereads();
+        abandon(&engine, &session, id, p.txid());
+        assert_eq!(
+            listed(&engine, &session, id, &p),
+            [TxStatusKind::Abandoned],
+            "restarted {restarted}"
+        );
+        assert!(!goes(&engine, &session, &psbt), "restarted {restarted}");
+    }
+}
+
+/// A PSBT of a coin a block spent with another payment is handed on once. Where the
+/// network refuses it, it does not show as sent, and a payment out of its block stays as
+/// it was.
+#[test]
+fn a_psbt_of_a_spent_coin_the_network_refuses_does_not_show_as_sent() {
+    for listed_before in [false, true] {
+        let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let (psbt, p) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 1_000);
+        if listed_before {
+            out_of_their_block(&engine, &session, &[id], std::slice::from_ref(&p));
+        }
+        let other = spend_of(coin, vec![(elsewhere(), COIN / 2)]);
+        mined(&engine, &session, id, TIP + 1, vec![other]);
+        let before = listed(&engine, &session, id, &p);
+        let refusal = BroadcastError::Rejected {
+            reason: "bad-txns-inputs-missingorspent".into(),
+        };
+        install_broadcaster(&session, id, Err(refusal));
+        let refused = engine.block_on(session.broadcast_psbt(psbt));
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::Psbt(PsbtFailure::BroadcastRejected { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(listed(&engine, &session, id, &p), before);
+        assert!(!sent_marks(&session, id).contains(&p.txid()));
+        assert_eq!(balances(&session, id).total, 11 * COIN);
+        assert!(!spendable(&engine, &session, id, coin));
+    }
 }

@@ -99,6 +99,12 @@ fn spends(entry: &TxEntry, coins: &[OutPoint]) -> bool {
         .any(|i| coins.contains(&i.previous_output))
 }
 
+/// The latest abandon spend as `row` saved it signed.
+fn saved_spend(row: &SharedSessionRow) -> Option<dashcore::Transaction> {
+    let bytes = row.abandon_tx.as_deref()?;
+    dashcore::consensus::deserialize(bytes).ok()
+}
+
 /// The latest abandon spend's state (§4.4 rule 2), first match; `None`
 /// with none signed. The caller has settled terminal state first.
 pub(super) fn spend_state(
@@ -179,6 +185,7 @@ pub(super) struct CoinFacts {
     pub reserved: Vec<OutPoint>,
     /// The unspent, non-excluded reserved coins, in outpoint order.
     pub held: Vec<(Utxo, Option<DerivationPath>)>,
+    /// What keeps the saved abandon spend from being sent again.
     excluded: crate::withhold::Exclusions,
     pub pending: HashSet<OutPoint>,
     /// The session's own transactions, in lookup order.
@@ -378,7 +385,7 @@ impl NetworkSession {
         let w = self.wallet(&wallet).await?;
         let (mut held, excluded) = {
             let state = crate::wallet_read::info_of(&w).await?;
-            let excluded = self.hub.recovery_exclusions(wallet, &state.core_wallet);
+            let mut excluded = self.hub.recovery_exclusions(wallet, &state.core_wallet);
             self.hub.check_fork_spend(wallet)?;
             let held: Vec<_> = read_coins(&state.core_wallet)
                 .coins
@@ -392,6 +399,13 @@ impl NetworkSession {
                     (c.utxo, path)
                 })
                 .collect();
+            if let Some(tx) = saved_spend(row) {
+                let again = crate::withhold::SentAgain {
+                    tx: &tx,
+                    origins: true,
+                };
+                excluded = (self.hub).recovery_exclusions_again(wallet, &state.core_wallet, again);
+            }
             (held, excluded)
         };
         held.sort_by_key(|(u, _)| u.outpoint);
@@ -427,9 +441,7 @@ impl NetworkSession {
         if let Some(fee) = entry.and_then(|e| e.fee) {
             return Ok(Some(fee));
         }
-        let Some(tx) = (row.abandon_tx.as_deref())
-            .and_then(|b| dashcore::consensus::deserialize::<dashcore::Transaction>(b).ok())
-        else {
+        let Some(tx) = saved_spend(row) else {
             return Ok(None);
         };
         let ([output], reserved) = (tx.output.as_slice(), reserved_of(row)) else {
@@ -955,15 +967,10 @@ impl NetworkSession {
         row: &SharedSessionRow,
         excluded: &crate::withhold::Exclusions,
     ) -> bool {
-        row.abandon_tx
-            .as_deref()
-            .and_then(|b| dashcore::consensus::deserialize::<dashcore::Transaction>(b).ok())
-            .is_some_and(|tx| {
-                tx.input
-                    .iter()
-                    .all(|i| !excluded.contains_key(&i.previous_output))
-                    && self.check_resend_inputs(wallet, &tx).is_ok()
-            })
+        saved_spend(row).is_some_and(|tx| {
+            (tx.input.iter()).all(|i| !excluded.contains_key(&i.previous_output))
+                && self.check_resend_inputs(wallet, &tx).is_ok()
+        })
     }
 
     /// What a discard of `row` makes available from its reservation.

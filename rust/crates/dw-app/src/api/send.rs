@@ -128,6 +128,7 @@ pub(super) fn parse_psbt(psbt: &str) -> Result<dw_psbt::PartiallySignedTransacti
 fn draft_psbt_error(error: EngineError) -> AppError {
     match error {
         EngineError::Psbt(PsbtFailure::Invalid(_) | PsbtFailure::FeeRateTooHigh { .. } | PsbtFailure::FeeUnknown)
+        | EngineError::Send(SendFailure::OutpointUnavailable(_))
         | EngineError::Storage(_)
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
@@ -486,6 +487,7 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
         EngineError::WalletNotFound("payer".into()),
         EngineError::Restored,
         EngineError::NetworkNotOpen("testnet".into()),
+        EngineError::Send(SendFailure::OutpointUnavailable(Default::default())),
     ] {
         assert_eq!(draft_psbt_error(error).data, Some(ErrorData::NotDispatched));
     }

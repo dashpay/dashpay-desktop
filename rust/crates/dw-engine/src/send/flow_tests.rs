@@ -8155,11 +8155,11 @@ fn a_silent_truncation_leaves_no_replay_target_above_the_new_chain() {
 }
 
 /// The history follows a truncation no event announced: a spend mined in
-/// a replaced block, which key-wallet dropped, is gone and its coin, which
-/// key-wallet put back, is no longer reserved; an InstantSend-locked
-/// transaction mined there reads unconfirmed.
+/// a replaced block, which key-wallet dropped, is out of it and holds its coin,
+/// which key-wallet put back; an InstantSend-locked transaction mined there
+/// reads unconfirmed.
 #[test]
-fn a_silent_truncation_drops_the_replaced_blocks_spends_from_the_history() {
+fn a_silent_truncation_takes_the_replaced_blocks_spends_out_in_the_history() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     let mined = |height| {
         TransactionContext::InBlock(BlockInfo::new(height, dashcore::BlockHash::all_zeros(), 9))
@@ -8187,15 +8187,14 @@ fn a_silent_truncation_drops_the_replaced_blocks_spends_from_the_history() {
     eprintln!(
         "ROW5965 silent truncation to 900: guard {guard:?}, spend mined at 950 {gone:?}, IS-locked at 960 {unconfirmed:?}, reserved {reserved:?}, coin offered {offered}"
     );
-    assert_eq!(gone, None, "the replaced spend stays");
+    assert_eq!(gone, Some((None, false)), "still mined at 950");
     assert_eq!(unconfirmed, Some((None, true)), "still mined at 960");
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert!(!offered, "the coin is offered");
 }
 
 /// A check for a fork waits for one being applied: a replay guard read
 /// while a fork, heard or found, has lowered the heights but not yet the
-/// history sees the history without the replaced spend.
+/// history sees the history with the replaced spend out of its block.
 #[test]
 fn a_guard_during_a_forks_application_sees_its_history() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -8239,7 +8238,8 @@ fn a_guard_during_a_forks_application_sees_its_history() {
         "ROW5965 a guard during a heard fork's application: guard {guard:?}, spend mined at 950 {gone:?}"
     );
     assert_eq!(guard.unwrap(), 900);
-    assert_eq!(gone, None, "the guard read the history before the fork's");
+    let out = Some((None, false));
+    assert_eq!(gone, out, "the guard read the history before the fork's");
 }
 
 /// Opus m1: a rescan from 400 to 1000, then a fork to 900 no event
@@ -8783,12 +8783,12 @@ fn a_send_after_a_forks_reopen_waits_only_for_the_replay_to_the_tip() {
 
 /// The new chain's progress past a fork no event announced, before
 /// anything checked for it: the fork is found at 905, above the fork at
-/// 900. A spend mined at 902 in a replaced block is gone and its coin no
-/// longer reserved; a transaction mined again at 903 stays; an
+/// 900. A spend mined at 902 in a replaced block is out of it and holds its
+/// coin; a transaction mined again at 903 stays; an
 /// InstantSend-locked one mined at 903 reads unconfirmed; records only
 /// read from storage, at 600 and 800, stay.
 #[test]
-fn a_fork_found_past_its_height_drops_the_replaced_blocks_spends_below_it() {
+fn a_fork_found_past_its_height_takes_the_replaced_blocks_spends_out_below_it() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     let mined = |height| {
         TransactionContext::InBlock(BlockInfo::new(height, dashcore::BlockHash::all_zeros(), 9))
@@ -8829,13 +8829,12 @@ fn a_fork_found_past_its_height_drops_the_replaced_blocks_spends_below_it() {
         "ROW5965 fork to 900 found at 905: guard {guard:?}; replaced at 902, IS-locked at 903, mined again at 903, stored at 600 and 800: {entries:?}; reserved {reserved:?}, coin offered {offered}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entries[0], None, "the replaced spend stays");
+    assert_eq!(entries[0], Some((None, false)), "still mined at 902");
     assert_eq!(entries[1], Some((None, true)), "still mined at 903");
     assert!(entries[2].is_some(), "the transaction mined again is gone");
     assert_eq!(entries[3], Some((Some(600), false)));
     assert_eq!(entries[4], Some((Some(800), false)));
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert!(!offered, "the coin is offered");
 }
 
 /// A transaction seen this session first in a ChainLocked block, which
@@ -8869,10 +8868,10 @@ fn a_fork_found_past_its_height_keeps_a_finalized_transaction() {
 /// key-wallet's last ChainLock, at 950, refuses a fork below it. A fork
 /// above it, to 960, found at 965: a transaction key-wallet still holds
 /// in a block at 940 stays, one it held at 962 that the fork replaced is
-/// gone, and one only read from storage at 970, above the found height,
-/// is gone.
+/// out of a block, and so is one only read from storage at 970, above the found
+/// height.
 #[test]
-fn a_fork_above_a_chain_lock_drops_what_it_replaced_and_keeps_what_key_wallet_holds() {
+fn a_fork_above_a_chain_lock_takes_out_what_it_replaced_and_keeps_what_key_wallet_holds() {
     use dashcore::bls_sig_utils::BLSSignature;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use platform_wallet::key_wallet_manager::WalletInterface;
@@ -8907,7 +8906,8 @@ fn a_fork_above_a_chain_lock_drops_what_it_replaced_and_keeps_what_key_wallet_ho
     );
     assert!(refused);
     assert_eq!(guard.unwrap(), 965);
-    assert_eq!(entries, [Some((Some(940), false)), None, None]);
+    let out = Some((None, false));
+    assert_eq!(entries, [Some((Some(940), false)), out, out]);
 }
 
 /// The transactions key-wallet held are the session's: an unload forgets
@@ -9216,9 +9216,9 @@ fn mined_at(height: u32) -> key_wallet::transaction_checking::TransactionContext
 
 /// The new chain's ChainLock at 905, applied after a fork to 900 and
 /// before anything checked for it: a spend mined at 902 in a replaced
-/// block is gone, and its coin no longer reserved.
+/// block is out of it, and holds its coin.
 #[test]
-fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_the_fork_replaced() {
+fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_in_a_replaced_block() {
     let f = fixture(false);
     let coin = f.credit(1, COIN);
     f.quietly_at(1_000);
@@ -9232,16 +9232,15 @@ fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_the_fork_replaced() {
         "ROW5965 fork to 900, new chain to 905 with its ChainLock at 905, then found: guard {guard:?}, replaced at 902 {entry:?}, reserved {reserved:?}, coin offered {offered}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None, "the replaced spend stays");
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert_eq!(entry, Some((None, false)), "still mined at 902");
+    assert!(!offered, "the coin is offered");
 }
 
 /// The new chain's ChainLock one block above its filters, at 906, and an
 /// old chain's transaction at 906, above the found height 905: it is
-/// gone.
+/// out of its block.
 #[test]
-fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_dropped() {
+fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_taken_out() {
     let f = fixture(false);
     let coin = f.credit(1, COIN);
     f.quietly_at(1_000);
@@ -9255,7 +9254,7 @@ fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_dropped()
         "ROW5965 fork to 900 found at 905, ChainLock at 906: guard {guard:?}, the old chain's at 906 {entry:?}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A transaction the history has in a ChainLocked block at 902, held this
@@ -9320,7 +9319,7 @@ fn a_stale_event_from_before_an_unload_leaves_the_reloaded_history() {
 
 /// A transaction key-wallet holds when the history is read, with no event
 /// of it, is this session's: a fork found past its height that replaced
-/// it drops it.
+/// it takes it out of its block.
 #[test]
 fn a_record_key_wallet_holds_at_the_history_load_is_this_sessions() {
     use key_wallet::transaction_checking::WalletTransactionChecker;
@@ -9358,7 +9357,7 @@ fn a_record_key_wallet_holds_at_the_history_load_is_this_sessions() {
     );
     assert_eq!(loaded, Some((Some(902), false)));
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A clean quit while the old chain's store at 1010 is committed and its
@@ -9894,8 +9893,8 @@ fn a_removed_wallet_whose_import_again_fails_is_not_heard() {
 }
 
 /// A transaction only a block's event carries (`BlockProcessed::inserted`)
-/// is this session's: a fork found past its height that replaced it drops
-/// it.
+/// is this session's: a fork found past its height that replaced it takes it
+/// out of its block.
 #[test]
 fn a_transaction_only_a_block_event_carried_is_this_sessions() {
     let f = fixture(false);
@@ -9932,7 +9931,7 @@ fn a_transaction_only_a_block_event_carried_is_this_sessions() {
     );
     assert_eq!(seen, Some((Some(902), false)));
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A removed wallet whose import again registers it and then fails: the

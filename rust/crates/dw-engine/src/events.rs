@@ -686,6 +686,9 @@ pub(crate) struct SessionHub {
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
+    /// Claims the coins of payments a fork took out of their block, and reads
+    /// the balances again.
+    replaced_claims: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -814,6 +817,10 @@ pub(crate) struct SessionHub {
     /// found.
     #[cfg(test)]
     pub(crate) pause_comparison: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a payment stops once its coins were looked at, before the library is
+    /// entered.
+    #[cfg(test)]
+    pub(crate) pause_hand_off: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1237,6 +1244,7 @@ impl SessionHub {
             funded: OnceLock::new(),
             peers_up: OnceLock::new(),
             balance_reread: OnceLock::new(),
+            replaced_claims: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
             held_refresh: OnceLock::new(),
             held_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -1287,6 +1295,8 @@ impl SessionHub {
             pause_load: Mutex::new(None),
             #[cfg(test)]
             pause_comparison: Mutex::new(None),
+            #[cfg(test)]
+            pause_hand_off: Mutex::new(None),
             #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]
@@ -1423,6 +1433,13 @@ impl SessionHub {
         let _ = self.balance_reread.set(run);
     }
 
+    /// Has the balances of `wallet` read again.
+    pub(crate) fn reread_balance(&self, wallet: WalletId) {
+        if let Some(reread) = self.balance_reread.get() {
+            reread(wallet);
+        }
+    }
+
     /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
     /// a block that one of them names may be in that block
     /// ([`crate::session::NetworkSession::settle_fork_marks`]). Before them it dropped
@@ -1444,6 +1461,20 @@ impl SessionHub {
             && let Some(reread) = self.balance_reread.get()
         {
             reread(wallet);
+        }
+    }
+
+    /// Sets what claims the coins of payments a fork took out of their block
+    /// (once).
+    pub(crate) fn attach_replaced_claims(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
+        let _ = self.replaced_claims.set(run);
+    }
+
+    /// The coins of `wallet`'s payments a fork took out of their block are claimed
+    /// soon.
+    pub(crate) fn claim_replaced(&self, wallet: WalletId) {
+        if let Some(claim) = self.replaced_claims.get() {
+            claim(wallet);
         }
     }
 
@@ -3096,6 +3127,12 @@ impl SessionHub {
         if !changed.is_empty() {
             self.pump.mark_history(id, Some(&changed));
         }
+        let replaced = (self.history).read_wallet(&id, |h| {
+            (changed.iter()).any(|t| h.fork_replaced.contains_key(t))
+        });
+        if replaced {
+            self.claim_replaced(id);
+        }
         self.mark_young(id);
         if self.update_balance(id, balance, accounts) || flipped {
             self.pump.mark_balances(id);
@@ -3677,12 +3714,15 @@ impl SessionHub {
                 ..
             } => {
                 let truncating = self.truncating.lock().unwrap_or_else(|p| p.into_inner());
+                // Key-wallet holds no record of an earlier session, so it names none.
+                let mut removed = (self.history).read_wallet(&id, |h| h.stored_above(*height));
+                removed.extend(txids);
                 self.apply_truncation(
                     &truncating,
                     id,
                     *height,
                     Truncated {
-                        removed: txids,
+                        removed: &removed,
                         unconfirmed: unconfirmed_txids,
                         unlocked: &[],
                         restored: ForkRestorations::Reported(restored_outpoints),

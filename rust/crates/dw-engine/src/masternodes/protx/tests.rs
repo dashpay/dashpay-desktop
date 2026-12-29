@@ -3567,8 +3567,8 @@ fn mg04_a_replay_holds_protx_fee_inputs() {
 }
 
 /// Rows 59 and 65: a ProRegTx mined in a block a fork replaced, with no
-/// event announcing it, is no confirmed operation and makes no masternode
-/// of the wallet's once the truncation is found.
+/// event announcing it, is no confirmed operation once the truncation is
+/// found, but one that is out of a block, as after a restart.
 #[test]
 fn a_registration_in_a_replaced_block_is_not_confirmed_after_a_silent_truncation() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -3615,7 +3615,7 @@ fn a_registration_in_a_replaced_block_is_not_confirmed_after_a_silent_truncation
         !matches!(state, ProTxOperationState::Confirmed { .. }),
         "{state:?}"
     );
-    assert_eq!(owned, Some(0));
+    assert_eq!(owned, Some(1), "it is still the wallet's");
 }
 
 /// A key-wallet record of `tx` in the BIP44 account.

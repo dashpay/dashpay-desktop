@@ -1,8 +1,8 @@
 //! What a wallet's store holds of blocks the network has replaced, as an
 //! earlier session proved it against synced headers: kept in the wallet's
 //! settings of this installation (app.sqlite, in no backup) until the wallet is
-//! loaded the next time, which takes it back. A running wallet is never touched
-//! for it.
+//! loaded the next time, which takes it back. In a running wallet only its records
+//! in such a block are out of it from then on ([`NetworkSession::take_out`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -825,8 +825,8 @@ impl NetworkSession {
 
     /// Compares what each wallet's store holds in blocks, and the block it was
     /// scanned to, with the headers, which must be synced, and notes for the
-    /// wallet's next load what the network replaced. Nothing else reads the
-    /// note, and nothing about a wallet changes.
+    /// wallet's next load what the network replaced ([`Self::take_out`] is all that
+    /// changes before).
     pub(crate) async fn note_replaced_blocks(&self) {
         let Ok(live) = self.live() else { return };
         let _alone = self.scanned_blocks.lock().await;
@@ -904,6 +904,11 @@ impl NetworkSession {
             (h.loaded && !h.load_incomplete && !live.store.is_unloaded(&wallet.0))
                 .then(|| h.txs.keys().copied().collect::<HashSet<_>>())
         });
+        let holds: HashSet<BlockHash> = (self.hub.history).read_wallet(&wallet, |h| {
+            (h.txs.values())
+                .filter_map(|e| Some(e.context.block_info()?.block_hash()))
+                .collect()
+        });
         let left_out = move |txid: &Txid, block: &BlockHash| {
             abandoned.contains(txid)
                 || own.as_ref().is_some_and(|own| !own.contains(txid))
@@ -921,8 +926,8 @@ impl NetworkSession {
         let headers: BTreeMap<_, _> = self.hub.header_hashes(heights).await.into_iter().collect();
         let header = |block: Block| headers.get(&block.height).copied();
         let every_header = (named.blocks.iter()).all(|(height, _)| headers.contains_key(height));
-        // One that is back on the chain can be replaced again.
-        let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes;
+        // One that is on the chain, or that the history has a payment in, is compared again.
+        let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes || holds.contains(&b.hash);
         let done: BTreeSet<Block> = old.done.iter().filter(|b| !back(b)).copied().collect();
         (named.blocks).retain(|&(height, hash)| !done.contains(&Block { height, hash }));
         let open = !live.store.is_unloaded(&wallet.0);
@@ -969,6 +974,7 @@ impl NetworkSession {
         }
         #[cfg(test)]
         crate::coins::pause_at(&self.hub.pause_comparison).await;
+        let mut held = note.replaced.clone();
         if note != old {
             let store = Arc::clone(&live.store);
             let write = move |db: &AppDb| {
@@ -982,7 +988,59 @@ impl NetworkSession {
                 return Ok(None);
             }
         }
+        held.retain(|e| e.thing == Thing::Held);
+        if open && !held.is_empty() {
+            self.take_out(wallet, held).await?;
+        }
+        // A payment is in its block while the headers have it.
+        if open && (self.hub.history).read_wallet(&wallet, |h| !h.fork_demoted_blocks().is_empty())
+        {
+            self.hub.reread_balance(wallet);
+        }
         Ok(Some(replaceable))
+    }
+
+    /// The open `wallet` has its records in the blocks of `entries` out of a block
+    /// from now on, as its next load has them: the marks first, then Activity, then
+    /// the claims on their coins.
+    async fn take_out(&self, wallet: WalletId, entries: Vec<Entry>) -> Result<(), EngineError> {
+        let live = self.live()?;
+        let path = self.data_dir().join(crate::session::WALLET_DB_FILE);
+        let read = move || {
+            let records = records_in(&path, wallet, &entries)?;
+            let txids = records.iter().map(|r| r.0);
+            let (_, locks) =
+                crate::history_ops::txids_with_outputs_and_locks(&path, wallet, txids)?;
+            Ok::<_, rusqlite::Error>((records, locks.verified))
+        };
+        let (mut records, mut locked) = (tokio::task::spawn_blocking(read).await?)
+            .map_err(|e| EngineError::Storage(format!("the records of replaced blocks: {e}")))?;
+        let history = &self.hub.history;
+        history.read_wallet(&wallet, |h| {
+            records.retain(|(txid, block)| h.stored_in(txid, block));
+        });
+        if records.is_empty() {
+            return Ok(());
+        }
+        let txids: Vec<Txid> = records.iter().map(|r| r.0).collect();
+        locked.extend(history.locked_of(&wallet, &txids));
+        // A lock an earlier session knew of stays known.
+        let known = move |db: &AppDb| crate::fork_marks::load(db, wallet);
+        let known = appdb_job(Arc::clone(&live.appdb), known).await?;
+        locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
+        let marks = crate::fork_marks::writes(&records, &locked);
+        let write = move |db: &AppDb| {
+            let marks: Vec<_> = (marks.iter())
+                .map(|(key, value)| (key.as_str(), value.as_deref()))
+                .collect();
+            db.set_settings_durable(&wallet.to_string(), &marks)
+        };
+        appdb_job(Arc::clone(&live.appdb), write).await?;
+        (live.store.forks).note_marked(wallet.0, txids.into_iter());
+        let out = history.with_wallet(wallet, |h| h.take_out_stored(&records, &locked));
+        self.hub.pump.mark_history(wallet, Some(&out));
+        self.hub.claim_replaced(wallet);
+        Ok(())
     }
 
     /// The records `wallet` was taken back for whose blocks are being scanned

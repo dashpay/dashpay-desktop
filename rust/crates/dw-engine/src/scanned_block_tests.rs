@@ -1699,7 +1699,7 @@ fn pays_and_signs(
 }
 
 /// Another wallet of the session, with one coin in a block, and what paid it.
-fn second_wallet(
+pub(super) fn second_wallet(
     engine: &Engine,
     session: &Arc<NetworkSession>,
 ) -> (WalletId, dashcore::Transaction) {
@@ -1927,7 +1927,11 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
         matches!(refused, Err(crate::EngineError::TxActionRefused(Confirmed))),
         "{refused:?}"
     );
+    // The payment is in its block while the headers have it.
+    engine.block_on(session.reread_balances(id));
     header_chain(&session, &[(height, hash(SAVED))]);
+    engine.block_on(session.note_replaced_blocks());
+    session.hub.settle_rereads();
     assert!(repair(&session).unwrap().contains(&txid));
 }
 
@@ -2548,15 +2552,15 @@ fn refuse_notes(session: &NetworkSession, refused: bool) {
     refuse_setting(session, crate::off_chain::KEY, refused);
 }
 
-fn refuse_setting(session: &NetworkSession, key: &str, refused: bool) {
+pub(super) fn refuse_setting(session: &NetworkSession, key: &str, refused: bool) {
     let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite")).unwrap();
     db.execute_batch(&if refused {
         format!(
-            "CREATE TRIGGER refuse_{key} BEFORE INSERT ON settings_kv \
+            "CREATE TRIGGER \"refuse_{key}\" BEFORE INSERT ON settings_kv \
              WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
         )
     } else {
-        format!("DROP TRIGGER refuse_{key};")
+        format!("DROP TRIGGER \"refuse_{key}\";")
     })
     .unwrap();
 }
