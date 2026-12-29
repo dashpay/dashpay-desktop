@@ -37,7 +37,7 @@ run
 check "DW_FUZZ_JOBS targets at once, every one of them" "$rc $(most) $(grep -c clean <<< "$out")" "0 3 5"
 FAKE_FINDS=a run
 check "a finding fails the run after the others ran" "$rc $(grep -c 'FOUND SOMETHING' <<< "$out") $(grep -c clean <<< "$out")" "1 1 4"
-for bad in 0 x 03; do
+for bad in 0 x 03 9223372036854775808; do
   DW_FUZZ_JOBS=$bad run
   check "DW_FUZZ_JOBS=$bad is refused" "$rc $(wc -l < "$work/events" | tr -d ' ')" "2 0"
 done
@@ -46,7 +46,12 @@ rm -f "$work"/pid-*
 : > "$work/events"
 FAKE_SECONDS=30 "$script" "$work/run" 1 > /dev/null 2>&1 &
 pid=$!
-until [[ -s $work/pid-a && -s $work/pid-b && -s $work/pid-c ]]; do sleep 0.1; done
+for _ in {1..600}; do
+  [[ -s $work/pid-a && -s $work/pid-b && -s $work/pid-c ]] && break
+  kill -0 "$pid" 2> /dev/null || break
+  sleep 0.1
+done
+check "three fuzzers started" "$(cat "$work"/pid-[abc] 2> /dev/null | wc -l | tr -d ' ')" 3
 kill -TERM "$pid"
 rc=0
 wait "$pid" || rc=$?

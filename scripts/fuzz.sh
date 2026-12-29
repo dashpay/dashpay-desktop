@@ -32,8 +32,8 @@ esac
 
 at_once="${DW_FUZZ_JOBS:-1}"
 case "$at_once" in
-  *[!0-9]* | 0*)
-    echo "DW_FUZZ_JOBS must be a positive whole number, not '$at_once'" >&2
+  *[!0-9]* | 0* | ????*)
+    echo "DW_FUZZ_JOBS must be a whole number from 1 to 999, not '$at_once'" >&2
     exit 2
     ;;
 esac
@@ -105,7 +105,7 @@ set -m
 pids=()
 stop() {
   local pid
-  for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  for pid in $(jobs -p); do kill -TERM -- "-$pid" 2>/dev/null || true; done
 }
 trap stop EXIT
 trap 'exit 130' INT
